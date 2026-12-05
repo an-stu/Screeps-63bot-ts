@@ -1,0 +1,90 @@
+/**
+ * 引擎对象原型扩展的类型声明。
+ *
+ * 这些方法由 src/prototypes/*.ts 在运行时挂到 Screeps 引擎对象上，
+ * 集中声明在这里，避免各模块重复 declare。
+ */
+
+/** Store 扩展（src/prototypes/store.ts），合并到 StoreBase。 */
+interface StoreBase<POSSIBLE_RESOURCES extends ResourceConstant, UNLIMITED_STORE extends boolean> {
+    /** 是否为空。 */
+    isEmpty(): boolean;
+    /** 是否已满（按 energy 计算）。 */
+    isFull(): boolean;
+    /** lab 中除 energy 外的反应物/产物是否为 0。 */
+    getLabReactionEmpty(): boolean;
+    /** lab 中除 energy 外的资源总量。 */
+    getLabReactionCnt(): number;
+    /** lab 中除 energy 外的第一种资源。 */
+    getLabReactionResType(): string | undefined;
+    /** 所有大于 0 的资源类型。 */
+    getResTypeList(): string[];
+    /** 所有资源总量。 */
+    getAllResTypeCount(): number;
+    /** 按数量升序的资源类型。 */
+    getLessResTypes(): string[];
+    /** 按数量升序、排除 energy 的资源类型。 */
+    getLessResTypesExceptEnergy(): string[];
+}
+
+/** terminal.send 的幂等包装（src/prototypes/store.ts）。 */
+interface StructureTerminal {
+    /** 原始 send 引用，仅由包装器使用。 */
+    $send?: (...args: any[]) => number;
+    /** 本 tick 是否已经发过货。 */
+    _send?: boolean;
+}
+
+/** Flag 命名约定扩展（src/prototypes/flag.ts）。 */
+interface Flag {
+    getRoomName(index?: number): string | undefined;
+    getRoom(index?: number): Room | undefined;
+    getPrefix(): string;
+    getCrossShardParams(): string[];
+    getNameSplit(): string[];
+    setPositionNextTick(pos: any): void;
+    hasOps(ops: string): boolean;
+    toShard(): string | undefined;
+}
+
+/**
+ * Room 的结构缓存属性（src/core/structureCache.ts）。
+ * 单数建筑是对象，复数建筑是数组。
+ */
+interface Room {
+    spawn: StructureSpawn[];
+    extension: StructureExtension[];
+    container: StructureContainer[];
+    link: StructureLink[];
+    tower: StructureTower[];
+    lab: StructureLab[];
+    rampart: StructureRampart[];
+    road: Structure[];
+    wall: Structure[];
+    constructionSite: ConstructionSite[];
+    source: Source[];
+    mineral?: Mineral;
+    deposit: any[];
+    powerBank: any[];
+    powerSpawn?: StructurePowerSpawn;
+    extractor?: StructureExtractor;
+    nuker?: StructureNuker;
+    observer?: StructureObserver;
+    keeperLair: any[];
+    portal: any[];
+    invaderCore?: any;
+
+    /** 本房 creep 列表操作（src/prototypes/room.ts）。 */
+    setCreepsList(list?: Creep[]): void;
+    creeps(role?: string, spawned?: boolean): Creep[];
+    setFlagList(list?: Flag[]): void;
+    flags(prefix?: string): Flag[];
+    getHostileCreeps(): Creep[];
+    getHostileStructures(): Structure[];
+    hashCode(): number;
+    isDownGrade(): boolean | undefined;
+    getEnergyCapacityAvailable(): number;
+    getEnergyAvailable(): number;
+    randomPosition(): RoomPosition;
+    findUnWalkAbleStructures(): Structure[];
+}

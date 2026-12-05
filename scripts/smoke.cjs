@@ -49,6 +49,14 @@ const sandbox = {
         throw new Error(`bundle 不应在冒烟测试中 require ${name}`);
     },
     Room: class Room {},
+    Flag: class Flag {},
+    Store: class Store { getFreeCapacity() { return 0; } },
+    StructureTerminal: class StructureTerminal {
+        send() { return 0; }
+    },
+    RoomPosition: class RoomPosition {
+        constructor(x, y, roomName) { this.x = x; this.y = y; this.roomName = roomName; }
+    },
     RoomVisual: class RoomVisual {
         constructor(name) { this.name = name; this.calls = 0; }
         text() { this.calls++; }
@@ -66,6 +74,8 @@ const sandbox = {
     // Screeps 运行时常量（冒烟测试用到的部分）
     BODYPART_COST: { move: 50, work: 100, carry: 50, attack: 80, ranged_attack: 150, heal: 250, claim: 600, tough: 10 },
     STRUCTURE_CONTAINER: "container",
+    ERR_TIRED: -6,
+    CONTROLLER_STRUCTURES: { 7: { extension: 28 }, 8: { extension: 28 } },
     RESOURCES_ALL: ["energy", "power", "ops", "U", "L", "K", "Z", "X", "O", "H", "G"],
     OK: 0,
     FIND_HOSTILE_CREEPS: 2,
@@ -261,4 +271,33 @@ if (!Array.isArray(fakeRoom.mass_stores) || fakeRoom.mass_stores.length !== 0) t
 if (fakeRoom[sandbox.RESOURCE_ENERGY] !== 0) throw new Error("room[RESOURCE] 错误");
 fakeRoom.update();
 
-console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache ready");
+// Store 扩展 + terminal.send 幂等包装
+const fakeStore = Object.create(sandbox.Store.prototype);
+fakeStore.energy = 100; fakeStore.U = 5;
+if (fakeStore.isEmpty()) throw new Error("Store.isEmpty 错误");
+if (fakeStore.getAllResTypeCount() !== 105) throw new Error("Store.getAllResTypeCount 错误");
+if (fakeStore.getLabReactionCnt() !== 5) throw new Error("Store.getLabReactionCnt 错误");
+const terminal = new sandbox.StructureTerminal();
+if (terminal.send("energy", 10, "W2N2") !== 0) throw new Error("terminal.send 首次应成功");
+if (terminal.send("energy", 10, "W2N2") !== -6) throw new Error("terminal.send 二次应 ERR_TIRED");
+
+// Flag 命名约定
+const flag = new sandbox.Flag();
+flag.name = "deposit_W31N55_W31N60_22_33";
+if (flag.getPrefix() !== "deposit") throw new Error("flag.getPrefix 错误");
+if (flag.getRoomName() !== "W31N55") throw new Error("flag.getRoomName 错误");
+if (flag.hasOps("deposit") !== true) throw new Error("flag.hasOps 错误");
+
+// Room 扩展方法
+fakeRoom.memory = {};
+fakeRoom.extension = [];
+fakeRoom.energyAvailable = 100;
+fakeRoom.energyCapacityAvailable = 300;
+if (fakeRoom.creeps().length !== 0) throw new Error("room.creeps 错误");
+if (fakeRoom.flags().length !== 0) throw new Error("room.flags 错误");
+if (typeof fakeRoom.hashCode() !== "number") throw new Error("room.hashCode 错误");
+if (fakeRoom.isDownGrade()) throw new Error("room.isDownGrade 错误");
+if (!fakeRoom.randomPosition()) throw new Error("room.randomPosition 错误");
+if (fakeRoom.getEnergyAvailable() !== 100) throw new Error("room.getEnergyAvailable 错误");
+
+console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes ready");

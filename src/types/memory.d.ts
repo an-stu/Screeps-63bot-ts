@@ -1,3 +1,8 @@
+/** flag 记忆：旧代码按需写入 nextPos 等键。 */
+interface FlagMemory {
+    [key: string]: any;
+}
+
 /** creep 记忆：旧代码按需写入 role/tasks/roomName 等键。 */
 interface CreepMemory {
     [key: string]: any;

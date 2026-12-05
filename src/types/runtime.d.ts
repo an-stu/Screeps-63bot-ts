@@ -20,6 +20,9 @@ declare var require: (moduleName: string) => any;
 /** 当前模块对象，Screeps 的入口模块需要导出 `loop`。 */
 declare var module: { exports: any };
 
+/** Store 构造函数（运行时可用，@types/screeps 只声明了类型别名）。 */
+declare const Store: { prototype: any };
+
 /** Screeps 运行时内置的 lodash 3.x。 */
 declare var _: any;
 

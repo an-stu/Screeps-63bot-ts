@@ -57,6 +57,9 @@ src/
 - [x] `helpers/visual.ts` ← `modules/helper_visual.js`（RoomVisual 按 tick 缓存）
 - [x] `helpers/consoleDashboard.ts` ← `modules/helper_consoleDashboard.js`（dash() 看板）
 - [x] `core/structureCache.ts` ← `modules/极致建筑缓存 v1.4.3.js`（Room 建筑缓存，去掉 @ts-nocheck）
+- [x] `prototypes/store.ts` ← `modules/prototype_store.js`（Store 便捷方法 + terminal.send 幂等包装）
+- [x] `prototypes/flag.ts` ← `modules/prototype_flag.js`（旗帜命名约定）
+- [x] `prototypes/room.ts` ← `modules/prototype_room.js`（creep/flag 分包缓存、降级判定）
 - [x] `mount.ts` ← `modules/main_mount.js`（global 部分，模块加载待补全）
 - [x] `main.ts` ← `modules/main.js`（目前仅占位，业务未接入）
 
@@ -64,8 +67,7 @@ src/
 
 1. **core**：`超级移动优化hotfix 0.9.4.js`
 2. **helpers**：无（helper 层已完成）
-3. **prototypes**：`prototype_creep`、`prototype_powerCreep`、`prototype_room`、
-   `prototype_roomPostiton`、`prototype_store`、`prototype_flag`
+3. **prototypes**：`prototype_creep`(1290)、`prototype_powerCreep`(508)、`prototype_roomPostiton`(370)
 4. **managers**：`manager_rooms`、`manager_creeps`、`manager_flags`、`manager_planner`、
    `manager_autoPlanner`、`manager_missions`、`manager_crossShard`
 5. **stations**：`station_defense`、`station_sources`、`station_minetral`、`station_hive`、
