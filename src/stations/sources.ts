@@ -1751,3 +1751,195 @@ Creep.prototype.harvestEnergyOuterCarryRoadBuilder = function (this: any): void 
     // source → storage 路径后再开始建设。
     this.moveTo(target, { visualizePathStyle: { stroke: "#fffa00" } });
 };
+
+/**
+ * 外矿搬运主循环：矿区容器 ⇄ 主房 storage。
+ *
+ * 要点：
+ *  · 载货 TTL 闸：回程 pathTime + 余量都付不起就不再装货，能量留容器给下一只车；
+ *  · 动态改绑（双向）：自己这边 <400 找 ≥800 的邻居，或**别人顶格**（≥95% 容器、
+ *    比本侧多 200 以上）时换边，自带 400 tick 冷却防来回掉头；
+ *  · 矿区干涸时空车退到路线外待命，不许守在卸货口把 keeper 钉住（自锁）；
+ *  · 装货优先捡容器格周围的掉落（keeper 溢出会掉在容器格上，搬运爬站旁边也能捡），
+ *    再 withdraw；有空位就补，不要求「完全空手」；
+ *  · 攒批回程：矿区还在出货就等装满，确实干涸则等较短上限后带货走，两个上限只为
+ *    「绝不楔死」；
+ *  · 道路没修完时只让带 WORK 的专职 carrier 走修路任务，普通搬运爬仍按缓存路线送货。
+ */
+Creep.prototype.harvestEnergyOuterCarry = function (this: any): void {
+    const task = this.headTask();
+    if (task && global.StrategyOuterHarvest?.hasStopRemoteFlag?.(task.roomName)) {
+        return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
+    }
+    if (task && pro.outerRetreatCheck(task.roomName)) return pro.outerRetreatMove(this, false);
+    const rm = Memory.rooms[this.headTask().roomName];
+    // 载货 TTL 闸（用户 2026-11-29）：回程 pathTime + 余量都付不起的爬不再装货。
+    const boundStation = task && rm && rm[pro.stationName] && rm[pro.stationName][task.id];
+    const lowForReturn = !!(this.ticksToLive && boundStation
+        && this.ticksToLive < pro.outerCarryReturnTicks(boundStation) + OUTER_CARRIER_LOAD_RETURN_MARGIN);
+    let sm: any;
+    if (rm && rm[pro.stationName] && rm[pro.stationName][this.headTask().id]) {
+        // 动态平衡（用户 2026-11-08）：车与源静态绑死时会出现「一个容器顶满压着
+        // keeper 停采、另一个空仓养着闲车」的错位。改绑条件必须是**双向**的：
+        // 自己空、邻居有货，或邻居顶格（≥1900 且比本侧多 200）。只在矿区房里、
+        // 且距上次改绑超过冷却期才做；改写是就地换 id/x/y/stationId，保留栈位。
+        if (this.storeEmpty() && this.pos.roomName == task.roomName && !this.getPartCnt?.(WORK)
+            && !(task.rebindAt && Game.time - task.rebindAt < OUTER_REBIND_COOLDOWN)) {
+            const pinnedId = task.id; // 先捕获：carry 任务就地改写后 task.id 会变
+            const myData = rm[pro.stationName][pinnedId];
+            const myCt: any = myData && myData[STRUCTURE_CONTAINER] ? Game.getObjectById(myData[STRUCTURE_CONTAINER]) : null;
+            const myE = myCt ? (myCt.store[RESOURCE_ENERGY] || 0) : 0;
+            const lowMine = !myCt || myE < 400;
+            let best: any = null;
+            let bestE = lowMine ? 800 : 1900;
+            const homeRoom = Game.rooms[this.memory.roomName];
+            for (const sid in rm[pro.stationName]) {
+                if (sid == pinnedId) continue;
+                const d = rm[pro.stationName][sid];
+                if (!d || !d[STRUCTURE_CONTAINER] || d.roomName != task.roomName) continue;
+                const c2: any = Game.getObjectById(d[STRUCTURE_CONTAINER]);
+                const e2 = c2 ? (c2.store[RESOURCE_ENERGY] || 0) : 0;
+                if (e2 >= bestE && (lowMine || e2 >= myE + 200)
+                    && pro.canRebindOuterCarrier(homeRoom, this, myData, d)) {
+                    best = d;
+                    bestE = e2;
+                }
+            }
+            if (best) {
+                (this.memory.tasks || []).forEach((t: any) => {
+                    if ((t.taskName == "harvestEnergyOuterCarry" && t.id == pinnedId)
+                        || (t.taskName == "harvestEnergyOuterCarryRoadBuilder" && t.stationId == pinnedId)) {
+                        t.id = best.id;
+                        t.x = best.x;
+                        t.y = best.y;
+                        if (t.stationId !== undefined) t.stationId = best.id;
+                        delete t.returnPathIndex;
+                        delete t.outerRoadMovePos;
+                        delete t.outerRoadMoveTarget;
+                        delete t.outerRoadStuck;
+                        delete t.outerRoadStuckTick;
+                    }
+                });
+                // The registration is the source of truth for replacement demand:
+                // move it with the task now, remove stale copies, keep exactly one.
+                pro.migrateOuterCarrierRegistration(myData, best, this.id);
+                task.rebindAt = Game.time;
+                this.memory.carryWait = 0;
+                this.memory.holdWait = 0;
+                return this.execLastTask();
+            }
+        }
+        if (task.roomName != this.room.name) {
+            const data = rm[pro.stationName][task.id];
+            // Return trips use the same cached road in reverse. Apart from keeping
+            // roads unique, this avoids a fresh cross-room PathFinder search.
+            if (!pro.moveOuterCarrierOnRoad(this, task, data, -1)
+                && !pro.outerTransitHold(this, task.roomName)) this.goTo(task);
+        } else {
+            sm = rm[pro.stationName][this.headTask().id];
+            const container: any = Game.getObjectById(sm[STRUCTURE_CONTAINER]);
+            if (container) {
+                // 干涸矿点：空车不许守在卸货口/矿区路线上（实测两只空车每 tick
+                // 对穿，把 keeper 钉在三格之外 ⇒ 「容器空 ⇒ 没人采 ⇒ 更空」自锁）。
+                // 待命位从库存推出、每 tick 重算，一有能量下一 tick 就回来装。
+                // 不要给这里加时长上限：空车没有回程任务，到点只会被赶回卸货口。
+                if (pro.outerCarryShouldHold(this, container)
+                    && pro.outerCarryHoldOffRoad(this, sm, container)) {
+                    this.memory.holdWait = (this.memory.holdWait || 0) + 1;
+                    return;
+                }
+                if (this.memory.holdPos) delete this.memory.holdPos;
+                if (this.memory.holdWait) this.memory.holdWait = 0;
+                // 等货结束：把上一轮的等待计数归零（旧版本写死 150，空车会被赶回主房）。
+                if (!(this.store[RESOURCE_ENERGY] > 0) && this.memory.carryWait) this.memory.carryWait = 0;
+                if (!this.pos.isNearTo(container)) {
+                    // 矿区内部也沿缓存路径反向走到 container，避免走出一条新路线
+                    const data = rm[pro.stationName][task.id];
+                    if (!pro.moveOuterCarrierOnRoad(this, task, data, -1)) this.goTo(container);
+                    return;
+                }
+                // 只要身上有空位就补货（原来要求完全空手，"身上已经有几十能量"的车
+                // 永远补不上，在容器边干等到老死）。寿命不够回程时一点都不装。
+                if (this.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
+                    if (!lowForReturn) {
+                        // 优先捡掉落（keeper 溢出会落在**容器那一格**），必须按范围找：
+                        // 容器格被 keeper 占着，搬运爬只能站在旁边，脚下 lookFor 看不到。
+                        // 引擎 pickup 判定是 |dx|<=1 && |dy|<=1，站旁边就能捡。
+                        const drop = pro.outerCarryNearbyDrop(this);
+                        if (drop) this.pickup(drop);
+                        if (this.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && container.store[RESOURCE_ENERGY] > 0) {
+                            const code = this.withdraw(container, RESOURCE_ENERGY);
+                            if (code == ERR_NOT_IN_RANGE) this.moveTo(container);
+                        }
+                    }
+                    // 注意：不要在这里重置 carryWait —— 引擎还没把 withdraw 结果写进
+                    // store，判断不出有没有进展；计数器只在真正出发回程时清零。
+                } else if (container.store[RESOURCE_ENERGY] != container.store.getUsedCapacity()) {
+                    // 满载但容器里混了别的资源：顺手清走（add by an_w）
+                    const ResType = Object.keys(container.store).filter(e => e != RESOURCE_ENERGY).head();
+                    if (ResType) {
+                        const code = this.withdraw(container, ResType as ResourceConstant);
+                        if (code == ERR_NOT_IN_RANGE) this.moveTo(container);
+                    }
+                }
+            }
+        }
+    }
+
+    // 只查脚下这一格（每 tick，单格 lookFor 便宜），不做 8 格扫描；踩到掉落/尸体
+    // 那一格就捡，周围几格留给下一只路过的空车。寿命不够回程时也不捡。
+    if (!lowForReturn && this.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
+        const dropEnergy = this.pos.lookFor(LOOK_ENERGY).head();
+        if (dropEnergy) this.pickup(dropEnergy);
+        if (this.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
+            const tombstone = this.pos.lookFor(LOOK_TOMBSTONES).head();
+            if (tombstone && tombstone.store && tombstone.store[RESOURCE_ENERGY] > 0) {
+                this.withdraw(tombstone, RESOURCE_ENERGY);
+            }
+        }
+    }
+    if (this.store[RESOURCE_ENERGY] > 0) {
+        // 只要有能量就准备回程。
+        const sm2 = rm && rm[pro.stationName] && rm[pro.stationName][task.id];
+        const keeperAlive = sm2 && sm2["creeps"] && Game.getObjectById(sm2["creeps"][0]);
+        // 攒批回程：矿区还在出货（容器有货或 keeper 活着）就等到装满（FILL_WAIT），
+        // 确实干涸则等 DRY_WAIT 后带货走。两个上限只为「绝不楔死」。
+        // 只在**已到矿区**后才计等待（出库途中顺路捡能量不该累积 carryWait）。
+        if (task.roomName == this.room.name && this.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
+            const cont: any = sm2 && Game.getObjectById(sm2[STRUCTURE_CONTAINER]);
+            const dry = !cont || !(cont.store[RESOURCE_ENERGY] > 0);
+            this.memory.carryWait = (this.memory.carryWait || 0) + 1;
+            const limit = (keeperAlive || !dry) ? OUTER_CARRY_FILL_WAIT : OUTER_CARRY_DRY_WAIT;
+            if (this.memory.carryWait < limit) return;
+        }
+        this.memory.carryWait = 0;
+        const data = task.roomName && task.id
+            ? (Memory.rooms[task.roomName] && Memory.rooms[task.roomName][pro.stationName]
+                && Memory.rooms[task.roomName][pro.stationName][task.id]) : undefined;
+        const home = this.mainRoom();
+        if (!home || !home.storage) return; // 主房/storage 拿不到：本 tick 跳过
+        const dropOff = pro.outerCarryDropOff(home);
+        const isRoadBuilder = this.getPartCnt(WORK) > 0 && this.getActiveBodyparts(WORK) > 0;
+        if (data && !pro.outerRoadComplete(data) && isRoadBuilder) {
+            // 道路未修好时只让带 WORK 的专职 carrier 修路；普通搬运爬仍走缓存路线送货。
+            this.addTask(UtilsTask.task(dropOff, "harvestEnergyOuterCarryRoadBuilder", undefined, {
+                mineRoom: task.roomName, stationId: task.id, keepBuilding: true, roadDir: 1,
+            }));
+        } else {
+            this.addTask([
+                UtilsTask.task(home.storage, "fillRes", undefined, { resType: RESOURCE_ENERGY }),
+                // 栈顶：沿缓存路线走回主房，到场后卸到 storage。
+                UtilsTask.task(dropOff, "harvestEnergyOuterCarryRoadBuilder", undefined, {
+                    mineRoom: task.roomName, stationId: task.id, roadDir: 1,
+                }),
+            ]);
+        }
+    }
+};
+
+/**
+ * Large keeper groups are only for shard3's CPU-saving mode. Elsewhere
+ * standard energy keepers cap at 6 WORK (12 energy/tick before repairs).
+ */
+const LARGE_OUTER_KEEPER_GROUPS = 5;
+const LARGE_HOME_KEEPER_GROUPS = 13;
