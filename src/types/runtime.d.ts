@@ -70,6 +70,8 @@ declare var HelperError: any;
 declare var HelperCpuUsed: any;
 declare var HelperRoomResource: any;
 declare var HelperVisual: any;
+declare var structuresShape: { [structure: string]: string };
+declare var structuresColor: { [structure: string]: string };
 declare var HelperTelemetrySegment: any;
 declare var ConsoleDashboard: any;
 declare var PriorityQueue: typeof import("../core/priorityQueue").PriorityQueue;

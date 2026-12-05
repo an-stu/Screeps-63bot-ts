@@ -31,6 +31,7 @@ const Game = {
     gcl: { level: 0, progress: 0, progressTotal: 1 },
     resources: {},
     market: {},
+    map: { visual: { text: () => {}, line: () => {}, circle: () => {} } },
     getObjectById: () => null,
 };
 const Memory = {};
@@ -46,6 +47,12 @@ const sandbox = {
             return fs.readFileSync(path.join(__dirname, "..", "assets", "algo_wasm_priorityqueue.wasm"));
         }
         throw new Error(`bundle 不应在冒烟测试中 require ${name}`);
+    },
+    RoomVisual: class RoomVisual {
+        constructor(name) { this.name = name; this.calls = 0; }
+        text() { this.calls++; }
+        line() { this.calls++; }
+        poly() { this.calls++; }
     },
     RawMemory: {
         segments: {},
@@ -182,4 +189,18 @@ if (typeof resText !== "string" || !resText.startsWith("Game.cpu.used:")) throw 
 const roomResText = sandbox.global.HelperRoomResource.showRoomRes();
 if (typeof roomResText !== "string") throw new Error("showRoomRes 返回值错误");
 
-console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource ready");
+// 可视化：开启 visual 功能后应能建 RoomVisual 且同 tick 复用
+Memory.cpuFeatures = { visual: true };
+const visualApi = sandbox.global.HelperVisual;
+const color = visualApi.randomColor(12345);
+if (!/^#[0-9A-Z]{6}$/.test(color)) throw new Error("randomColor 结果错误: " + color);
+const v1 = visualApi.getRoomVisual("W1N1");
+const v2 = visualApi.getRoomVisual("W1N1");
+if (v1 !== v2 || v1.name !== "W1N1") throw new Error("RoomVisual 同 tick 缓存失败");
+Game.time = 11;
+if (visualApi.getRoomVisual("W1N1") === v1) throw new Error("RoomVisual 跨 tick 未重建");
+visualApi.showText("W1N1", "hi", { x: 10, y: 10 }, "cyan", 0.5);
+visualApi.showLine({ x: 1, y: 1, roomName: "W1N1" }, { x: 2, y: 2, roomName: "W1N1" }, "red");
+Game.time = 12;
+
+console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual ready");

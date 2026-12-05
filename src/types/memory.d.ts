@@ -1,3 +1,8 @@
+/** 房间记忆：旧代码按需写入 structMap/stationUpgrade 等键。 */
+interface RoomMemory {
+    [key: string]: any;
+}
+
 /**
  * Memory 的扩展字段。
  *

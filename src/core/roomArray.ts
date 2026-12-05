@@ -5,24 +5,24 @@
  * 比对象/Map 更省内存和 CPU。旧实现通过 `__proto__` 注入方法，
  * 这里改成普通类方法，语义等价、可读性更好。
  */
-export class RoomArray {
+export class RoomArray<T = any> {
     /** 2500 格的扁平数组；init() 前为 undefined。 */
-    arr?: number[];
+    arr?: T[];
 
     /** 写入新值并返回旧值（常用于“取出并清空”）。 */
-    exec(x: number, y: number, val: number): number {
+    exec(x: number, y: number, val: T): T {
         const tmp = this.arr![x * 50 + y];
         this.set(x, y, val);
         return tmp;
     }
 
     /** 读取一格。 */
-    get(x: number, y: number): number {
+    get(x: number, y: number): T {
         return this.arr![x * 50 + y];
     }
 
     /** 写入一格。 */
-    set(x: number, y: number, value: number): void {
+    set(x: number, y: number, value: T): void {
         this.arr![x * 50 + y] = value;
     }
 
@@ -30,13 +30,13 @@ export class RoomArray {
     init(): this {
         if (!this.arr) this.arr = new Array(50 * 50);
         for (let i = 0; i < 2500; i++) {
-            this.arr[i] = 0;
+            this.arr[i] = 0 as any;
         }
         return this;
     }
 
     /** 遍历整房（逐行 y，再逐列 x）。 */
-    forEach(func: (x: number, y: number, value: number) => void): void {
+    forEach(func: (x: number, y: number, value: T) => void): void {
         for (let y = 0; y < 50; y++) {
             for (let x = 0; x < 50; x++) {
                 func(x, y, this.get(x, y));
@@ -45,7 +45,7 @@ export class RoomArray {
     }
 
     /** 遍历四邻（不含自身），越界跳过。 */
-    for4Direction(func: (x: number, y: number, value: number) => void, x: number, y: number): void {
+    for4Direction(func: (x: number, y: number, value: T) => void, x: number, y: number): void {
         for (const e of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
             const xt = x + e[0];
             const yt = y + e[1];
@@ -54,7 +54,7 @@ export class RoomArray {
     }
 
     /** 遍历以 (x,y) 为中心、半径 range 的方形区域（不含中心）。 */
-    forNear(func: (x: number, y: number, value: number) => void, x: number, y: number, range = 1): void {
+    forNear(func: (x: number, y: number, value: T) => void, x: number, y: number, range = 1): void {
         for (let i = -range; i <= range; i++) {
             for (let j = -range; j <= range; j++) {
                 const xt = x + i;
@@ -65,7 +65,7 @@ export class RoomArray {
     }
 
     /** 遍历房间边界一圈（左右两列 + 上下两行）。 */
-    forBorder(func: (x: number, y: number, value: number) => void): void {
+    forBorder(func: (x: number, y: number, value: T) => void): void {
         for (let y = 0; y < 50; y++) {
             func(0, y, this.get(0, y));
             func(49, y, this.get(49, y));
@@ -82,7 +82,7 @@ export class RoomArray {
      */
     initRoomTerrainWalkAble(roomName: string): void {
         const terrain = new Room.Terrain(roomName);
-        this.forEach((x, y) => this.set(x, y, terrain.get(x, y) == 1 ? 0 : terrain.get(x, y) == 0 ? 1 : 2));
+        this.forEach((x, y) => this.set(x, y, (terrain.get(x, y) == 1 ? 0 : terrain.get(x, y) == 0 ? 1 : 2) as any));
     }
 }
 
