@@ -320,7 +320,7 @@ const OUTER_CARRIER_PRESPAWN = 100;
 const OUTER_CARRIER_LOAD_RETURN_MARGIN = 50;
 
 /**
- * 外矿搬运爬改绑冷��（tick）。用户 2026-11-17："远的车多近的少、反复横跳浪费
+ * 外矿搬运爬改绑冷（tick）。用户 2026-11-17："远的车多近的少、反复横跳浪费
  * 时间"——空车每 tick 按容器瞬时存量决定改绑，会在两矿点之间来回掉头。改绑后
  * 至少稳定服务这么久才允许再次改绑：远矿点往返约 2×pathTime≈200 tick，400 约
  * 两趟，足以让分配稳定下来。
@@ -1135,4 +1135,334 @@ Creep.prototype.coreBuster = function (this: any): void {
     if (!ranged && ret != OK && ret != ERR_NO_BODYPART
         && this.hits < this.hitsMax && this.getActiveBodyparts(HEAL) > 0) this.heal(this);
     if (ret != OK && ret != ERR_NO_BODYPART) this.moveTo(target, { range: ranged ? 3 : 1 });
+};
+
+/**
+ * 外矿防守爬主循环：优先接战（含 T3 强化小队与 invader 双人组），其次救人，
+ * 最后回自己认领的窝贴守。
+ *
+ * 核心纪律（都有实测依据）：
+ *  · 只打**活体敌人**，不啃 invaderCore（拆核是 coreBuster 专队，core 10 万血拆不动，
+ *    旧逻辑让防守爬离岗几十格去敲，窝区失守丢了 13 只爬）；
+ *  · 威胁判定**全房统一**（任一 lair 半径内，或贴近任何己方爬），但按组分工：
+ *    别组只有「比本组最近者还近 ≥20 格」才许接手；
+ *  · 只有**距目标最近**的防守爬出手；已接战者不参与竞争，但邻近目标
+ *    （ENGAGE_SPREAD 内）由同一只兼顾；
+ *  · 治疗每 tick 都做（旧写法在有目标时 return，导致矿工被咬死）；
+ *  · 近战先算「这一场赢不赢」再决定贴脸对拼还是退 4 格自愈；
+ *  · 行军沿外矿路线（方向 -1），拿不到路线也**只朝房中心走、不 goTo(task)**。
+ */
+Creep.prototype.outerDefense = function (this: any): void {
+    const task = this.headTask();
+    const raid = global.OuterInvaderDefense;
+    if (task?.outerInvaderOrder && raid) return raid.run(this, task);
+    const retreat = task && pro.outerRetreatCheck(task.roomName);
+    const atMine = task && this.room.name === task.roomName;
+    if (task && raid && (retreat || task.rangedKiter || task.invaderDuoSpawn)) {
+        if (raid.guardLegacy(task.roomName, Game.rooms[task.roomName])) {
+            if (this.hits < this.hitsMax && this.getActiveBodyparts(HEAL)) this.heal(this);
+            return raid.retireLegacy(this, task, true);
+        }
+        if (task.rangedKiter || task.invaderDuoSpawn) {
+            if (atMine && !retreat && pro.healOuterAfterInvader(this)) return;
+            return raid.retireLegacy(this, task, false);
+        }
+    }
+    if (task && task.rangedKiter) return pro.outerDefenseRangedKiter(this, task);
+    if (retreat && atMine) this.memory.outerHealAfterInvader = true;
+    if (!retreat && atMine && this.memory.outerHealAfterInvader
+        && !pro.defenseHostiles(this.room).some((h: any) => pro.outerHostileIsThreat(h))) {
+        if (pro.healOuterAfterInvader(this)) return;
+        delete this.memory.outerHealAfterInvader;
+    }
+    if (retreat && (retreat.count >= 2 || task.invaderDuoKey)) {
+        if (task.invaderDuoKey && task.invaderDuoAbandoned === task.invaderDuoKey) {
+            return pro.outerRetreatMove(this, false);
+        }
+        if (retreat.count >= 2) {
+            if (pro.outerInvaderDuoFighter(task.roomName, retreat) !== this) {
+                if (this.hits < this.hitsMax) this.heal(this);
+                return pro.outerRetreatMove(this, false);
+            }
+            task.invaderDuoKey = retreat.duo.key;
+        }
+        if (this.room.name === task.roomName) return pro.fightOuterInvaderDuo(this, task, retreat);
+        if (this.hits < this.hitsMax) this.heal(this);
+    } else if (task?.invaderDuoSpawn) {
+        return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
+    } else if (task?.invaderDuoKey) {
+        delete task.invaderDuoKey;
+        delete task.invaderDuoContact;
+    }
+    // T3 强化的小队防守爬：目标房 invader 清干净一段时间 → 回主房贴 spawn 回收。
+    // 放在最前面：回收期间不再接战、不再巡逻，直接走人。
+    if (pro.squadDefenderShouldRecycle(this, task)) {
+        return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
+    }
+    // 普通矿房清干净之后没有岗位可守（没窝 ⇒ outerDefensePosts 为空），
+    // 不退役就会一直站到 ttl 耗尽（实测 shard2 E52S29 站了 2 只）。
+    if (pro.outerDefenderIdleShouldRetire(this, this.room)) {
+        delete this.memory.targetId;
+        return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
+    }
+    if (task.roomName != this.room.name) {
+        // 行军：沿**外矿路线**一格一格走到矿区。不能把「目标房里的坐标」直接交给
+        // moveTo —— 引擎判定跨房目标的距离只用房内格差，实测 W33N55(8,37) 到
+        // (25,25,W34N55) 的 getRangeTo 返回 17，于是 moveTo(...,{range:20}) 让出兵房
+        // 大半张图都算「已到达」⇒ 防守爬一出生就原地站死（3 只分别卡 287/1319/1469
+        // tick，出行率 0）；而 outerDefendersFull 只要一个威胁房编制不满就把整条外矿
+        // 生产挡住 ⇒ 不进矿区 ⇒ 拿不回视野 ⇒ 自我锁死几千 tick。
+        //
+        // 路线点集方向：index 0 = 矿区容器旁，最后一点 = 主房，所以「去矿区」= index
+        // 递减 = direction -1，与搬运爬出行方向一致。拿不到路线时退回「朝房中心走」
+        // 且**不带 range**；绝不能退回 goTo(task)（那正是历史上把防守爬钉死在边境
+        // 门格、ttl 耗尽在门口的做法）。
+        const defenseData = Memory.rooms[task.roomName]
+            && Memory.rooms[task.roomName][pro.stationName]
+            && Memory.rooms[task.roomName][pro.stationName][task.id];
+        if (!defenseData || !pro.moveOuterCarrierOnRoad(this, task, defenseData, -1)) {
+            this.moveTo(new RoomPosition(25, 25, task.roomName));
+        }
+        return;
+    }
+
+    const posts = pro.outerDefensePosts(this);
+    // 防守爬只打**活体敌人**，不再去啃 invaderCore（拆 core 是 coreBuster 专队的活）。
+    let target: any = Game.getObjectById(this.memory.targetId);
+    if (this.memory.targetId && (!target || !target.body)) {
+        // 目标没了；或还钉在 invaderCore 这类**结构**上（老 memory 遗留）→ 一律丢弃。
+        delete this.memory.targetId;
+        target = undefined;
+    }
+    // 活体敌人每 tick 重查，优先级高于一切静态目标。
+    //  1) 守卫半径内的窝区敌人（keeper 出窝）；
+    //  2) 友军遇袭：敌人贴近任何己方爬（OUTER_DEFENSE_HELP_RADIUS）。
+    // 威胁判定全房统一，但按分组纪律过滤（见下）。
+    let hostileCreeps = pro.defenseHostiles(this.room).filter((e: any) => {
+        // 带攻击部件的 Invader 全房可打；只剩 heal-only Invader 视为安全，不追奶妈。
+        if (!pro.outerHostileIsThreat(e)) return false;
+        if (e.owner && e.owner.username == "Invader") return true;
+        return allLairsCached(this).some((l: any) => e.pos.getRangeTo(l.pos) <= OUTER_DEFENSE_GUARD_RADIUS)
+            || alliesCached(this).some((c: any) => c.pos.getRangeTo(e.pos) <= OUTER_DEFENSE_HELP_RADIUS);
+    });
+    if (hostileCreeps.length) {
+        // 分组纪律：窝区威胁归它所在组的防守爬；别组只有「比本组最近者还近 ≥20 格」
+        // 才许接手，否则两组会互相跑去对方那半边。本组没人时直接放行。
+        const myGroup = this.memory.defenseGroup;
+        hostileCreeps = hostileCreeps.filter((h: any) => {
+            if (myGroup === undefined) return true;
+            const hg = pro.hostileDefenseGroup(this.room, allLairsCached(this), h);
+            if (hg === undefined || hg == myGroup) return true;
+            let ownerNear = Infinity;
+            alliesCached(this).forEach((c: any) => {
+                if (c === this || c.memory.role != "outerHarvestDefenser") return;
+                if (c.memory.defenseGroup != hg) return;
+                const r = c.pos.getRangeTo(h.pos);
+                if (r < ownerNear) ownerNear = r;
+            });
+            if (ownerNear === Infinity) return true; // 本组无人 → 我来
+            return this.pos.getRangeTo(h.pos) + 20 <= ownerNear; // 必须近 ≥20 格
+        });
+    }
+    if (hostileCreeps.length) {
+        // 只有距目标最近的防守爬出手；已接战者不参与竞争，但邻近目标由同一只兼顾。
+        hostileCreeps = hostileCreeps.filter((h: any) => {
+            const d = this.pos.getRangeTo(h.pos);
+            return alliesCached(this).every((c: any) => c === this || c.memory.role != "outerHarvestDefenser"
+                || (c.memory.targetId && c.memory.targetId != h.id
+                    && c.pos.getRangeTo(h.pos) > OUTER_DEFENSE_ENGAGE_SPREAD)
+                || c.pos.getRangeTo(h.pos) >= d);
+        });
+    }
+    if (hostileCreeps.length) {
+        // 目标取舍：优先打已经在流血的那只（Overmind 的 hitsMax-hits 打分），但只在
+        // 接战半径内比较 —— 无界追残血会为几十格外的一只 keeper 走开，把正在被咬的
+        // 矿工丢在原地。同分（都没掉血）退回「最近」。
+        const wounded = hostileCreeps.filter((h: any) => this.pos.getRangeTo(h.pos) <= OUTER_DEFENSE_ENGAGE_SPREAD
+            && h.hits < h.hitsMax);
+        let pick: any;
+        if (wounded.length) {
+            wounded.sort((a: any, b: any) => (b.hitsMax - b.hits) - (a.hitsMax - a.hits)
+                || this.pos.getRangeTo(a.pos) - this.pos.getRangeTo(b.pos));
+            pick = wounded.head();
+        } else {
+            pick = this.pos.findClosestByRange(hostileCreeps);
+        }
+        if (pick && (!target || target.id != pick.id)) {
+            target = pick;
+            this.memory.targetId = pick.id;
+        }
+    } else if (target) {
+        // 本 tick 没有活体 → 目标作废，回岗位贴窝。
+        delete this.memory.targetId;
+        target = undefined;
+    }
+
+    const em: any = Game.getObjectById(this.memory.targetId);
+    const ranged = this.getActiveBodyparts(RANGED_ATTACK) > 0;
+    // 引擎意图优先级：attack 的冲突表含 heal/rangedHeal，同 tick 有 heal 时 attack 不会
+    // 执行；只有 RANGED_ATTACK 与 heal 不冲突。近战贴脸那一 tick 必须先 attack，否则
+    // 就是「一直奶、一刀不砍」（实测 15A/1H 打 1A+1RA invader 只自愈不输出）。
+    const meleeStrike = !!em && !ranged && this.getActiveBodyparts(ATTACK) > 0
+        && this.pos.getRangeTo(em.pos) <= 1;
+    // 治疗每 tick 都要做，不能放进「没有敌人」的分支里（旧写法只要有目标就 return，
+    // 而那个目标经常是打不动的 invaderCore ⇒ 治疗分支永远执行不到，矿工被磨死）。
+    // 先救 3 格内掉血比例最高的己方爬（贴身用 heal 效率更高），没有伤员才自愈。
+    let hurt = this.pos.findInRange(FIND_MY_CREEPS, 3, { filter: (e: any) => e.hits < e.hitsMax });
+    let healingAlly = false;
+    if (!meleeStrike) {
+        if (hurt.length) {
+            hurt.sort((a: any, b: any) => a.hits / a.hitsMax - b.hits / b.hitsMax);
+            const ally = hurt[0];
+            const code = this.pos.getRangeTo(ally) <= 1 ? this.heal(ally) : this.rangedHeal(ally);
+            if (code == ERR_NOT_IN_RANGE) pro.defenseStep(this, ally, 1);
+            healingAlly = true;
+        } else if (this.hits < this.hitsMax) {
+            this.heal(this);
+        }
+    }
+    this.memory.dontPullMe = false;
+
+    if (em) {
+        // 攻击手段跟着实际体型走：远程体型在 range 3 对射，近战体型贴身 attack。
+        // 原来只调 attack(em)：远程体型 attack 恒返回 ERR_NO_BODYPART(-12) ≠
+        // ERR_NOT_IN_RANGE(-9)，moveTo 永远不会被调用 ⇒ 锁定目标后一步不走，站到 ttl 耗尽。
+        if (!ranged) {
+            // 近战对拼规则：**能不能赢算了再打**。
+            //   · source keeper 不追人，打不过可以退（退开它回矿点，range 4 只吃 10/发
+            //     而自愈 132/发 → 4 格是免费医院）；
+            //   · invader / 玩家爬会追，退了照样贴上来，不如站着对拼；
+            //   · keeper 贴身 10A×30+10RA×10 = 400/发；range 4 = 10、≥5 = 0。
+            // 对拼账用自己实际部件算：总伤害 ≥ 输出+自愈 就赢不了 → 退 4 格自愈等队友。
+            const keeper = !!(em.owner && em.owner.username == "Source Keeper");
+            const ours = 30 * this.getPartCnt(ATTACK) + 12 * this.getPartCnt(HEAL);
+            let incoming = 0;
+            pro.defenseHostiles(this.room).forEach((c: any) => {
+                // 半径 5：这场里「很快能加入」的敌人都算（keeper 平地 0.35 格/tick）。
+                // 只看 3 格会导致「贴上去才发现打不过 → 退开 → 又判定能打 → 再贴」抖动。
+                if (this.pos.getRangeTo(c.pos) > 5) return;
+                incoming += 30 * c.getActiveBodyparts(ATTACK) + 10 * c.getActiveBodyparts(RANGED_ATTACK);
+            });
+            const winnable = incoming < ours;
+            const badlyHurt = this.hits < this.hitsMax / 2;
+            // 收尾例外：目标再两 tick 就能打死（≤2×我们的输出）→ 照打。
+            // 否则会出现「两只 keeper 一起守着 → 两只防守爬都退到 4 格干等」的死局。
+            const finishing = em.hits <= 30 * this.getPartCnt(ATTACK) * 2;
+            if (keeper && !finishing && (badlyHurt || !winnable)) {
+                // 判据用 getRangeTo < 4：inRangeTo(em,4) 在贴身时也为真（range 1 ≤ 4），
+                // 原来那句等于「永远不后退」—— 重伤防守爬其实一直挨 400/发。
+                if (meleeStrike && this.hits < this.hitsMax && this.getActiveBodyparts(HEAL) > 0) this.heal(this);
+                if (this.pos.getRangeTo(em.pos) < 4) pro.defenseStep(this, em, 4);
+                return;
+            }
+            // 账算得赢（或对手会追人退不掉）→ 贴脸对拼，输出最大化。
+            const ret = this.attack(em);
+            // 贴身命中后原地攻击、不再朝目标格移动（否则双方一起迈步会互换位置，
+            // 命中节奏被打断，用户 2026-11-26）。
+            if (ret == OK) return;
+            if (ret != ERR_NO_BODYPART) pro.defenseStep(this, em, 1);
+            return;
+        }
+        const ret = this.rangedAttack(em);
+        if (ret != OK && ret != ERR_NO_BODYPART) pro.defenseStep(this, em, 3);
+        // Overmind hydralisk 语义：血 <90% 就风筝后撤一格（保持 3~4 格对射）；
+        // 单 keeper 时贴近近战队友当奶妈。
+        if (this.hits < this.hitsMax * 0.9) {
+            // 风筝后撤：PathFinder 绝不能每 tick 跑（实测交战期单项 13.72 CPU/tick，
+            // 热点就是每 tick 重算 flee 搜索）。只缓存选到的单步，到达或 4 tick 后再算。
+            let fs = this.memory.fleeStep;
+            if (!fs || Game.time - fs.t >= 4 || (this.pos.x == fs.x && this.pos.y == fs.y)) {
+                const step = PathFinder.search(this.pos, { pos: em.pos, range: 5 }, { flee: true, maxRooms: 1 }).path[0];
+                if (step) {
+                    fs = this.memory.fleeStep = { x: step.x, y: step.y, t: Game.time };
+                } else {
+                    delete this.memory.fleeStep;
+                    fs = null;
+                }
+            }
+            if (fs) this.moveTo(new RoomPosition(fs.x, fs.y, this.room.name));
+        } else if (pro.defenseHostiles(this.room).filter((h: any) => pro.outerHostileIsThreat(h)).length == 1) {
+            const reaper = pro.defenseAllies(this.room).filter((c: any) =>
+                c.memory.role == "outerHarvestDefenser" && c != this && c.memory.targetId)[0];
+            if (reaper && reaper.hits < reaper.hitsMax && this.pos.getRangeTo(reaper) <= 3) {
+                this.rangedHeal(reaper);
+            } else if (reaper && this.pos.getRangeTo(reaper) > 3) {
+                pro.defenseStep(this, reaper, 3);
+            }
+        }
+        // 自愈/救人都已在上面做过；这里只在还在掉血且没救别人时补一次自愈。
+        if (!healingAlly && this.hits < this.hitsMax) this.heal(this);
+        return;
+    }
+    // 有伤员在场（且自己不是那个伤员）就专心救人，先别去巡逻/贴窝。
+    if (healingAlly || hurt.length) return;
+
+    // 没有敌人也没有伤员 → 回到自己认领的窝旁边贴守。
+    // 分工（2026-10-20 重写）：有活体 keeper 的窝优先，其次出怪倒计时小的；
+    // 同组人够就按同伴名字序取自己的槽位，一人守一个窝；人比窝少时钉住有 keeper 的窝。
+    if (posts.length) {
+        const wp = pro.outerDefensePatrolTarget(this, posts);
+        // 贴着窝站（range 1）：隔三格打不到刚出窝的 keeper，也只有贴着才会成为
+        // 「最近的爬」把它钉住。同组多只按名字序错开驻守距离（1/2/3），避免对穿。
+        let standRange = 1;
+        const mates = pro.defenseAllies(this.room)
+            .filter((c: any) => c.memory.role == "outerHarvestDefenser"
+                && c.memory.defenseGroup === this.memory.defenseGroup)
+            .map((c: any) => c.name).sort();
+        if (mates.length >= 2) {
+            const slot = mates.indexOf(this.name);
+            if (slot >= 0) standRange = 1 + (slot % 3);
+        }
+        if (wp && !this.pos.inRangeTo(wp.pos, standRange)) {
+            this.moveTo(wp.pos, { range: standRange });
+        }
+        return;
+    }
+
+    // **没有窝可守时不许再朝任务目标（能量矿的容器）走**：普通矿房 lair=0 ⇒ posts
+    // 为空，两只防守爬都朝同一个 station 容器走、每 tick 互相挤开，就是对穿/堵路。
+    // 只有任务目标是矿物/存款（有 mineralType）时才需要贴上去守；纯能量矿房原地待命。
+    const obj: any = this.headTaskObj();
+    const mineralTarget = obj && obj.mineralType !== undefined;
+    if (mineralTarget && !this.pos.inRangeTo(obj, 3)) {
+        this.moveTo(obj);
+    }
+};
+
+/** 同 tick 复用的己方爬/窝列表（避免同一函数里重复扫描）。 */
+function alliesCached(creep: any): any[] {
+    const room = creep.room;
+    if (room._stationAlliesTick === Game.time) return room._stationAllies;
+    room._stationAlliesTick = Game.time;
+    room._stationAllies = pro.defenseAllies(room);
+    return room._stationAllies;
+}
+
+function allLairsCached(creep: any): any[] {
+    const room = creep.room;
+    if (room._stationLairsTick === Game.time) return room._stationLairs;
+    room._stationLairsTick = Game.time;
+    room._stationLairs = pro.defenseLairs(room);
+    return room._stationLairs;
+}
+
+/** 登记外矿防守爬（内容变化才写回）。 */
+Creep.prototype.registerStationSourcesDefenseOutRoom = function (this: any): void {
+    const head = this.headTask();
+    const rm = Memory.rooms[head.roomName];
+    if (rm && rm[pro.stationName] && rm[pro.stationName][head.id]) {
+        const source = rm[pro.stationName][head.id];
+        const rmHarList: string[] = source["defenseCreeps"] || [];
+        let changed = false;
+        const alive: string[] = [];
+        for (const id of rmHarList) {
+            if (Game.getObjectById(id as any)) alive.push(id);
+            else changed = true;
+        }
+        if (!alive.includes(this.id)) {
+            alive.push(this.id);
+            changed = true;
+        }
+        if (changed) source["defenseCreeps"] = alive;
+    }
 };

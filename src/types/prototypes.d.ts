@@ -204,6 +204,8 @@ interface Creep {
     reserveOuterHar(): void;
     registerStationSourcesCarryOutRoom(): void;
     coreBuster(): void;
+    outerDefense(): void;
+    registerStationSourcesDefenseOutRoom(): void;
 
     /** 升级链（src/stations/upgrade.ts）。 */
     registerStationUpgrade(): void;
