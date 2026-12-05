@@ -5,10 +5,12 @@
  * TypeScript 版本用 import 的副作用复刻同样的顺序；新增模块必须按依赖顺序
  * 追加到下面的 import 列表里。
  */
+import "./core/priorityQueue";
 import "./core/algorithm";
 import "./core/roomArray";
 import "./helpers/consoleLogger";
 import "./helpers/cpuUsed";
+import "./helpers/telemetrySegment";
 import "./helpers/error";
 import "./core/utils";
 import "./core/utilsTask";

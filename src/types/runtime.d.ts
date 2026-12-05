@@ -37,6 +37,24 @@ declare const RESOURCE_CPU_UNLOCK: string;
  */
 interface Room {
     my: boolean;
+    /** @types/screeps 3.x 未收录的后期 API。 */
+    factory?: StructureFactory;
+    labs?: StructureLab[];
+}
+
+/**
+ * WebAssembly 最小类型声明。
+ *
+ * tsconfig 不含 DOM lib，而 Screeps 运行时提供标准 WebAssembly。
+ */
+declare namespace WebAssembly {
+    class Module {
+        constructor(bytes: any);
+    }
+    class Instance {
+        constructor(module: Module, imports?: any);
+        readonly exports: any;
+    }
 }
 
 /**
@@ -54,7 +72,9 @@ declare var HelperRoomResource: any;
 declare var HelperVisual: any;
 declare var HelperTelemetrySegment: any;
 declare var ConsoleDashboard: any;
-declare var PriorityQueue: any;
+declare var PriorityQueue: typeof import("../core/priorityQueue").PriorityQueue;
+declare var NewNode: typeof import("../core/priorityQueue").NewNode;
+declare var ReclaimNode: typeof import("../core/priorityQueue").ReclaimNode;
 declare var UnionFind: typeof import("../core/algorithm").UnionFind;
 declare var bipartiteGraphMatching: typeof import("../core/algorithm").bipartiteGraphMatching;
 declare var BetterMove: any;

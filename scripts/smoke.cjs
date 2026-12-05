@@ -41,7 +41,16 @@ const sandbox = {
     console: { log: () => {}, logUnsafe: undefined },
     _: require("lodash"),
     require: (name) => {
+        // 唯一的运行时 require：wasm 二进制模块（部署时作为独立模块上传）。
+        if (name === "algo_wasm_priorityqueue") {
+            return fs.readFileSync(path.join(__dirname, "..", "assets", "algo_wasm_priorityqueue.wasm"));
+        }
         throw new Error(`bundle 不应在冒烟测试中 require ${name}`);
+    },
+    RawMemory: {
+        segments: {},
+        setActiveSegments: () => {},
+        getActiveSegments: () => [],
     },
     module: { exports: {} },
     exports: undefined,
@@ -99,4 +108,20 @@ if (summary.samples !== 2 || Math.abs(summary.average - 2) > 1e-9) throw new Err
 const renewal = cpuApi.renewAccountUnlock();
 if (renewal.state !== "no_stock") throw new Error("renewAccountUnlock 状态错误: " + renewal.state);
 
-console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed ready");
+const PQ = sandbox.global.PriorityQueue;
+const pq = new PQ(false);
+pq.push(sandbox.global.NewNode(5));
+pq.push(sandbox.global.NewNode(1));
+pq.push(sandbox.global.NewNode(3));
+if (pq.size() !== 3) throw new Error("PriorityQueue 容量错误");
+if (pq.pop().k !== 5) throw new Error("PriorityQueue 最大优先出队错误");
+if (pq.top().k !== 3) throw new Error("PriorityQueue top 错误");
+
+// 段遥测：tick 10 时写入段 90
+Game.time = 10;
+Memory.codeHealth = { cpu: 1.2, averageCpu: 1.1, bucket: 9000, creeps: 10, powerCreeps: 1 };
+sandbox.global.HelperTelemetrySegment.exec();
+const segText = sandbox.RawMemory.segments[90];
+if (typeof segText !== "string" || JSON.parse(segText).v !== 1) throw new Error("遥测段未写入");
+
+console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry ready");

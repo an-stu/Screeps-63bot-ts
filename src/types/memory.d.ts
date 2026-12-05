@@ -13,6 +13,15 @@ interface Memory {
         lastErrorTick?: number;
         errorCount?: number;
         lastError?: string;
+        /** main 写入的每 tick 汇总（遥测段使用）。 */
+        cpu?: number;
+        averageCpu?: number;
+        bucket?: number;
+        creeps?: number;
+        powerCreeps?: number;
+        fullSourceContainers?: number;
+        totalSourceContainers?: number;
+        phases?: any;
     };
 
     /** 低 CPU 模式的手动开关（shard3）。 */
