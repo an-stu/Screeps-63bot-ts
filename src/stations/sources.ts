@@ -550,3 +550,133 @@ Creep.prototype.harvestEnergyOuterKeeper = function (this: any): void {
         }
     }
 };
+
+/**
+ * 外矿矿物 keeper：把矿采进旁边的容器。
+ *
+ * 矿物记录挂在 StationMineral.stationName（一房一条、不按 id 分桶），不是本模块的
+ * "stationSources" —— 原来按 [pro.stationName][task.id] 取到 undefined，下一行
+ * station["container"] 必定抛 TypeError（外矿矿物爬一旦出生每 tick 报错）。
+ * mineral/container 必须声明在 if/else 之外：收尾的「捡尸体/捡掉落物」块也要用，
+ * 原来它们在 else 块里是 let，收尾块执行必然 ReferenceError（Memory.codeHealth
+ * errorCount 4198 那条）。
+ */
+Creep.prototype.harvestMineralOuterKeeper = function (this: any): void {
+    const task = this.headTask();
+    if (task && pro.outerRetreatCheck(task.roomName)) return pro.outerRetreatMove(this, false);
+    const mineral: any = Game.getObjectById(task["id"]);
+    const station = Memory.rooms[task.roomName] && Memory.rooms[task.roomName][StationMineral.stationName];
+    const container: any = station && Game.getObjectById(station["container"]);
+    if (task.roomName != this.room.name) {
+        this.goTo(task);
+        return;
+    }
+    if (container && !container.pos.isEqualTo(this)) {
+        this.addTask(UtilsTask.task(container, "concatStationSources"));
+        this.addTaskAndExec(UtilsTask.task(container, "goToPop"));
+        return;
+    }
+    if (mineral && mineral.mineralAmount > 0) {
+        // 出兵主房能量储备过少 → 暂停采集（用户 2026-11-29）。外矿房没有 storage，
+        // 真正出能量的是主房；挖出来的矿还要占 spawn 预算去换矿爬/搬运。
+        const home = this.mainRoom ? this.mainRoom() : undefined;
+        if (home && global.StationMineral && global.StationMineral.energyTooLowToMine
+            && global.StationMineral.energyTooLowToMine(home)) return;
+        const res = this.harvest(mineral);
+        // 容器可能被 keeper 打掉（container 为 null）：harvest 照旧跑，
+        // 但不能拿 null 去 repair —— 那会另外抛 TypeError。
+        if (res !== OK && container && this.store.getUsedCapacity(RESOURCE_ENERGY) > 0) {
+            this.repair(container);
+        }
+    }
+    if (this.ticksToLive % 17 == 0 && this.ticksToLive > 40 && container
+        && container.store.getFreeCapacity() > 50) {
+        // 容器没空位就不捡（捡了卸不下，200 容量的爬会被自己拿的东西塞死，
+        // harvest ERR_FULL + repair 空操作 = 卡到老死）。搬运爬会来清出空间。
+        const tombstone = this.pos.findInRange(FIND_TOMBSTONES, 3).head();
+        if (tombstone && mineral && tombstone.store[RESOURCE_ENERGY] > 0) {
+            this.transfer(container, mineral.mineralType);
+            this.withdraw(tombstone, RESOURCE_ENERGY);
+        }
+        const dropEnergy = this.pos.findInRange(FIND_DROPPED_RESOURCES, 3).head();
+        if (dropEnergy && mineral) {
+            this.transfer(container, mineral.mineralType);
+            this.pickup(dropEnergy);
+        }
+        // 顺手捡到的能量必须当 tick 卸进容器，不能在身上过夜。
+        //
+        // 体型是 {MOVE:15, WORK:30, CARRY:4} —— 只有 200 容量。能量留在身上就占满
+        // store，之后每一 tick 的 harvest(mineral) 都返回 ERR_FULL；而兜底的
+        // repair(container) 在容器满血时是空操作，能量永远倒不掉 —— 整只采集爬卡到
+        // 老死，而 trySpawnOuterMineralKeeper 看到「有采集爬」就不会补员，链断一轮。
+        if (this.store.getUsedCapacity(RESOURCE_ENERGY) > 0) {
+            this.transfer(container, RESOURCE_ENERGY);
+        }
+    }
+};
+
+/**
+ * 外矿矿物搬运：矿物容器 → 主房 storage，来回跑。
+ *
+ * 外矿的矿物没有任何搬运链：harvestMineralOuterKeeper 是固定采集爬，只会把 H 塞进
+ * 旁边的容器；trySpawnOuterHarCarrier 只遍历 stationSources，不认 stationMineral。
+ * 也就是说容器满了之后矿物就永远堆在外矿。这里补上搬运那一环。
+ *
+ * 不复用 harvestEnergyOuterCarry 是因为它整条链路把 RESOURCE_ENERGY 写死
+ * （fillRes / 路点缓存 / 修路任务），改成通用资源要动十几处，风险大得多。
+ */
+Creep.prototype.harvestMineralOuterCarry = function (this: any): void {
+    const task = this.headTask();
+    // 撤退政策要覆盖**所有**外矿爬（用户 2026-11-21）：矿物搬运以前没有这一行，
+    // ≥2 invader 时它照样进房送死。
+    if (task && pro.outerRetreatCheck(task.roomName)) return pro.outerRetreatMove(this, false);
+    const rm = Memory.rooms[task.roomName];
+    const data = rm && rm[StationMineral.stationName];
+    const resType = data && data["resType"];
+    const container: any = data && Game.getObjectById(data["container"]);
+    // 记录被清 / 容器没了 → 回主房回收，不留闲爬
+    if (!data || !resType || !container) {
+        return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
+    }
+    // 身上有**任何**货就回家卸干净。
+    //
+    // 原来回家条件是 store[resType] > 0（只认目标矿）：「清能量」分支取到身上的能量
+    // 永远不算货 → 爬扛着能量站在容器边 withdraw→ERR_FULL 死循环，能量清了但一克
+    // 都运不回家，容器照样被堵死（实测 2000/2000 里能量 1840、目标矿 160）。
+    if (this.store.getUsedCapacity() > 0) {
+        const home = Game.rooms[task.homeRoom] || this.mainRoom();
+        const storage = home && home.storage;
+        if (!storage) return;
+        if (!this.pos.isNearTo(storage)) {
+            this.moveTo(storage, { reusePath: 20, visualizePathStyle: { stroke: "#fffa00" } });
+            return;
+        }
+        // 每种资源都卸（目标矿 + 顺手清的能量/伴生矿）
+        for (const res in this.store) {
+            if (this.store[res as ResourceConstant] > 0) this.transfer(storage, res as ResourceConstant);
+        }
+        return;
+    }
+    if (!this.pos.isNearTo(container)) {
+        this.moveTo(container, { reusePath: 20, visualizePathStyle: { stroke: "#fffa00" } });
+        return;
+    }
+    const cap = this.store.getCapacity(resType) || this.store.getCapacity();
+    const storedH = container.store[resType] || 0;
+    const mineral: any = Game.getObjectById(data["id"]);
+    const mining = mineral && mineral.mineralAmount > 0;
+    // 攒够一趟就搬；矿已采空则把尾量清回来，避免永远留在外矿
+    if (storedH > 0 && (storedH >= cap * 0.8 || !mining)) {
+        this.withdraw(container, resType);
+        return;
+    }
+    // 容器被**能量**占掉近半 → 主动清能量（这次会真的运回家）。
+    //
+    // 能量是采集爬捡 keeper/invader 尸体的伴生品，随它积攒会把 2000 的容器堵死：
+    // 目标矿塞不进去、采集爬也卸不下来，整条矿物链双双卡死。通用规则：任何外矿
+    // 容器被非目标资源占满一半以上就清，与房间/资源无关。
+    if ((container.store[RESOURCE_ENERGY] || 0) > container.store.getCapacity() / 2) {
+        this.withdraw(container, RESOURCE_ENERGY);
+        return;
+    }
+};
