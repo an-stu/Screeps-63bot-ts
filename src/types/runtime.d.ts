@@ -74,6 +74,12 @@ declare namespace WebAssembly {
 declare var Logger: any;
 declare var Utils: any;
 declare var minPlaneCnt: number;
+declare var LAB_REACTIONS: { [product: string]: string[] };
+declare var LAB_REACTIONS_KEYS: string[];
+declare var FIGHT_BOOST_RES_MAP: { [part: string]: string };
+declare var BOOST_RES_HOLD: { [res: string]: number };
+declare var BOOST_RES: { [action: string]: string[] };
+declare var BOOST_RES_KEYS: string[];
 declare var HIGH_LEVEL_COMMODITIES: { [level: number]: { [res: string]: any } };
 declare var FACTORY_RES_MAX_NEED: { [res: string]: number };
 declare var BALANCE_POWER_FACTORY_LIST: { [level: number]: any[] };

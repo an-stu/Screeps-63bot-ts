@@ -190,6 +190,14 @@ interface Creep {
     registerStationHiveCarryInRoom(): void;
     fillHive(): void;
 
+    /** 实验室链（src/stations/lab.ts）。 */
+    registerStationLabCarry(): void;
+    registerBoostCreep(): void;
+    boostCreepBodyPart(): void;
+    registerCarryBoostRes(): void;
+    registerUnboostCreep(): void;
+    UnboostCreepBodyPart(): void;
+
     /** 工厂链（src/stations/factory.ts）。 */
     registerFactoryCarry(): void;
 
