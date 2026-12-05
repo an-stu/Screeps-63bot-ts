@@ -81,7 +81,9 @@ src/
      - [x] 第 2 段：`computeBlock`（地形插值/区块切分/出口距离/合并小块）
      - [x] 第 3 段：`computeManor`（storage/lab 选址、塔/extension 分配、道路连通、rampart）
      - 已挂载：`ManagerPlanner`（structMap 蓝图输出，供 autoPlanner/console 使用）
-   - [ ] `manager_autoPlanner`(825)
+   - [x] `manager_autoPlanner` → `managers/autoPlanner.ts`（RCL 分级建造、道路/围墙、蓝图保存、工作位旁路）
+
+   managers 层已全部完成。
 5. **stations**：`station_defense`、`station_sources`、`station_minetral`、`station_hive`、
    `station_carry`、`station_upgrade`、`station_work`、`station_tower`、`station_lab`、
    `station_factory`、`station_observer`

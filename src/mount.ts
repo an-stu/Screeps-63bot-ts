@@ -29,6 +29,7 @@ import "./managers/rooms";
 import "./managers/creeps";
 import "./managers/flags";
 import "./managers/planner";
+import "./managers/autoPlanner";
 import "./managers/missions";
 import "./managers/crossShard";
 

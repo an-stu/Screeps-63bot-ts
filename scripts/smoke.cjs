@@ -410,4 +410,9 @@ if (typeof sandbox.global.ManagerPlanner.computeManor !== "function") throw new 
 if (typeof sandbox.global.ManagerPlanner.computeBlock !== "function") throw new Error("ManagerPlanner.computeBlock 缺失");
 if (sandbox.global.minPlaneCnt !== 140) throw new Error("minPlaneCnt 错误");
 
-console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition/PowerCreep/Creep/Managers/Missions/CrossShard/Planner ready");
+// AutoPlanner：接口完整性
+if (typeof sandbox.global.ManagerAutoPlanner.exec !== "function") throw new Error("ManagerAutoPlanner.exec 缺失");
+if (typeof sandbox.global.ManagerAutoPlanner.tryCurrentBlueprintTier !== "function") throw new Error("tryCurrentBlueprintTier 缺失");
+if (typeof sandbox.global.ManagerAutoPlanner.computeRoom !== "function") throw new Error("computeRoom 缺失");
+
+console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition/PowerCreep/Creep/Managers/Missions/CrossShard/Planner/AutoPlanner ready");
