@@ -140,3 +140,16 @@ npm run smoke        # 最小 Screeps 沙箱冒烟（scripts/smoke.cjs）
 - `Screeps-63bot/external/Screeps-Simulation/bin/screeps-sim.mjs` 可用，
   是逐模块行为对拍的首选（可注入 fixture / 作弊房间）；
 - 待全部模块移植后：先 sim 对拍 → 再本地 pserver（需要补真实地址/账号）→ 最后 vlab。
+
+### 策略层（strategies/）进度
+
+- [x] `strategy_scouter` → `strategies/scouter.ts`
+- [x] `strategy_factoryPowerCreep` → `strategies/factoryPowerCreep.ts`
+- [ ] 其余策略模块（约 28 个）
+
+### 大文件并行移植约定
+
+`sources.ts` 这类超大模块（7294 行）的 pro 对象片段由子代理并行翻译到
+`src/stations/sources_proN.ts`（导出 `sourceMethodsN` 对象，内部用
+`const pro = (global as any).StationSources` 自引用），主代理负责整合：
+按顺序 `Object.assign(pro, sourceMethodsN)`、补声明、tsc/smoke、提交。
