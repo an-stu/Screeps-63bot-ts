@@ -229,4 +229,236 @@ Creep.prototype.upgrade = function (this: any): void {
 };
 
 // TODO(part2)：upgradeKeeper、exec/update、补员编制、签名与 traffic 将在下一轮追加后挂载。
-export { pro as stationUpgrade, controllerSignFor, getUpgradeReservations };
+
+
+/**
+ * 常驻 upgrader 主循环：升级、补能、卸强化/回收、交通避让。
+ * 无 station 记忆时只做升级本体（记忆被清/房间易主瞬间不炸）。
+ */
+Creep.prototype.upgradeKeeper = function (this: any): void {
+    const obj: any = this.lastTaskObj();
+    const mainRoom = this.mainRoom();
+    const ms = mainRoom.memory[pro.stationName];
+    // 记忆被清/房间易主瞬间 ms 为 undefined：裸取 ms["link"] 抛 TypeError
+    // 让整只 upgrader 每 tick 中断。无记忆时只做升级本体。
+    if (!ms) {
+        const code0 = this.upgradeController(obj);
+        if (code0 == ERR_NOT_IN_RANGE) this.moveTo(obj, { range: 3 });
+        return;
+    }
+    // 用户 2026-12-02：卸强化提前量 = pathTime×1.5 + 30；卸完后剩余寿命
+    // 超过 pathTime 就回控制器继续升级，否则在 lab 旁自杀（见 station_lab）。
+    // 中间的「按容器距离×1.5」提前量（v0.78.428~.478）已撤销。
+    if (!this.memory.unboostCheck && this.ticksToLive < (ms.pathTime || 0) * 1.5 + 30) {
+        // 用户 2026-11-30：回 lab 前先把身上能量**升级用完**（很快），不要 drop
+        // 浪费。能量未空时不置 unboostCheck，继续在本 tick 升级；下一 tick 再判。
+        if (this.memory.needUnboost && this.store && this.store[RESOURCE_ENERGY] > 0 && obj) {
+            if (this.pos.inRangeTo(obj, 3)) this.upgradeController(obj);
+            else this.moveTo(obj, { range: 3 });
+            return;
+        }
+        // An unboost attempt is once per creep. Mark it before handing off:
+        // the handler can synchronously resume upgrading if its lab is missing.
+        this.memory.unboostCheck = true;
+        if (this.memory.needUnboost) {
+            this.memory.needUnboost = this.body.filter((part: any) => part.boost).length;
+            const tasks = this.memory.needUnboost ? StationLab.generatorUnboostTask(mainRoom) : [];
+            if (tasks.length) {
+                // 正常情况下上面已把能量升级到 0；升级被控制器阻止等异常时兜底清空。
+                if (this.store && this.store[RESOURCE_ENERGY] > 0) this.drop(RESOURCE_ENERGY);
+                this.unregisterStationUpgrade();
+                this.popTask().addTask(tasks).execLastTask();
+                return;
+            }
+        }
+    }
+
+    const link: any = Game.getObjectById(ms["link"]);
+    const container: any = Game.getObjectById(ms["container"]);
+    const upgradePosition = pro.getUpgradePosition(this, obj, [link, container].filter(Boolean));
+    if (obj && this.room.name === mainRoom.name && (ms.transitTiles || ms.deliveryPosition)) {
+        const traffic = pro.getTransitTiles(mainRoom);
+        const delivery = ms.deliveryPosition && pro.getDeliveryPosition(mainRoom, container);
+        if (traffic?.size || delivery) {
+            const approach = delivery && pro.getDeliveryApproach(mainRoom, delivery);
+            return pro.upgradeWithTraffic(this, obj, upgradePosition, link, container, traffic, delivery, approach);
+        }
+    }
+
+    // 补给里一格能量都没有、自己又是空手、而且**已经卡住**（引擎判连续 6 tick
+    // 调了 moveTo 零位移）⇒ 先让开送货口与走廊待命，别在容器旁边当墙。
+    // 只在「已卡住」时生效，正常流动的房间一次都不会触发。
+    const supplyEnergy = (link ? link.store[RESOURCE_ENERGY] : 0) + (container ? container.store[RESOURCE_ENERGY] : 0);
+    const pinned = this.memory.lastPos && this.memory.lastPos.time >= 6;
+    if (!supplyEnergy && pinned && !this.store[RESOURCE_ENERGY]
+        && pro.waitOffUpgradeSupply(this, obj, upgradePosition, container, link)) return;
+
+    if (this.store[RESOURCE_ENERGY] > 0) {
+        // 存储 <1w 不再阻止升级：总能量闸门已由 main 的 shouldRunCreep(30k/60k) 控制
+        const code = this.upgradeController(obj);
+        if (code == ERR_NOT_IN_RANGE && (global.taskDispatchThrottle === false || this.ticksToLive % 3 == 0)) {
+            if (upgradePosition) this.moveTo(upgradePosition, { range: 0, reusePath: 20 });
+            else this.moveTo(obj, { range: 3 });
+        }
+        if (this.pos.inRangeTo(obj, 3)) {
+            if (this.memory.needUnboost === undefined) this.memory.needUnboost = this.body.filter((e: any) => e.boost).length;
+            if (!this.memory.concated) {
+                this.concatStationUpgrade();
+                this.memory.concated = true;
+            }
+        }
+    }
+
+    const carryParts = this.getPartCnt(CARRY);
+    const workParts = this.getPartCnt(WORK);
+    const containerNotFull = container && container.store.getFreeCapacity(RESOURCE_ENERGY) > carryParts * 100;
+    let moved = false;
+    if (this.store.getUsedCapacity(RESOURCE_ENERGY) <= workParts * (containerNotFull ? 2000 : 1)) {
+        // 如果没满的情况下拿全部的，这样才能快速填满 container
+        let isWithdrawLink = false;
+        if (link && (link._upgrade_used || 0) <= link.store[RESOURCE_ENERGY] && link.store[RESOURCE_ENERGY] > 0) {
+            const result = this.withdraw(link, RESOURCE_ENERGY);
+            if (result == ERR_NOT_IN_RANGE) {
+                this.moveTo(link, { visualizePathStyle: { stroke: "#ffffff" } });
+                moved = true;
+            } else {
+                link._upgrade_used = (link._upgrade_used || 0) + this.store.getFreeCapacity(RESOURCE_ENERGY);
+                isWithdrawLink = true;
+            }
+        }
+        if (isWithdrawLink) {
+            if (containerNotFull) this.transfer(container, RESOURCE_ENERGY, carryParts * 50 - workParts * 2);
+        } else if (!link || this.store.getUsedCapacity(RESOURCE_ENERGY) <= workParts) {
+            const result = container && this.withdraw(container, RESOURCE_ENERGY);
+            if (result == ERR_NOT_IN_RANGE) {
+                this.moveTo(container, { visualizePathStyle: { stroke: "#ffffff" } });
+                moved = true;
+            }
+        }
+    }
+    if (!moved && upgradePosition && !this.pos.isEqualTo(upgradePosition)) {
+        this.moveTo(upgradePosition, { range: 0, reusePath: 20 });
+    } else if (!moved && container && !this.pos.isEqualTo(container) && ms["creeps"].length <= 1) {
+        this.moveTo(container);
+    }
+    if (upgradePosition && this.pos.isEqualTo(upgradePosition)) this.memory.dontPullMe = true;
+    if (this.ticksToLive % 7 == 0) {
+        // 修理 container
+        const wear = this.pos.findInRange(FIND_STRUCTURES, 3, {
+            filter: (e: any) => e.structureType == STRUCTURE_CONTAINER && e.hits / e.hitsMax < 0.9,
+        }).head();
+        if (wear) this.repair(wear);
+    }
+    if (this.ticksToLive % 2 > 0) this.memory.dontPullMe = !!(upgradePosition && this.pos.isEqualTo(upgradePosition));
+};
+
+Object.assign(pro, {
+    controllerSignVersion: CONTROLLER_SIGN_VERSION,
+    controllerSigns: CONTROLLER_SIGNS,
+
+    getControllerSign(roomName: string): string {
+        return controllerSignFor(roomName);
+    },
+
+    /**
+     * 控制器签名：签不住（新生区/保护区）时进入冷却，绝不冻结负责签名的爬。
+     *
+     * 判据：**上一 tick 我们签过且拿到 OK、这一 tick 又不是我们的口吻** ⇒ 盖不住，
+     * 记一个冷却窗口（默认 10,000 tick）彻底停手。窗口到期会自动重试一次。
+     */
+    trySignController(creep: any): boolean {
+        const room = creep.room;
+        const controller = room.controller;
+        if (!controller || !room.memory) return false;
+        const memory = room.memory;
+        if (memory.signBlockedUntil > Game.time) return false;
+        const desired = room._controllerSignText || (room._controllerSignText = controllerSignFor(room.name));
+        if (controller.sign && controller.sign.username == WHO_AM_I && controller.sign.text == desired) {
+            delete memory.signPendingTick;
+            delete memory.signBlockedUntil;
+            return false;
+        }
+        if (memory.signPendingTick && Game.time > memory.signPendingTick) {
+            delete memory.signPendingTick;
+            memory.signBlockedUntil = Game.time + CONTROLLER_SIGN_BLOCK_TICKS;
+            if (global.Logger) Logger.warning("Upgrade", "Controller sign does not stick, giving up", room.name, memory.signBlockedUntil);
+            return false;
+        }
+        if (!room._controllerSignerId) {
+            const candidates = room.find(FIND_MY_CREEPS).filter((unit: any) => !unit.spawning && unit.getActiveBodyparts(MOVE) > 0);
+            candidates.sort((left: any, right: any) => {
+                const leftRole = left.memory.role == "upgrader" ? 0 : left.memory.role == "worker" ? 1 : 2;
+                const rightRole = right.memory.role == "upgrader" ? 0 : right.memory.role == "worker" ? 1 : 2;
+                return leftRole - rightRole || left.pos.getRangeTo(controller) - right.pos.getRangeTo(controller)
+                    || left.name.localeCompare(right.name);
+            });
+            room._controllerSignerId = candidates.length ? candidates[0].id : "none";
+        }
+        if (room._controllerSignerId != creep.id) return false;
+        if (!creep.pos.isNearTo(controller)) {
+            creep.moveTo(controller, { range: 1, reusePath: 20, visualizePathStyle: { stroke: "#a78bfa" } });
+            return true;
+        }
+        const result = creep.signController(controller, desired);
+        if (result == OK) {
+            memory.controllerSignVersion = CONTROLLER_SIGN_VERSION;
+            memory.controllerSignText = desired;
+            // 记录「签过」的时刻：下一 tick 如果签名又不是我们的口吻，就是盖不住。
+            memory.signPendingTick = Game.time;
+            Logger.info("Upgrade", "Controller signed", room.name, desired);
+        } else if (result != ERR_NOT_IN_RANGE) {
+            // 引擎直接拒绝（不在范围内已由上面的 isNearTo 挡掉）⇒ 同样别再反复试。
+            memory.signBlockedUntil = Game.time + CONTROLLER_SIGN_BLOCK_TICKS;
+        }
+        return true;
+    },
+
+    /** 校验并返回交付格（贴着 container、可走、无阻挡建筑）。 */
+    getDeliveryTile(room: any, cfg: any, adjacent: any): RoomPosition | undefined {
+        if (!cfg || !Number.isInteger(cfg.x) || !Number.isInteger(cfg.y) || cfg.x < 1 || cfg.x > 48 || cfg.y < 1 || cfg.y > 48
+            || Math.max(Math.abs(cfg.x - adjacent.x), Math.abs(cfg.y - adjacent.y)) !== 1
+            || (Game.map.getRoomTerrain(room.name).get(cfg.x, cfg.y) & TERRAIN_MASK_WALL)) return undefined;
+        const p = new RoomPosition(cfg.x, cfg.y, room.name);
+        if (p.lookFor(LOOK_STRUCTURES).some((s: any) => s.structureType === STRUCTURE_CONTROLLER
+            || (s.structureType === STRUCTURE_RAMPART ? !s.my && !s.isPublic
+                : (OBSTACLE_OBJECT_TYPES as unknown as string[]).includes(s.structureType)))) return undefined;
+        return p;
+    },
+
+    /** 可选的送货格：钉在当前 controller container 旁边。 */
+    getDeliveryPosition(room: any, target?: any): RoomPosition | undefined {
+        const station = room?.memory?.[pro.stationName];
+        const cfg = station?.deliveryPosition;
+        if (!cfg?.container || cfg.container !== station.container || (target && target.id !== cfg.container)) return undefined;
+        // Live Room wrappers may return null for an unset custom property.
+        if (room._upgradeDeliveryPosition) return room._upgradeDeliveryPosition;
+        const buffer = target || Game.getObjectById(cfg.container);
+        if (!buffer?.pos || buffer.structureType !== STRUCTURE_CONTAINER || buffer.pos.roomName !== room.name) return undefined;
+        const result = pro.getDeliveryTile(room, cfg, buffer.pos);
+        if (result) room._upgradeDeliveryPosition = result;
+        return result;
+    },
+
+    getDeliveryApproach(room: any, delivery: any): RoomPosition | undefined {
+        const cfg = room.memory[pro.stationName]?.deliveryPosition?.approach;
+        if (!cfg) return undefined;
+        if (room._upgradeDeliveryApproach) return room._upgradeDeliveryApproach;
+        const result = pro.getDeliveryTile(room, cfg, delivery);
+        if (result) room._upgradeDeliveryApproach = result;
+        return result;
+    },
+
+    /** 受保护的穿行通道（每个 Room 实例解码一次）。 */
+    getTransitTiles(room: any): Set<string> | undefined {
+        const packed = room?.memory?.[pro.stationName]?.transitTiles;
+        if (typeof packed !== "string" || !packed) return undefined;
+        if (!room._upgradeTransitTiles) {
+            room._upgradeTransitTiles = new Set(Utils.decodePosArray(packed)
+                .filter((p: any) => Number.isInteger(p.x) && Number.isInteger(p.y) && p.x > 0 && p.x < 49 && p.y > 0 && p.y < 49)
+                .map((p: any) => p.x + ":" + p.y));
+        }
+        return room._upgradeTransitTiles;
+    },
+});
+
+export { pro as stationUpgrade };

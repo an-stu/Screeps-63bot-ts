@@ -196,6 +196,7 @@ interface Creep {
     concatStationUpgrade(): void;
     registerStationUpgradeCarryInRoom(): void;
     upgrade(): void;
+    upgradeKeeper(): void;
 
     /** 防守链（src/stations/defense.ts）。 */
     repairWall(): void;
