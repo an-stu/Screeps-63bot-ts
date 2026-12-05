@@ -179,6 +179,13 @@ interface Creep {
 /** PowerCreep 技能入口（src/prototypes/powerCreep.ts）。 */
 interface PowerCreep {
     addTask(tasks: any | any[]): this;
+    isFree(): boolean;
+    storeEmpty(): boolean;
+    storeUsed(): number;
+    storeFull(): boolean;
+    freeCapacity(): number;
+    lastTask(): any;
+    headTask(): any;
     popTask(): this;
     execLastTask(): void;
     mainRoom(): Room;

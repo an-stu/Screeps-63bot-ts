@@ -70,8 +70,11 @@ src/
 1. **core**：`超级移动优化hotfix 0.9.4.js`
 2. **helpers**：无（helper 层已完成）
 3. **prototypes**：已完成（creep 1290 行全部移植，含任务栈、搬运/建造/拆墙、战斗估算）
-4. **managers**：`manager_rooms`、`manager_creeps`、`manager_flags`、`manager_planner`、
-   `manager_autoPlanner`、`manager_missions`、`manager_crossShard`
+4. **managers**（进行中）：
+   - [x] `manager_rooms` → `managers/rooms.ts`（TTL 清理、错峰刷新、station 调度）
+   - [x] `manager_creeps` → `managers/creeps.ts`（PC 清理/产 ops、creep 归组注入）
+   - [x] `manager_flags` → `managers/flags.ts`（延迟旗标、孤立清理、前缀索引）
+   - [ ] `manager_planner`(1203)、`manager_autoPlanner`(825)、`manager_missions`(186)、`manager_crossShard`(392)
 5. **stations**：`station_defense`、`station_sources`、`station_minetral`、`station_hive`、
    `station_carry`、`station_upgrade`、`station_work`、`station_tower`、`station_lab`、
    `station_factory`、`station_observer`

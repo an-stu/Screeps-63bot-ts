@@ -254,6 +254,10 @@ Game.rooms.W1N1 = {
     controller: { my: true, level: 5, progress: 100, progressTotal: 1000 },
     energyAvailable: 100, energyCapacityAvailable: 300,
     find: () => [],
+    flags: () => [],
+    used: {},
+    setFlagList: () => {},
+    setCreepsList: () => {},
     storage: { store: { energy: 1000, U: 50, getFreeCapacity: () => 500, getCapacity: () => 500000, getUsedCapacity: () => 1050 } },
     terminal: undefined,
     factory: undefined,
@@ -372,4 +376,15 @@ if (creep.storeEmpty() !== true) throw new Error("storeEmpty 错误");
 if (creep.getPartCnt("work") !== 0) throw new Error("getPartCnt 错误");
 if (creep.possibleRangeDamage(1) !== 0) throw new Error("possibleRangeDamage 空体应为 0");
 
-console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition/PowerCreep/Creep ready");
+// managers：init 不应抛错，并挂好全局
+Memory.creeps = {}; Memory.powerCreeps = {}; Memory.flags = {}; Memory.rooms = {};
+sandbox.global.ManagerRooms.init();
+sandbox.global.ManagerCreeps.init();
+sandbox.global.ManagerFlags.init();
+if (!sandbox.global.SPECIAL_ROOM || !sandbox.global.SPECIAL_ROOM.has("GCLRoom")) throw new Error("SPECIAL_ROOM 错误");
+if (!sandbox.global.ROLE_PRIORITY_ALLOWED("carrier")) throw new Error("ROLE_PRIORITY_ALLOWED 错误");
+if (sandbox.global.ROLE_PRIORITY_ALLOWED("worker")) throw new Error("ROLE_PRIORITY_ALLOWED 应冻结 worker");
+if (sandbox.global.ManagerFlags.hasPrefix("x")) throw new Error("hasPrefix 空表应 false");
+if (sandbox.global.ManagerRooms.getNormalRoom().length !== 1) throw new Error("getNormalRoom 错误");
+
+console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition/PowerCreep/Creep/Managers ready");

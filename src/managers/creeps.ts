@@ -1,0 +1,190 @@
+/**
+ * creep / powerCreep 管理器（原 modules/manager_creeps.js，global.ManagerCreeps）。
+ *
+ * 每 tick：清理死亡 PC 记忆、自动开房间 power、自动产 ops、按房间归组 creep
+ * 列表并注入 Room（room.setCreepsList），顺带标记受伤房给药塔。
+ */
+
+/** 角色优先级：负值表示 MIN_CPU 紧急模式下要冻结。 */
+global.ROLE_PRIORITY = {
+    team: 50,
+    raL1: 50,
+    atk2: 50,
+    heal2: 50,
+    // ⚠️ 负值 = bucket 低于 MIN_CPU 阈值时**也冻掉**（见 ROLE_PRIORITY_ALLOWED）。
+    //
+    // power bank（PBer/PBCarrier）与存款矿（harDeposits/carrierDeposits）合计
+    // ~3~4 CPU/tick —— 当桶已掉到 MIN_CPU 线以下、连 carrier/keeper 这条能量命脉
+    // 都在被截断时，继续跑这些**产资源但不产能量**的可选作业是净亏。
+    // 现在低桶时一并冻结，桶回血到 2000 以上自动恢复。
+    PBer: -1,
+    PBCarrier: -1,
+    defenser: 10,
+    harDeposits: -1,
+    carrierDeposits: -1,
+    carrier: 1,
+    harvestEnergyKeeper: 1,
+    worker: -5,
+    upgrader: -10,
+};
+
+/**
+ * MIN_CPU 紧急模式下该角色是否继续执行。
+ *
+ * 语义：**只有被显式写成负数的角色才停**。未列出的角色（reserver、
+ * harvestMineralKeeper、outerHarvestEnergyCarrier、minRoomWorker、pillager 等
+ * 经济命脉）照常运行。旧实现用 `ROLE_PRIORITY[role] > 0` 判断，未列出的角色是
+ * `undefined > 0 === false`，会被静默冻死且没有任何日志。
+ */
+global.ROLE_PRIORITY_ALLOWED = (role: string): boolean => {
+    const priority = (ROLE_PRIORITY as any)[role];
+    return priority === undefined || priority > 0;
+};
+
+const managerCreeps = {
+    _time: 0,
+    otherCreeps: [] as Creep[],
+
+    /** 有 controller 但没开 power 的房，让空闲 PC 去开。 */
+    checkPowerCreepRoomPowered(): void {
+        managerCreeps.getAllAlivePowerCreeps().filter(pc => pc.isFree()).forEach(pc => {
+            const room = pc.mainRoom();
+            if (room && room.my && !(room.controller as StructureController).isPowerEnabled) {
+                const tasks = [UtilsTask.task(room.controller, "roomPowerEnable")];
+                pc.addTask(tasks);
+            }
+        });
+    },
+
+    /** 所有非满 PC 自动产 ops（PWR_GENERATE_OPS 每只 PC 自带）。 */
+    powerCreepsGenerateOps(): void {
+        managerCreeps.getAllAlivePowerCreeps().forEach(pc => {
+            const pcPower = pc.powers[PWR_GENERATE_OPS];
+            if (pcPower && !pcPower.cooldown) {
+                // effect 数组与 level 平行（0~4）：[1,2,4,6,8]，cooldown 固定 50。
+                // 两次踩坑记录：
+                //   · 原始 `effect[level-1]`：level 0 取 effect[-1] = undefined ⇒ 该 PC 永不产 ops；
+                //   · 10-24 的审查修复改成 `effect[level]`：**level 5 取 effect[5] = undefined**，
+                //     恰好杀死了所有 5 级 PC。
+                // 正确写法：按数组长度夹住下标，任何等级都能取到当档产量。
+                const opsCnt = POWER_INFO[PWR_GENERATE_OPS]
+                    .effect[Math.min(pcPower.level, POWER_INFO[PWR_GENERATE_OPS].effect.length - 1)];
+                const freeCap = pc.store.getFreeCapacity(RESOURCE_OPS);
+                if (freeCap >= opsCnt) {
+                    pc.usePower(PWR_GENERATE_OPS);
+                }
+            }
+        });
+    },
+
+    /** 本 shard 上活着的 PC（含 shard 过滤，兼容私服没有 pc.shard 的情况）。 */
+    getAllAlivePowerCreeps(): PowerCreep[] {
+        const gameAny = Game as any;
+        if (!gameAny._alivePowerCreeps) {
+            const powerCreeps: PowerCreep[] = gameAny._coreObjects ? gameAny._coreObjects.powerCreeps : Object.values(Game.powerCreeps);
+            gameAny._alivePowerCreeps = powerCreeps.filter(pc =>
+                pc.ticksToLive && LOCAL_SHARD_NAME == ((pc as any).shard || LOCAL_SHARD_NAME));
+        }
+        return gameAny._alivePowerCreeps;
+    },
+
+    /** 每 tick 入口。 */
+    init(): void {
+        Memory.powerCreeps = Memory.powerCreeps || {};
+        const gameAny = Game as any;
+        const powerCreeps: PowerCreep[] = gameAny._coreObjects ? gameAny._coreObjects.powerCreeps : Object.values(Game.powerCreeps);
+        // 清理已死 / 跨 shard 的 PC 记忆（私服没有 pc.shard，按本地 shard 处理）。
+        for (const pc of powerCreeps) {
+            if (!pc.ticksToLive || LOCAL_SHARD_NAME != ((pc as any).shard || LOCAL_SHARD_NAME)) {
+                delete Memory.powerCreeps[pc.name];
+            }
+        }
+        for (const pcName in Memory.powerCreeps) {
+            if (!Game.powerCreeps[pcName]) delete Memory.powerCreeps[pcName];
+        }
+
+        managerCreeps.checkPowerCreepRoomPowered();
+        managerCreeps.powerCreepsGenerateOps();
+
+        managerCreeps.otherCreeps = [];
+        const creeps: { [groupName: string]: Creep[] } = {};
+        for (const name in Memory.creeps) {
+            if (!Game.creeps[name]) delete Memory.creeps[name];
+        }
+        for (const name in Game.creeps) {
+            const creep = Game.creeps[name];
+            let creepMemory = Memory.creeps[name];
+            if (!creepMemory || !creepMemory.tasks) {
+                // 跨分片到达的爬由 shard manager 负责写入真正的任务。旧实现是
+                // `delete Game.creeps[name]; continue;`，三个问题：
+                //   1. getTickObjects() 已生成本 tick 的 Game._coreObjects 快照，
+                //      删除对后面的执行阶段毫无影响；
+                //   2. memory.tasks 仍是 undefined，execRegFun（for...of undefined）
+                //      与 execLastTask（.length）每 tick 抛 TypeError，白烧 CPU 并污染
+                //      codeHealth.errorCount；
+                //   3. delete 引擎提供的 Game.creeps 对象属未定义行为。
+                // 改成补齐最小内存让它安全空转，真正的任务仍由 shard manager 写入。
+                if (!creepMemory) creepMemory = Memory.creeps[name] = {} as CreepMemory;
+                creepMemory.tasks = creepMemory.tasks || [];
+                creepMemory.role = creepMemory.role || "crossShardPending";
+            }
+            const roomName = creepMemory.roomName;
+            const groupName = !name.startsWith("!") && roomName ? roomName : "global";
+            (creeps[groupName] || (creeps[groupName] = [])).push(creep);
+            // 受伤标记：StationTower 的「受伤扫描」只在**本房**最近见过敌人时才跑，
+            // 但外矿战斗全部发生在外矿房 —— 带伤回城的 keeper / 防守爬 / 搬运爬
+            // 一只都奶不到。这里在「每 tick 本来就要遍历全部 Game.creeps」的循环里
+            // 顺手记一下哪个房间有己方受伤爬，塔按这个标记决定扫不扫：成本只有一次
+            // hits 比较，而且对伤害来源完全免疫。
+            if (creep.hits < creep.hitsMax) {
+                const p = creep.pos;
+                if (p && Game.rooms[p.roomName]) {
+                    (gameAny._injuredRoomTick || (gameAny._injuredRoomTick = {}))[p.roomName] = Game.time;
+                }
+            }
+        }
+        for (const groupName in creeps) {
+            if (groupName == "global") managerCreeps.otherCreeps = creeps[groupName];
+            else if (Game.rooms[groupName]) Game.rooms[groupName].setCreepsList(creeps[groupName]);
+        }
+    },
+
+    /**
+     * 展开身体配置。
+     *
+     * 支持两种输入：
+     *   { [MOVE]: 8, [WORK]: 15 }             -> [MOVE×8, WORK×15]
+     *   [[MOVE, 8], [WORK, 9], [[WORK, 2], 3]] -> 递归展开
+     */
+    calcBodyPart(bodySet: any): any[] {
+        if (bodySet.length) {
+            const ls: any[] = [];
+            bodySet.forEach((e: any[]) => {
+                for (let i = 0; i < e[1]; i++) {
+                    if (e[0] instanceof Array) {
+                        ls.push(...managerCreeps.calcBodyPart(e[0]));
+                    } else {
+                        ls.push(e[0]);
+                    }
+                }
+            });
+            return ls;
+        }
+        // 把身体配置项拓展成二维数组再展平：[[TOUGH], [WORK,WORK], [MOVE...]]
+        const bodys = Object.keys(bodySet).map((type: string) => Array(bodySet[type]).fill(type));
+        return ([] as any[]).concat(...bodys);
+    },
+
+    /** 计算 body 所需能量。 */
+    getBodyEnergyNeed(body: BodyPartConstant[]): number {
+        let need = 0;
+        body.forEach(e => {
+            if (BODYPART_COST[e]) need += BODYPART_COST[e];
+        });
+        return need;
+    },
+};
+
+global.ManagerCreeps = managerCreeps;
+
+export { managerCreeps };

@@ -14,6 +14,7 @@ import "./helpers/telemetrySegment";
 import "./helpers/roomResource";
 import "./helpers/visual";
 import "./helpers/consoleDashboard";
+import { SAVE_CPU_SHARD } from "./config/constants";
 import "./helpers/error";
 import "./core/structureCache";
 import "./core/utils";
@@ -24,9 +25,10 @@ import "./prototypes/room";
 import "./prototypes/creep";
 import "./prototypes/roomPosition";
 import "./prototypes/powerCreep";
+import "./managers/rooms";
+import "./managers/creeps";
+import "./managers/flags";
 
-/** 开启省 CPU 模式的 shard：shard3 是 20 CPU 的成熟基地。 */
-const SAVE_CPU_SHARD = "shard3";
 
 global.isSaveCpu = Game.shard.name === SAVE_CPU_SHARD;
 // 任务派发节流开关（按 shard 持久化在各自的 Memory）：
