@@ -112,10 +112,36 @@ interface RoomPosition {
 interface Creep {
     addTask(tasks: any | any[]): this;
     popTask(): this;
-    execLastTask(): void;
+    execLastTask(): this;
     mainRoom(): Room;
     lastTaskObj(): any;
-    goTo(target: any): void;
+    goTo(target?: any, opts?: any): void;
+
+    sayHeadTask(): void;
+    sayLastTask(): void;
+    execRegFun(): void;
+    lastTask(): any;
+    headTask(): any;
+    headTaskObj(): any;
+    headTaskFlag(): any;
+    addTaskAndExec(task: any): this;
+    isFree(): boolean;
+    getPartCnt(bodyPart: string): number;
+    getUnBoostPartCnt(bodyPart: string): number;
+    scouterToRoom(): any;
+    claimRoom(): void;
+    goToPop(): void;
+    goToNearPop(): void;
+    storeEmpty(): boolean;
+    storeContainsEnergyOtherResType(): boolean;
+    dismantleAtPos(): void;
+    storeUsed(): number;
+    storeFull(): boolean;
+    freeCapacity(): number;
+    registerUsed(): void;
+    pickupRes(): void;
+    carryRes(): void;
+    carryEnergyAuto(): void;
 }
 
 /** PowerCreep 技能入口（src/prototypes/powerCreep.ts）。 */
