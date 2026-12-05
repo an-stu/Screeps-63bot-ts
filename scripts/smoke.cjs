@@ -463,6 +463,7 @@ if (sandbox.global.StationUpgrade.upgraderCoverageCount({ creeps: () => [] }) !=
 
 void 0;
 if (typeof sandbox.global.StrategyScouter.exec !== "function") throw new Error("StrategyScouter 缺失");
+if (sandbox.global.WarDamageCal.calTowerDamage(5) !== 600 || sandbox.global.WarDamageCal.calTowerDamage(21) !== 150) throw new Error("WarDamageCal 塔伤害曲线错误");
 if (typeof sandbox.global.StrategyFactoryPowerCreep.execRoom !== "function") throw new Error("StrategyFactoryPowerCreep 缺失");
 
 console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition/PowerCreep/Creep/Managers/Missions/CrossShard/Planner/AutoPlanner/Stations/Hive/Observer ready");
