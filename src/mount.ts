@@ -28,6 +28,7 @@ import "./prototypes/powerCreep";
 import "./managers/rooms";
 import "./managers/creeps";
 import "./managers/flags";
+import "./managers/missions";
 
 
 global.isSaveCpu = Game.shard.name === SAVE_CPU_SHARD;

@@ -387,4 +387,15 @@ if (sandbox.global.ROLE_PRIORITY_ALLOWED("worker")) throw new Error("ROLE_PRIORI
 if (sandbox.global.ManagerFlags.hasPrefix("x")) throw new Error("hasPrefix 空表应 false");
 if (sandbox.global.ManagerRooms.getNormalRoom().length !== 1) throw new Error("getNormalRoom 错误");
 
-console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition/PowerCreep/Creep/Managers ready");
+// Missions：投递/执行/原型链防护
+Memory.missions = {};
+sandbox.global.ManagerMissions.init();
+const mid = sandbox.global.ManagerMissions.getTaskId();
+sandbox.global.ManagerMissions.addMission({ func: "test", data: { a: 1 } }, mid);
+if (!Memory.missions[mid]) throw new Error("addMission 失败");
+sandbox.global.ManagerMissions.init();
+if (Memory.missions[mid]) throw new Error("test mission 应执行后删除");
+if (sandbox.global.missionFunc.setMemoryWithPath({ path: "__proto__.x", data: 1 }) !== false) throw new Error("原型链写入未拦截");
+if (!sandbox.global.missionFunc.setMemoryWithPath({ path: "smoke.path", data: 5 }) || Memory.smoke.path !== 5) throw new Error("setMemoryWithPath 失败");
+
+console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition/PowerCreep/Creep/Managers/Missions ready");
