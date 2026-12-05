@@ -165,6 +165,7 @@ declare var StrategyGCLRoom: any;
 declare var StrategyAtkl2: any;
 declare var StrategyDefenserHighWay: any;
 declare var RaLCombat: any;
+declare var raL1Target: string | undefined;
 declare var RaL6Keeper: any;
 declare var RaL1Watch: any;
 declare var RaL1Siege: any;

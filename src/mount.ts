@@ -47,6 +47,7 @@ import "./strategies/scouter";
 import "./strategies/factoryPowerCreep";
 import "./strategies/warDamageCal";
 import "./strategies/warTeamControl";
+import "./strategies/raLCombat";
 
 
 global.isSaveCpu = Game.shard.name === SAVE_CPU_SHARD;
