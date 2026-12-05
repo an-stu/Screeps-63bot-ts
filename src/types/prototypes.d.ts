@@ -188,6 +188,12 @@ interface Creep {
     registerStationHiveCarryInRoom(): void;
     fillHive(): void;
 
+    /** 矿物链（src/stations/mineral.ts）。 */
+    registerStationMineral(): void;
+    registerStationMineralCarryInRoom(): void;
+    concatStationMineral(): void;
+    harvestMineralKeeper(): void;
+
     /** 跨 shard 路径状态机（src/managers/crossShard.ts）。 */
     moveCrossShardByPath(): void;
     notifyClaimDone(flagName?: string, flagShard?: string): void;

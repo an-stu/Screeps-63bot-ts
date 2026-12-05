@@ -429,4 +429,9 @@ if (typeof sandbox.global.StationHive.isEnergyAbundant() !== "boolean") throw ne
 if (typeof sandbox.global.StationObserver.obOverRooms !== "function") throw new Error("StationObserver 缺失");
 if (typeof sandbox.global.StationObserver.inNovice !== "function") throw new Error("inNovice 缺失");
 
+void 0;
+if (typeof sandbox.global.StationMineral.canMine !== "function") throw new Error("StationMineral.canMine 缺失");
+if (sandbox.global.StationMineral.energyTooLowToMine(undefined) !== true) throw new Error("energyTooLowToMine(undefined) 应为 true");
+if (sandbox.global.StationMineral.energyTooLowToMine({}) !== false) throw new Error("无 storage 的房间不应被判定能量不足");
+
 console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition/PowerCreep/Creep/Managers/Missions/CrossShard/Planner/AutoPlanner/Stations/Hive/Observer ready");

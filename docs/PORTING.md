@@ -89,7 +89,8 @@ src/
    - [x] `station_tower` → `stations/tower.ts`（维修/集火/安全模式/补能），W31N51 抽到 `config/rooms.ts`
    - [x] `station_hive` → `stations/hive.ts`（fillHive 链/出兵房选择/后台孵化/能量丰沛度）
    - [x] `station_observer` → `stations/observer.ts`（观测调度/威胁就地刷新；回避房抽到 `config/rooms.ts`）
-   - [ ] `station_minetral`(280)、`station_carry`(417)、
+   - [x] `station_minetral` → `stations/mineral.ts`（矿物链/经济闸门/矿爬补员）
+   - [ ] `station_carry`(417)、
      `station_factory`(455)、`station_lab`(812)、`station_defense`(997)、`station_upgrade`(1052)、
      `station_sources`(7294)
 6. **war/team**：`war_damageCal`、`war_cache`、`war_teamCore`、`war_teamControl`、
