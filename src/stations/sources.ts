@@ -1063,3 +1063,76 @@ Creep.prototype.reserveOuterHar = function (this: any): void {
     }
     this.memory.dontPullMe = this.ticksToLive % 3 != 0; // 给爬让路
 };
+
+/** 登记外矿搬运爬（只在内容变化时写回，避免 Memory 每 tick 全量序列化）。 */
+Creep.prototype.registerStationSourcesCarryOutRoom = function (this: any): void {
+    const headTask = this.headTask();
+    const rm = Memory.rooms[headTask.roomName];
+    if (rm && rm[pro.stationName] && rm[pro.stationName][headTask.id]) {
+        const source = rm[pro.stationName][headTask.id];
+        const rmHarList: string[] = source["carryCreeps"] || [];
+        // 原来每 tick 无条件重写整个数组，满编 carrier 会让 Memory 持续脏，
+        // 而整份 Memory 每 tick 都要序列化一次；与 registerStationSources 对齐。
+        let changed = false;
+        const alive: string[] = [];
+        for (const id of rmHarList) {
+            if (Game.getObjectById(id as any)) alive.push(id);
+            else changed = true;
+        }
+        if (!alive.includes(this.id)) {
+            alive.push(this.id);
+            changed = true;
+        }
+        if (changed) source["carryCreeps"] = alive;
+    }
+};
+
+/**
+ * 拆 invaderCore 的专队（任务处理器）。
+ *
+ * 关键：core 上面压着 rampart 时直接打 core 打不动 —— rampart 会挡住对其下方结构的
+ * 伤害，所以先拆掉压在上面的 rampart 再打 core。规模由
+ * StrategyOuterHarvest.coreBusterPlan 按 core 等级决定（一级单只；二级起带 HEAL）。
+ */
+Creep.prototype.coreBuster = function (this: any): void {
+    const task = this.headTask();
+    if (!task) return;
+    // 行军段与攻击段必须用两个不同的移动缓存目标：若都指向 core 坐标，跨房路径缓存在
+    // 跨过房间边界后会被攻击段的同目标 moveTo 复用，边界上 idx 错位导致爬原地不动，
+    // 再被过路爬的对穿来回搬运（实测 W33N55(0,24)↔W34N55(49,24) 边界上每 15 tick
+    // 振荡一次，40 分钟没前进一格）。行军只负责进房间，目标取房间中心。
+    if (task.roomName != this.room.name) {
+        this.moveTo(new RoomPosition(25, 25, task.roomName), { range: 20 });
+        return;
+    }
+    // 取目标必须在进房之后：行军途中目标房无视野，Game.getObjectById 恒 null，
+    // 旧顺序会把它当成「core 没了」直接回收 —— 跨房拆核队永远到不了。
+    let core: any = task.id ? Game.getObjectById(task.id) : undefined;
+    if (!core) {
+        core = this.room.find(FIND_STRUCTURES).find((e: any) => e.structureType == STRUCTURE_INVADER_CORE);
+        if (core) task.id = core.id;
+    }
+    if (!core) {
+        return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
+    }
+    // 压在 core 上的外方 rampart（core 自带护盾）必须先拆。
+    const barrier = core.pos.lookFor(LOOK_STRUCTURES)
+        .filter((e: any) => e.structureType == STRUCTURE_RAMPART && !e.my).head();
+    const target: any = (barrier && barrier.hits > 0) ? barrier : core;
+    // 引擎意图优先级：attack 的冲突表包含 heal/rangedHeal，同 tick 有 heal 时 attack
+    // 不会执行；只有 RANGED_ATTACK 与 heal 不冲突。近战体型必须先 attack，自愈只能
+    // 放在「这一 tick 打不到」的分支里（纯输出体型没有 HEAL，调用只返回 -12）。
+    const ranged = this.getActiveBodyparts(RANGED_ATTACK) > 0;
+    if (ranged && this.hits < this.hitsMax && this.getActiveBodyparts(HEAL) > 0) this.heal(this);
+    // ranged 体型在 range 3 就能输出；跨房边界时 attack/rangedAttack 返回的是
+    // -7 (ERR_INVALID_TARGET) 而不是 -2，所以只要攻击没真正生效就继续向 core 移动。
+    const ret = ranged ? this.rangedAttack(target) : this.attack(target);
+    if (ret == ERR_INVALID_TARGET && !barrier && core.ticksToDeploy > 0) {
+        // core 还在无敌期（未部署，攻击恒 -7）：与其站到 ttl 耗尽，不如现在回收，
+        // spawnCoreBuster 会在破防临近时重新派队。
+        return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
+    }
+    if (!ranged && ret != OK && ret != ERR_NO_BODYPART
+        && this.hits < this.hitsMax && this.getActiveBodyparts(HEAL) > 0) this.heal(this);
+    if (ret != OK && ret != ERR_NO_BODYPART) this.moveTo(target, { range: ranged ? 3 : 1 });
+};

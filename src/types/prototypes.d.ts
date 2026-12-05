@@ -202,6 +202,8 @@ interface Creep {
     harvestEnergy(): void;
     outerOccupy(): void;
     reserveOuterHar(): void;
+    registerStationSourcesCarryOutRoom(): void;
+    coreBuster(): void;
 
     /** 升级链（src/stations/upgrade.ts）。 */
     registerStationUpgrade(): void;
