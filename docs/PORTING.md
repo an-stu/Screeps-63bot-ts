@@ -69,10 +69,7 @@ src/
 
 1. **core**：`超级移动优化hotfix 0.9.4.js`
 2. **helpers**：无（helper 层已完成）
-3. **prototypes**：`prototype_creep`(1290)——**进行中**：
-   - [x] 第 1 段（1–760 行）：白名单过滤包装、任务栈（addTask/popTask/execLastTask
-     含递归深度保护）、通用动作（goTo/store*/pickupRes/carryRes/carryEnergyAuto 等）
-   - [ ] 第 2 段（761–1290 行）：搬运/建造/攻击等剩余任务处理器，完成后在 mount 挂载
+3. **prototypes**：已完成（creep 1290 行全部移植，含任务栈、搬运/建造/拆墙、战斗估算）
 4. **managers**：`manager_rooms`、`manager_creeps`、`manager_flags`、`manager_planner`、
    `manager_autoPlanner`、`manager_missions`、`manager_crossShard`
 5. **stations**：`station_defense`、`station_sources`、`station_minetral`、`station_hive`、

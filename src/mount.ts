@@ -21,6 +21,7 @@ import "./core/utilsTask";
 import "./prototypes/store";
 import "./prototypes/flag";
 import "./prototypes/room";
+import "./prototypes/creep";
 import "./prototypes/roomPosition";
 import "./prototypes/powerCreep";
 

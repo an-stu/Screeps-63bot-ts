@@ -73,6 +73,8 @@ declare namespace WebAssembly {
  */
 declare var Logger: any;
 declare var Utils: any;
+declare var RES_PRIORITY_LIST: string[];
+declare var RES_PRIORITY_MAP: { [resource: string]: number };
 declare var UtilsTask: any;
 declare var HelperError: any;
 declare var HelperCpuUsed: any;

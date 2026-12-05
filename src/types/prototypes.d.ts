@@ -79,6 +79,8 @@ interface Room {
     creeps(role?: string, spawned?: boolean): Creep[];
     setFlagList(list?: Flag[]): void;
     flags(prefix?: string): Flag[];
+    /** 同 tick 的搬运目标去重表（creep 侧登记、station 侧消费）。 */
+    used?: { [id: string]: boolean };
     getHostileCreeps(): Creep[];
     getHostileStructures(): Structure[];
     hashCode(): number;
@@ -108,7 +110,7 @@ interface RoomPosition {
     hashCode(): number;
 }
 
-/** creep 任务栈与主房方法（src/prototypes/creep.ts 实现，PC 复用同源方法）。 */
+/** creep 任务栈、通用动作与战斗估算（src/prototypes/creep.ts）。 */
 interface Creep {
     addTask(tasks: any | any[]): this;
     popTask(): this;
@@ -142,6 +144,36 @@ interface Creep {
     pickupRes(): void;
     carryRes(): void;
     carryEnergyAuto(): void;
+    fillRes(): void;
+    buildConst(): void;
+    repairFreshRampart(): void;
+    fillAllTask(): void;
+    fillAllMainRoomStorage(): void;
+    fillAll(target: any): void;
+    carryAllTask(): void;
+    carryAll(target: any, register?: string): void;
+    suicideTask(): void;
+    needUnBoost(): number;
+    recycleCreep(): void;
+    autoHeal(): void;
+    getHitsNextTick(damage: number): number;
+    getRealDamage(): number;
+    possiblePartTypeDamage(bodyType: string, dis?: number, massAttack?: boolean, checkHits?: boolean): number;
+    possibleRangeDamage(dis?: number, massAttack?: boolean, checkHits?: boolean): number;
+    possibleAttackDamage(dis?: number, checkHits?: boolean): number;
+    possibleWorkDamage(dis?: number, checkHits?: boolean): number;
+    possibleHealDamage(dis?: number, rangeHeal?: boolean, checkHits?: any): number;
+    possibleDamage(usedWork?: boolean, dis?: number, massAttack?: boolean, checkHits?: boolean): number;
+    possibleHealHoldRealDamage(healDamage: number, checkHits?: boolean): number;
+    possibleDamageHeedRealHeal(damage: number, checkHits?: any): number;
+    possibleHealWithToughDamage(checkHits?: boolean): number;
+    moveOuterBorder(nearPosOrObject?: any, retry?: boolean): void;
+    fillPowerSpawnContinuous(): void;
+    posWalkAble(pos: RoomPosition, withCreep?: boolean): boolean;
+    touchAbleNTickInRange(objOrPos: any, tick: number, range?: number, plainCost?: number): boolean;
+
+    /** 原始 heal 引用（heal 被包装后保留）。 */
+    $heal?: (...args: any[]) => number;
 }
 
 /** PowerCreep 技能入口（src/prototypes/powerCreep.ts）。 */

@@ -48,6 +48,15 @@ const sandbox = {
         }
         throw new Error(`bundle 不应在冒烟测试中 require ${name}`);
     },
+    PathFinder: {
+        CostMatrix: class CostMatrix {
+            constructor() { this.cells = {}; }
+            get() { return 0; }
+            set() { }
+            clone() { return this; }
+        },
+        search: () => ({ incomplete: false, path: [] }),
+    },
     Room: class Room {},
     Creep: class Creep {},
     PowerCreep: class PowerCreep {},
@@ -77,6 +86,12 @@ const sandbox = {
     BODYPART_COST: { move: 50, work: 100, carry: 50, attack: 80, ranged_attack: 150, heal: 250, claim: 600, tough: 10 },
     STRUCTURE_CONTAINER: "container",
     ERR_TIRED: -6,
+    WORK: "work", CARRY: "carry", MOVE: "move", ATTACK: "attack",
+    RANGED_ATTACK: "ranged_attack", HEAL: "heal", TOUGH: "tough", CLAIM: "claim",
+    DISMANTLE_POWER: 50, ATTACK_POWER: 30, RANGED_ATTACK_POWER: 10,
+    HEAL_POWER: 12, RANGED_HEAL_POWER: 4, BUILD_POWER: 5,
+    UPGRADE_CONTROLLER_POWER: 1, REPAIR_POWER: 100,
+    BOOSTS: {}, OBSTACLE_OBJECT_TYPES: [],
     POWER_INFO: { 4: { ops: 100 }, 1: { ops: 0 }, 2: { ops: 100 }, 3: { ops: 10 } },
     PWR_GENERATE_OPS: 1,
     PWR_OPERATE_SPAWN: 2,
@@ -340,4 +355,21 @@ if (pc.needOpStorage(undefined) !== false) throw new Error("needOpStorage(undefi
 if (pc.needGenerateOps() !== false) throw new Error("needGenerateOps 无 power 时应为 false");
 if (pc.storageOnCapacityCliff() !== false) throw new Error("storageOnCapacityCliff 无 power 时应为 false");
 
-console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition/PowerCreep ready");
+// Creep 任务栈
+const creep = Object.create(sandbox.Creep.prototype);
+creep.memory = { tasks: [] };
+creep.store = { getFreeCapacity: () => 0, getUsedCapacity: () => 0 };
+creep.body = [];
+if (!creep.isFree()) throw new Error("新 creep 应为空闲");
+creep.addTask({ taskName: "smokeTask", regFun: "noop" });
+if (creep.lastTask().taskName !== "smokeTask") throw new Error("addTask 失败");
+if (creep.isFree()) throw new Error("有任务时 isFree 应为 false");
+creep.addTask([{ taskName: "b", regFun: "noop" }]);
+if (creep.memory.tasks.length !== 2) throw new Error("addTask(数组) 失败");
+creep.popTask();
+if (creep.memory.tasks.length !== 1) throw new Error("popTask 失败");
+if (creep.storeEmpty() !== true) throw new Error("storeEmpty 错误");
+if (creep.getPartCnt("work") !== 0) throw new Error("getPartCnt 错误");
+if (creep.possibleRangeDamage(1) !== 0) throw new Error("possibleRangeDamage 空体应为 0");
+
+console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition/PowerCreep/Creep ready");
