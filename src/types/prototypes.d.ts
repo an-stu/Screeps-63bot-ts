@@ -81,6 +81,15 @@ interface Room {
     flags(prefix?: string): Flag[];
     /** 同 tick 的搬运目标去重表（creep 侧登记、station 侧消费）。 */
     used?: { [id: string]: any };
+
+    /** 每 tick 的临时字段（Room 对象每 tick 重建，无需持久化）。 */
+    hiveEnergySending?: number;
+    hiveEnergySendingUsed?: { [id: string]: any };
+    _hiveTargetsCache?: any[];
+    currentEnergyAvailable?: number;
+    spawnedMap?: { [spawnId: string]: any };
+    spawnFailure?: boolean;
+    _roadContainerWorkTiles?: Set<number>;
     getHostileCreeps(): Creep[];
     getHostileStructures(): Structure[];
     hashCode(): number;
@@ -174,6 +183,10 @@ interface Creep {
 
     /** 塔补能登记（src/stations/tower.ts）。 */
     registerTowerCarryInRoom(): void;
+
+    /** hive 送能链（src/stations/hive.ts）。 */
+    registerStationHiveCarryInRoom(): void;
+    fillHive(): void;
 
     /** 跨 shard 路径状态机（src/managers/crossShard.ts）。 */
     moveCrossShardByPath(): void;

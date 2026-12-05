@@ -32,6 +32,8 @@ import "./managers/planner";
 import "./managers/autoPlanner";
 import "./stations/work";
 import "./stations/tower";
+import "./stations/hive";
+import "./stations/observer";
 import "./managers/missions";
 import "./managers/crossShard";
 

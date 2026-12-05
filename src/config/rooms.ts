@@ -16,3 +16,25 @@ export function isHardenedDefenseRoom(room: { name: string }): boolean {
     return room.name === HARDENED_DEFENSE_ROOM
         && HARDENED_DEFENSE_SHARDS.includes(Game.shard.name);
 }
+
+/**
+ * 观测者需要回避的房间（这些房不进观测环）。
+ *
+ * 旧实现按 shard 在 station_observer 内部构造 Set，房间号散在代码里；
+ * 这里集中维护，改观测回避范围只改本文件。
+ */
+export const OBSERVER_AVOID_ROOMS: { [shard: string]: string[] } = {
+    shard2: [
+        "E10N21", "E10N22", "E10N23", "E10N24", "E10N25", "E10N26", "E10N27", "E10N28",
+        "E20N18", "E20N19", "E20N20",
+        "E10N1", "E10N2", "E10N3", "E10N4",
+        "E27S30", "E28S30", "E29S30",
+        "E30S30", "E30S31", "E30S32", "E30S33", "E30S34",
+    ],
+    shard3: ["W14N20", "E0S45", "E0S46", "E0S47", "W0S46"], // nanachi
+};
+
+/** 当前 shard 的观测回避集合。 */
+export function getObserverAvoidRooms(): Set<string> {
+    return new Set(OBSERVER_AVOID_ROOMS[Game.shard.name] || []);
+}

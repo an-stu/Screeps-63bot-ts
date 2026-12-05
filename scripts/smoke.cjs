@@ -423,4 +423,10 @@ if (sandbox.global.StationWork.buildSitePriority({ structureType: "spawn" }) !==
 if (sandbox.global.StationWork.buildSitePriority({ structureType: "lab" }) !== 4) throw new Error("buildSitePriority lab 错误");
 if (typeof sandbox.global.StationTower.invaderThreat !== "function") throw new Error("StationTower 缺失");
 
-console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition/PowerCreep/Creep/Managers/Missions/CrossShard/Planner/AutoPlanner/Stations ready");
+// Hive / Observer
+if (typeof sandbox.global.StationHive.trySpawn !== "function") throw new Error("StationHive.trySpawn 缺失");
+if (typeof sandbox.global.StationHive.isEnergyAbundant() !== "boolean") throw new Error("isEnergyAbundant 返回值错误");
+if (typeof sandbox.global.StationObserver.obOverRooms !== "function") throw new Error("StationObserver 缺失");
+if (typeof sandbox.global.StationObserver.inNovice !== "function") throw new Error("inNovice 缺失");
+
+console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition/PowerCreep/Creep/Managers/Missions/CrossShard/Planner/AutoPlanner/Stations/Hive/Observer ready");
