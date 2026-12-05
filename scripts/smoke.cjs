@@ -455,4 +455,10 @@ if (sandbox.global.StationDefense.repairWallEnergyFloor !== 100000) throw new Er
 if (sandbox.global.StationDefense.inSafeZone({ name: "W1N1" }, { x: 1, y: 1 }) !== false) throw new Error("inSafeZone 非特殊房应为 false");
 if (typeof sandbox.global.StationDefense.safeZoneTick !== "function") throw new Error("safeZoneTick 缺失");
 
+void 0;
+if (typeof sandbox.global.StationUpgrade.spawnUpgrader !== "function") throw new Error("StationUpgrade 缺失");
+if (typeof sandbox.global.StationUpgrade.trySpawnUpgrader !== "function") throw new Error("trySpawnUpgrader 缺失");
+if (typeof sandbox.Creep.prototype.upgradeKeeper !== "function") throw new Error("upgradeKeeper 缺失");
+if (sandbox.global.StationUpgrade.upgraderCoverageCount({ creeps: () => [] }) !== 0) throw new Error("upgraderCoverageCount 错误");
+
 console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition/PowerCreep/Creep/Managers/Missions/CrossShard/Planner/AutoPlanner/Stations/Hive/Observer ready");

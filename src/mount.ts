@@ -39,6 +39,7 @@ import "./stations/mineral";
 import "./stations/carry";
 import "./stations/factory";
 import "./stations/lab";
+import "./stations/upgrade";
 import "./managers/missions";
 import "./managers/crossShard";
 

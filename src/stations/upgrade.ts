@@ -796,3 +796,250 @@ Object.assign(pro, {
         return true;
     },
 });
+
+Object.assign(pro, {
+    /** 孵 upgrader：体型必须**本 tick 真付得起**，否则 trySpawn 静默失败。 */
+    trySpawnUpgrader(room: any): void {
+        // 特殊防守房被武装敌人入侵时，暂停往危险区补 upgrader。
+        if (global.StationDefense?.civilianSpawnPaused?.(room)) return;
+        // 体型必须本 tick 真付得起，否则 StationHive.trySpawn 只会静默 return
+        // undefined（顺带把 spawnFailure 置真）—— 表现是「闸门层层放行、就是不生」。
+        //
+        // 2026-11-01 W26N58 实测：RCL6，hive 容量 2,300，spawn 常年被 keeper /
+        // 外矿搬运轮流占用，hive 在 600~1,750 之间被反复抽干；按容量算体型 =
+        // 2,000 能量 ⇒ 只要 hive 不满格就永远付不起 ⇒ 全房 0 只 upgrader。
+        //
+        // room.currentEnergyAvailable 是本 tick 的孵化预算缓存（首个 trySpawn
+        // 初始化、每次成功孵化就扣减），取它和实时能量的小值才是本 tick 还能花的钱。
+        const cachedEnergy = room.currentEnergyAvailable === undefined
+            ? room.energyAvailable : Math.min(room.energyAvailable, room.currentEnergyAvailable);
+        const capacity = room.getEnergyCapacityAvailable();
+        // RCL>=4：容量一半、至少 1,000；RCL<4：直接等满容量（小体型只允许 emergency 破例）。
+        const minBudget = (room.level as number) >= 4
+            ? Math.min(capacity, Math.max(1000, Math.floor(capacity * 0.5)))
+            : capacity;
+        const emergency = room.controller && room.controller.ticksToDowngrade < 5000
+            && pro.upgraderCoverageCount(room) == 0;
+        const bodyBudget = Math.min(capacity, cachedEnergy);
+        if (bodyBudget < 300 || (bodyBudget < minBudget && !emergency)) return;
+        const getBodyLowLevel = function (budget: number): any[] {
+            let current = 0;
+            const cost = BODYPART_COST[WORK] * 2 + BODYPART_COST[MOVE];
+            let num = 0;
+            const energy = Math.min(room.getEnergyCapacityAvailable(), budget || room.getEnergyCapacityAvailable());
+            // 超过 10 个 work 加一个 carry
+            while (current + cost <= energy - BODYPART_COST[CARRY] * Math.ceil(num / 5)) {
+                num += 1;
+                current += cost;
+                if (num >= 16) break;
+            }
+            let is16 = 0; // 16 的时候溢出，多两个 carry
+            if (num == 16) {
+                num -= 1;
+                is16 = 2;
+            }
+            return ManagerCreeps.calcBodyPart({ [MOVE]: num, [WORK]: num * 2, [CARRY]: Math.ceil(num / 5) + is16 });
+        };
+
+        let body: any[];
+        let partCnt = 0;
+        let boostLevel = -1;
+        if ((room.level as number) == 8 && room.extension.length >= 20) {
+            partCnt = 15;
+            body = ManagerCreeps.calcBodyPart({ [MOVE]: 8, [WORK]: 15, [CARRY]: 2 });
+            if (room.storage) boostLevel = StationLab.boostAbleLevel(room, "upgradeController", 15, 1);
+        } else {
+            body = getBodyLowLevel(bodyBudget);
+            partCnt = body.filter((e: any) => e == WORK).length;
+            if (room.storage) boostLevel = StationLab.boostAbleLevel(room, "upgradeController", partCnt, 1);
+        }
+
+        let task = pro.generatorUpgradeKeeperTask(room);
+        if (boostLevel >= 0) task = task.concat(StationLab.generatorBoostLevelTask(room, "upgradeController", partCnt, boostLevel));
+        // **必须解掉本 tick 的 spawnFailure 粘滞标记。**
+        //
+        // StationHive.trySpawn 第一行是 if (room.spawnFailure) return null，而这个
+        // 标记的含义只是「本 tick 已经有过一次孵化尝试失败」，不代表 spawn 被占、
+        // 也不代表我们付不起。本房这一 tick 里排在 upgrader 前面尝试孵化的角色
+        // （coreBuster/towerBuster/keeper/carrier/外矿搬运）任何一个付不起都会把它
+        // 置真，后面的 upgrader 就连「试一下」的机会都没有。
+        //
+        // 2026-11-05 W26N58 实测（整整一天 0 只 upgrader）：外矿房 W26N59 里有敌方塔，
+        // 每个 economy pass 都去孵 4,450 能量的 40 部件专队，而该房容量只有 2,300
+        // ⇒ 必然付不起 ⇒ spawnFailure = true ⇒ 紧随其后的 upgrader 每个 pass 都被吞。
+        // 只解标记，不动 currentEnergyAvailable（清掉它会让体型按满格旧值重算）。
+        room.spawnFailure = false;
+        StationHive.trySpawn(room, room.name, body, "upgrader", task);
+    },
+
+    /** 给「任务栈空了的在职 upgrader」补回升级任务（幂等）。 */
+    rescueIdleUpgraders(room: any): void {
+        if (!room.controller) return;
+        for (const creep of room.creeps("upgrader")) {
+            if (creep.spawning || !creep.ticksToLive) continue;
+            // 任务栈必须是真数组才动它：老记忆/残缺对象上宁可不补，也不能凭空造一条
+            if (!Array.isArray(creep.memory.tasks) || creep.memory.tasks.length) continue;
+            creep.addTask(pro.generatorUpgradeKeeperTask(room));
+            creep.registerStationUpgrade();
+        }
+    },
+
+    /**
+     * 「有效在岗」的 upgrader 个数：剩余寿命不足以撑到替补孵完的不算。
+     *
+     * 数量闸门若用裸计数，会把「还剩 150 tick 就要老死」的和刚出生的当成等价 1 只；
+     * 而孵一只 50 部件（30 WORK）要 150 tick，等它老死再补会让升级进度掉一半。
+     */
+    upgraderCoverageCount(room: any): number {
+        return room.creeps("upgrader", false).filter((e: any) => {
+            if (!e) return false;
+            // 孵化中的（ttl undefined）必然是有生力量
+            if (e.spawning) return true;
+            // 桩对象 / 老记忆缺字段时保守算在岗，宁可少孵一只
+            if (!e.ticksToLive || !e.body) return true;
+            // 3 = CREEP_SPAWN_TIME（每个部件 3 tick）
+            return e.ticksToLive > e.body.length * 3 + UPGRADER_REPLACE_PRESPAWN;
+        }).length;
+    },
+
+    /** storage 低于本 RCL 安全库存时暂停补 upgrader（除非控制器快降级）。 */
+    isSpawnBlockedByEnergyStock(room: any): boolean {
+        if (!room.storage) return false;
+        const floor = Math.max(0, ((room.level as number) - 3.5) * 10000);
+        const stock = room.storage.store[RESOURCE_ENERGY] || 0;
+        const downgrade = room.controller?.ticksToDowngrade;
+        return stock < floor && !(downgrade !== undefined && downgrade < UPGRADER_LOW_STOCK_DOWNGRADE_TICKS);
+    },
+
+    /** upgrader 补员总闸门（含 RCL8 与 RCL<8 两套公式）。 */
+    spawnUpgrader(room: any): void {
+        const sm = room.memory[pro.stationName];
+        // 先救「在位的爬」再做孵化决策：这道闸门只该管「要不要再派一只」。
+        pro.rescueIdleUpgraders(room);
+        if (!sm) return; // 等 stationUpgrade.update 建好站点，再派升级爬。
+        if (!sm["creeps"]) sm["creeps"] = [];
+        // 容器被拆/退化时，只要升级 link 还在，upgradeKeeper 仍能取能量升级；
+        // 只有 container 和 link 都没了才放弃本 tick，等 stationUpgrade.update 重建。
+        if (!Game.getObjectById(sm["container"]) && !Game.getObjectById(sm["link"])) return;
+
+        // 能量库存闸（用户 2026-11-26）：storage 低于本 RCL 的安全库存时不再孵
+        // 新 upgrader，避免把 hive/施工/防守的救命能量抽去升级。只有控制器真的
+        // 快降级（<5000 tick）才破例；在位 upgrader 仍照常工作，不受此闸影响。
+        if (pro.isSpawnBlockedByEnergyStock(room)) return;
+
+        sm["creeps"] = sm["creeps"].filter((e: string) => Game.getObjectById(e));
+        let unboostTime = 0;
+        if ((room.level as number) == 8) { // 有 boost 要算上 unboost 的时间
+            const head: any = Game.getObjectById(sm["creeps"].head());
+            if (head && head.memory.needUnboost) unboostTime = sm["pathTime"] * 0.8;
+        }
+
+        const spawn = (): void => pro.trySpawnUpgrader(room);
+        const upgradeFlag = room.flags("upgrade").head();
+        const checkGCL = (): boolean => (Game.shard.name.startsWith("shard") || Game.gcl.level < MAX_GCL);
+        // RCL<8 动态 upgrader 数量：storage 盈余每 3 万加一只（55k⇒2、100k⇒3、150k⇒4）；
+        // RCL8 仍按 1M 的旧公式（行为不变）。
+        const upgradeDivisor = (room.level as number) < 8 ? 30000 : 1000000;
+        const liveUpgraderCnt = pro.upgraderCoverageCount(room);
+        // 特殊房：和平期至少 minUpgraderCount 只（武装入侵时 trySpawnUpgrader 已挡住）。
+        const specialMin = global.StationDefense?.minUpgraderCount?.(room) || 0;
+        if ((room.level as number) < 8 || !room.storage) {
+            let minUpgraderCnt = 0;
+            if (upgradeFlag) {
+                const split = upgradeFlag.getNameSplit();
+                if (split.length >= 2) minUpgraderCnt = parseInt(split[2]);
+                else upgradeFlag.remove();
+            }
+            // 「0 只 upgrader」时的兜底门槛按容量 40%（不是「hive 满格」）：
+            // RCL5/6 的 hive 常年被 keeper/外矿轮流占用，满格窗口几乎不出现，
+            // 旧写法会导致整房 0 只 upgrader、控制器进度原地不动。
+            const zeroUpgraderNeedEnergy = Math.min(room.getEnergyCapacityAvailable() * 0.4, 4000);
+            if (!room.storage || room.controller.progress >= room.controller.progressTotal) spawn();
+            else if (liveUpgraderCnt == 0
+                && room.energyAvailable >= zeroUpgraderNeedEnergy
+                && (room.controller.ticksToDowngrade < 100000 || room.controller.progress < room.controller.progressTotal)) spawn();
+            else if (WHO_AM_I == "an_w" && minUpgraderCnt > liveUpgraderCnt) spawn();
+            else if (specialMin > liveUpgraderCnt) spawn();
+            else if (((room.storage.store[RESOURCE_ENERGY] - ((room.level as number) - 3.5) * 10000) / upgradeDivisor > liveUpgraderCnt)
+                || room.controller.ticksToDowngrade < 500
+                || (room.storage.store[RESOURCE_ENERGY] > 10000 && minUpgraderCnt > liveUpgraderCnt)) spawn();
+        }
+        // RCL8 只在降级计时器 < 80000 时补 1 只 —— 既不闲置在职者，也不为
+        // 还很久才降级的控制器持续供养新爬（E41S23/E41S32 降到 51k 的教训）。
+        else if (checkGCL()
+            && room.energyAvailable >= (room.controller.ticksToDowngrade < 5000 ? 2000 : 2500)
+            && room.controller.ticksToDowngrade < 80000
+            && (room.creeps("upgrader", false).length == 0 || Game.time - sm["spawnTime"] + unboostTime > 1500)) {
+            spawn();
+            if (upgradeFlag) upgradeFlag.remove();
+        }
+    },
+
+    /** 永久 upgrader（worker 兼职用）。 */
+    generatorUpgradeTask(room: any): any[] {
+        return [UtilsTask.task(room.controller, "upgrade", "registerStationUpgrade")];
+    },
+
+    /** 常驻 upgrader 任务。 */
+    generatorUpgradeKeeperTask(room: any): any[] {
+        return [UtilsTask.task(room.controller, "upgradeKeeper", "registerStationUpgrade")];
+    },
+
+    exec(room: any): void {
+        void room.memory[pro.stationName];
+    },
+
+    /** refreshRoom：记录 controller/container/upgrade link。 */
+    update(room: any): void {
+        if (!room.my) {
+            delete Memory.rooms[room.name][pro.stationName];
+            return;
+        }
+        const objs = room.memory[pro.stationName] || {};
+        if (!room.controller) return;
+        objs["creeps"] = objs["creeps"] || [];
+        const container: any = room.controller.pos.findInRange(FIND_STRUCTURES, 1, {
+            filter: (e: any) => e.structureType == STRUCTURE_CONTAINER,
+        }).head();
+        if (container && !Game.getObjectById(objs["container"])) objs["container"] = container.id;
+        if (container) {
+            const link = room[STRUCTURE_LINK].filter((e: any) => container.pos.isNearTo(e)).head();
+            if (link) objs[STRUCTURE_LINK] = link.id;
+        }
+        objs[STRUCTURE_CONTROLLER] = {
+            id: room.controller.id,
+            x: room.controller.pos.x,
+            y: room.controller.pos.y,
+        };
+        room.memory[pro.stationName] = objs;
+    },
+
+    /** 给升级容器/中央 link 补能（容器是缓冲，与 controller link 并行）。 */
+    generatorFillEnergyTask(roomName: any, carryCap?: number): any[] {
+        const name = roomName?.name || roomName;
+        const rm = Memory.rooms[name];
+        const room = Game.rooms[name];
+        const station = rm?.[pro.stationName];
+        if (!room || !station) return [];
+        room.used = room.used || {};
+        const container: any = Game.getObjectById(station[STRUCTURE_CONTAINER]);
+        if (container && (room.used[container.id] || 0) + container.store[RESOURCE_ENERGY]
+            + Math.min(1000, Math.max((carryCap || 0) - 400, 0)) < 2000) {
+            return [UtilsTask.task(container, "fillRes", "registerStationUpgradeCarryInRoom", { resType: RESOURCE_ENERGY })];
+        }
+        const upgradeLink: any = Game.getObjectById(station[STRUCTURE_LINK]);
+        if (upgradeLink?.store.isEmpty()) {
+            const centerId = rm[StationCarry.stationName]?.[STRUCTURE_LINK];
+            const centerLink: any = centerId && Game.getObjectById(centerId);
+            if (centerLink?.store.isEmpty()) {
+                return [UtilsTask.task(centerLink, "fillRes", "registerStationUpgradeCarryInRoom", { resType: RESOURCE_ENERGY })];
+            }
+        }
+        return [];
+    },
+});
+
+// 更新版接口：把 name 常量也暴露出去，供外部 read-only 使用。
+(pro as any).MAX_GCL = MAX_GCL;
+
+global.StationUpgrade = pro;
