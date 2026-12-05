@@ -635,3 +635,164 @@ Object.assign(pro, {
         return true;
     },
 });
+
+Object.assign(pro, {
+    /**
+     * 选升级站位。
+     *
+     * **只剩一只 upgrader 时优先站到升级容器那一格上**（用户 2026-11-21）：
+     * 单人没有站位争抢，站在容器上 withdraw 距离 0（必成），也不用为同时够到
+     * link/container 反复挪位。多人才摊开到不同格。
+     *
+     * 其余情况按「道路惩罚 → 补给不在 1 格内的数量 → 补给距离和 → 容器格惩罚
+     * → 路程 → 稳定哈希序」排序；全片只有道路时保留原站位，避免每 tick 重扫。
+     */
+    getUpgradePosition(creep: any, controller: any, supplyTargets: any[] = []): RoomPosition | undefined {
+        if (!controller) return undefined;
+        const delivery = creep.room.memory?.[pro.stationName]?.deliveryPosition && pro.getDeliveryPosition(creep.room);
+        const approach = delivery && pro.getDeliveryApproach(creep.room, delivery);
+        const deliveryKey = delivery && delivery.x + ":" + delivery.y;
+        const approachKey = approach && approach.x + ":" + approach.y;
+        const traffic = creep.room.memory?.[pro.stationName]?.transitTiles ? pro.getTransitTiles(creep.room) : undefined;
+        const reservations = getUpgradeReservations(creep.room, controller, delivery, approach);
+        if (typeof creep.room.creeps == "function") {
+            const upgraders = creep.room.creeps("upgrader", false).filter((e: any) => e && !e.spawning);
+            const container = supplyTargets.find((t: any) => t && t.structureType == STRUCTURE_CONTAINER);
+            // 注意取 controller.pos：游戏对象本身没有 x/y，直接传对象会得到 NaN
+            const ctrlPos = controller.pos || controller;
+            if (upgraders.length <= 1 && container && container.pos && container.pos.getRangeTo(ctrlPos) <= 3) {
+                const key = container.pos.x + ":" + container.pos.y;
+                if (!(traffic ? traffic.has(key) : false) && (!reservations[key] || reservations[key] == creep.name)) {
+                    reservations[key] = creep.name;
+                    creep.memory.upgradePosition = { x: container.pos.x, y: container.pos.y, controllerId: controller.id };
+                    return container.pos;
+                }
+            }
+        }
+        const stored = creep.memory.upgradePosition;
+        // 道路格不作为默认站位（用户 2026-11-29）：upgrader 一站就是几百 tick，
+        // 站主干道会长期堵路。先记下 storedPosition，候选格算完后再决定：
+        // 存在非道路格就换过去；整片候选都只有道路才保留原站位。
+        let storedPosition: RoomPosition | undefined;
+        if (stored && stored.controllerId == controller.id) {
+            const position = new RoomPosition(stored.x, stored.y, creep.room.name);
+            const key = position.x + ":" + position.y;
+            if (key !== deliveryKey && key !== approachKey && !(traffic ? traffic.has(key) : false) && reservations[key] == creep.name) {
+                storedPosition = position;
+                if (!position.lookFor(LOOK_STRUCTURES).some((s: any) => s.structureType == STRUCTURE_ROAD)) return position;
+            }
+        }
+
+        const candidates: any[] = [];
+        for (let x = Math.max(1, controller.pos.x - 3); x <= Math.min(48, controller.pos.x + 3); x++) {
+            for (let y = Math.max(1, controller.pos.y - 3); y <= Math.min(48, controller.pos.y + 3); y++) {
+                const position = new RoomPosition(x, y, creep.room.name);
+                const key = x + ":" + y;
+                if (key === deliveryKey || key === approachKey || (traffic ? traffic.has(key) : false) || reservations[key]
+                    || !isWalkableUpgradePosition(position, controller)) continue;
+                const supplyRanges = supplyTargets.map((target: any) => position.getRangeTo(target));
+                const supplyPenalty = supplyRanges.filter((range: number) => range > 1).length;
+                const supplyRange = supplyRanges.reduce((sum: number, range: number) => sum + range, 0);
+                const structures = position.lookFor(LOOK_STRUCTURES);
+                // 升级爬默认站非道路格：道路只用于去 link/container 取能量时路过。
+                // 容器格是工作格（货车要交付），同等条件下也尽量让开。
+                const onRoad = structures.some((structure: any) => structure.structureType == STRUCTURE_ROAD);
+                const onContainer = structures.some((structure: any) => structure.structureType == STRUCTURE_CONTAINER);
+                candidates.push({
+                    position, supplyPenalty, supplyRange,
+                    roadPenalty: onRoad ? 1 : 0, containerPenalty: onContainer ? 1 : 0,
+                    travel: creep.pos.getRangeTo(position), order: (x * 53 + y * 97 + textHash(creep.name)) % 997,
+                });
+            }
+        }
+        candidates.sort((left: any, right: any) => left.roadPenalty - right.roadPenalty
+            || left.supplyPenalty - right.supplyPenalty || left.supplyRange - right.supplyRange
+            || left.containerPenalty - right.containerPenalty
+            || left.travel - right.travel || left.order - right.order);
+        if (!candidates.length) {
+            if (storedPosition) return storedPosition;
+            delete creep.memory.upgradePosition;
+            return undefined;
+        }
+        // 所有候选都是道路时保留原站位，避免每 tick 重扫/改写 memory。
+        if (storedPosition && candidates[0].roadPenalty > 0) return storedPosition;
+        const selected = candidates[0].position;
+        reservations[selected.x + ":" + selected.y] = creep.name;
+        creep.memory.upgradePosition = { x: selected.x, y: selected.y, controllerId: controller.id };
+        return selected;
+    },
+
+    /**
+     * 补给空时的「让位待命」（2026-11-29 shard2/E58S26 实测死锁）。
+     *
+     * 现场：RCL4 房 5 只**空手** upgrader + 1 只载着 585 能量的 carrier 全挤在
+     * 控制器西侧那个凹进去的小袋口里；升级容器恒为 0，控制器进度连续 60+ tick
+     * 一动不动。
+     *
+     * 死锁链：容器 0 ⇒ 5 只 upgrader 各自 withdraw 拿 ERR_NOT_IN_RANGE ⇒ 一起
+     * 往容器挤；moveTo 默认 ignoreCreeps:true，撞上就靠 trySwap 互相对穿 ——
+     * 而引擎不允许两只爬同 tick 互换格子 ⇒ 双方都下指令、双方都不动。堵在
+     * (27,37) 的空 upgrader 正好成了 carrier 的墙，能量进不了容器 —— 自锁。
+     *
+     * 判据只在「已经卡住」时生效（补给里没有任何能量、自己 0 能量、
+     * lastPos.time >= 6 连续零位移）；动作是退到控制器 3 格内、不贴补给、
+     * 不站道路、没人站的格子待命，并解除 dontPullMe。
+     */
+    waitOffUpgradeSupply(creep: any, controller: any, stand: any, container: any, link: any): boolean {
+        const ctrlPos = controller && (controller.pos || controller);
+        if (!creep || !ctrlPos || !creep.pos) return false;
+        const supplies = [container, link].filter(Boolean) as any[];
+        if (!supplies.length) return false;
+        let supplyEnergy = 0;
+        for (const target of supplies) supplyEnergy += (target.store && target.store[RESOURCE_ENERGY]) || 0;
+        if (supplyEnergy > 0) return false; // 有东西可拿 ⇒ 走正常路径，别干预
+        const room = creep.room;
+        const keyOf = (x: number, y: number): string => x + ":" + y;
+        const usable = (x: number, y: number): boolean => {
+            if (x < 1 || x > 48 || y < 1 || y > 48) return false;
+            const position = new RoomPosition(x, y, room.name);
+            if (!position.inRangeTo(ctrlPos, 3)) return false;
+            if (!isWalkableUpgradePosition(position, controller)) return false;
+            // 贴着补给 = 占着送货口那圈，还是会把 carrier 挡在外面
+            if (supplies.some((target: any) => position.isNearTo(target))) return false;
+            // 道路是主子道：待命站上去等于换个地方堵
+            if (position.lookFor(LOOK_STRUCTURES).some((structure: any) => structure.structureType == STRUCTURE_ROAD)) return false;
+            const occupants = position.lookFor(LOOK_CREEPS);
+            return !occupants.some((other: any) => other && other.name != creep.name);
+        };
+        let target: RoomPosition | undefined;
+        const cached = creep.memory.upgradeWaitTile;
+        if (cached && cached.controllerId == controller.id && usable(cached.x, cached.y)) {
+            target = new RoomPosition(cached.x, cached.y, room.name);
+        } else {
+            const reserved = getUpgradeReservations(room, controller, undefined, undefined);
+            let best: { x: number; y: number } | null = null;
+            let bestScore = Infinity;
+            for (let dx = -3; dx <= 3; dx++) {
+                for (let dy = -3; dy <= 3; dy++) {
+                    const x = ctrlPos.x + dx;
+                    const y = ctrlPos.y + dy;
+                    if (reserved[keyOf(x, y)]) continue; // 别人的升级站位，不去挤
+                    if (!usable(x, y)) continue;
+                    const score = creep.pos.getRangeTo(new RoomPosition(x, y, room.name)) * 1000
+                        + (x * 53 + y * 97 + textHash(creep.name)) % 997;
+                    if (score < bestScore) {
+                        bestScore = score;
+                        best = { x, y };
+                    }
+                }
+            }
+            if (!best) {
+                // 连一个待命格都排不出来（极端紧凑布局）⇒ 原地不动，别再往补给上挤
+                if (creep.memory.dontPullMe) creep.memory.dontPullMe = false;
+                return true;
+            }
+            creep.memory.upgradeWaitTile = { x: best.x, y: best.y, controllerId: controller.id };
+            target = new RoomPosition(best.x, best.y, room.name);
+        }
+        // 待命时不钉住格子：送能量的 carrier 必须能对穿过去
+        if (creep.memory.dontPullMe) creep.memory.dontPullMe = false;
+        if (!creep.pos.isEqualTo(target)) creep.moveTo(target, { range: 0, reusePath: 10 });
+        return true;
+    },
+});
