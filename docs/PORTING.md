@@ -51,15 +51,15 @@ src/
 - [x] `core/algorithm.ts` ← `modules/algo_algorithm.js`（UnionFind、二分图匹配）
 - [x] `core/roomArray.ts` ← `modules/class_RoomArray.js`
 - [x] `helpers/cpuUsed.ts` ← `modules/helper_cpuUsed.js`（遥测 + profile + CPU unlock 续订）
+- [x] `core/priorityQueue.ts` ← `modules/algo_wasm_PriorityQueue.case-conflict.js`（wasm 节点池）
+- [x] `helpers/telemetrySegment.ts` ← `modules/helper_telemetrySegment.js`（段 90 遥测镜像）
 - [x] `mount.ts` ← `modules/main_mount.js`（global 部分，模块加载待补全）
 - [x] `main.ts` ← `modules/main.js`（目前仅占位，业务未接入）
 
 ### 待办（按依赖顺序）
 
-1. **core**：`algo_wasm_PriorityQueue.js`、`超级移动优化hotfix 0.9.4.js`、
-   `极致建筑缓存 v1.4.3.js`
-2. **helpers**：`helper_roomResource`、`helper_visual`、
-   `helper_consoleDashboard`、`helper_telemetrySegment`
+1. **core**：`超级移动优化hotfix 0.9.4.js`、`极致建筑缓存 v1.4.3.js`
+2. **helpers**：`helper_roomResource`、`helper_visual`、`helper_consoleDashboard`
 3. **prototypes**：`prototype_creep`、`prototype_powerCreep`、`prototype_room`、
    `prototype_roomPostiton`、`prototype_store`、`prototype_flag`
 4. **managers**：`manager_rooms`、`manager_creeps`、`manager_flags`、`manager_planner`、
