@@ -1,5 +1,9 @@
+import { sourcesPro as pro } from "./sources_shared";
+import { sourceMethods1 } from "./sources_pro1";
+import { sourceMethods2 } from "./sources_pro2";
+
 /**
- * 外矿站（原 modules/station_sources.js，global.StationSources）——第 1 部分：常量表。
+ * 外矿站（原 modules/station_sources.js，global.StationSources）。
  *
  * 这个模块是外矿/主房矿点体系的核心（7294 行），按「常量 → 采集任务 → 外矿
  * 调度 → update/exec」分多轮移植。本段先落全部调参常量（注释原样保留，它们是
@@ -336,16 +340,17 @@ const SOURCE_REGEN_TICKS = 300;
 
 
 /**
- * 外矿站对外接口（主流程在第 3 段补全；这里先给出后续分片需要的占位）。
+ * 主流程在片段 1/2 与后续分段里；这里只放主文件自己负责的成员与临时占位，
+ * 片段加载后会被真实实现覆盖。
  */
-const pro: any = {
+Object.assign(pro, {
     stationName: "stationSources",
-    /** 外矿路线（第 3 段补全）。 */
+    /** 外矿路线（片段 2 提供真实实现，占位仅防早期调用崩）。 */
     getOuterRoadPath(data: any): any {
         void data;
         return undefined;
     },
-};
+});
 
 /** 登记采集爬（只在实际内容变化时写回 Memory，避免每 tick 序列化抖动）。 */
 Creep.prototype.registerStationSources = function (this: any): void {
@@ -1943,3 +1948,30 @@ Creep.prototype.harvestEnergyOuterCarry = function (this: any): void {
  */
 const LARGE_OUTER_KEEPER_GROUPS = 5;
 const LARGE_HOME_KEEPER_GROUPS = 13;
+
+// ==== 片段方法与全局挂载（片段只提供方法表，跨片段调用统一走共享 pro 对象）====
+Object.assign(pro, sourceMethods1, sourceMethods2);
+
+global.StationSources = pro;
+
+/** 供片段文件共享的模块级常量（它们不是 Screeps 全局）。 */
+export const srcConst: any = {
+    KEEPER_SUCCESSION_MARGIN,
+    KEEPER_TRAVEL_CAP,
+    LARGE_HOME_KEEPER_GROUPS,
+    LARGE_OUTER_KEEPER_GROUPS,
+    OUTER_ROAD_HOME_RAMPART_COST,
+    OUTER_ROAD_PATH_TTL,
+    OUTER_ROAD_PLAIN_COST,
+    OUTER_ROAD_PLAN_ROAD_COST,
+    OUTER_ROAD_ROAD_COST,
+    OUTER_ROAD_SITE_BATCH,
+    OUTER_ROAD_SITE_REFRESH,
+    OUTER_ROAD_SITE_ROOM_LIMIT,
+    OUTER_ROAD_SOURCE_CONTAINER_COST,
+    OUTER_ROAD_SWAMP_COST,
+    OUTER_ROAD_VALIDATE_INTERVAL,
+    OUTER_ROAD_WORK_TILE_COST,
+    OUTER_TERMINAL_RESERVE,
+    SOURCE_REGEN_TICKS
+};
