@@ -886,3 +886,180 @@ Creep.prototype.harvestEnergyKeeper = function (this: any): void {
     const dontPullMe = this.ticksToLive % 40 != 0;
     if (this.memory.dontPullMe != dontPullMe) this.memory.dontPullMe = dontPullMe;
 };
+
+/**
+ * worker 兼职采矿（主房矿点）。
+ *
+ * 空手时优先取能量而不是挖源：先取源旁容器，storage 健康（>1 万）再取 storage，
+ * 只有仓库真的没能量才挖源兜底；满载时不进容器直接弹任务，
+ * 让策略给 worker 派 fillHive —— 低级房 hive 永远第一优先级（用户 2026-11-18）。
+ */
+Creep.prototype.harvestEnergy = function (this: any): void {
+    const task = this.lastTask();
+    const station = this.room.memory[pro.stationName] && this.room.memory[pro.stationName][task.id];
+    // 主房有 storage（高等级）：该源已有活 keeper 时 worker 顶替挖矿结束，
+    // 交还任务让出容器格，否则 worker 占容器格会卡死 keeper（E53S21 复现）。
+    if (this.mainRoom().storage
+        && station && station["creeps"] && station["creeps"].some((id: string) => {
+            const c = Game.getObjectById(id as any);
+            return c && (c as any).ticksToLive;
+        })) {
+        this.popTask();
+        return;
+    }
+    // 空手：优先取能量，不随便挖源 —— 先取源旁容器，storage 健康再取 storage；
+    // 只有仓库确实没能量才挖源（最后兜底）。
+    if (this.store[RESOURCE_ENERGY] == 0) {
+        const container: any = station && Game.getObjectById(station.container);
+        if (container && container.store[RESOURCE_ENERGY] > 0) {
+            if (this.pos.isNearTo(container)) {
+                const amount = Math.min(container.store[RESOURCE_ENERGY], this.store.getFreeCapacity(RESOURCE_ENERGY));
+                if (this.withdraw(container, RESOURCE_ENERGY, amount) == OK) this.popTask();
+            } else {
+                this.moveTo(container, { reusePath: 15 });
+            }
+            return;
+        }
+        const storage = this.mainRoom().storage;
+        if (storage && storage.store[RESOURCE_ENERGY] > 10000) { // storage 健康才取，避免抽干
+            if (this.pos.isNearTo(storage)) {
+                const amount = Math.min(storage.store[RESOURCE_ENERGY], this.store.getFreeCapacity(RESOURCE_ENERGY));
+                if (this.withdraw(storage, RESOURCE_ENERGY, amount) == OK) this.popTask();
+            } else {
+                this.moveTo(storage, { reusePath: 15 });
+            }
+            return;
+        }
+    }
+    // 满载：有 carrier 且源旁有 container 时先放进 container 让 carrier 搬运，
+    // 否则自己带回去（worker 自给自足路径，避免 carrier 挂机）。
+    // **hive 缺能时不进容器**：直接弹任务，让策略给 worker 派 fillHive ——
+    // 低级房 hive 永远是第一优先级（用户 2026-11-18），绕一次容器转手会多花几十 tick。
+    if (this.store.getFreeCapacity(RESOURCE_ENERGY) <= this.getActiveBodyparts(WORK) * 2) {
+        const container: any = station && Game.getObjectById(station.container);
+        if (container && this.pos.isNearTo(container) && this.room.creeps("carrier", false).length > 0
+            && !(global.StationHive && StationHive.HiveNeedToFill(this.room))) {
+            const code = this.transfer(container, RESOURCE_ENERGY);
+            if (code == ERR_FULL || this.store[RESOURCE_ENERGY] == 0) this.popTask();
+            return;
+        }
+        this.popTask();
+    }
+    if (task.roomName != this.room.name) {
+        this.goTo(task);
+    } else {
+        const source: any = Game.getObjectById(task["id"]);
+        if (source && !source.pos.isNearTo(this)) {
+            this.addTaskAndExec(UtilsTask.task(source, "goToNearPop"));
+            return;
+        }
+        if (!source || source.energy == 0) {
+            this.popTask();
+            return;
+        }
+        this.harvest(source);
+    }
+    // 满载且相邻主房 storage/terminal（或矿区 container）：直接填充，不依赖 fillRes
+    // 任务链 —— 路径终点若未紧贴 storage，任务链可能永不触发填充。
+    if (this.store[RESOURCE_ENERGY] > 0 && this.room.my) {
+        const storage = this.mainRoom().storage;
+        if (storage && this.pos.isNearTo(storage)) {
+            this.transfer(storage, RESOURCE_ENERGY);
+        }
+    }
+    if (this.ticksToLive % 4 == 0) {
+        const dropEnergy = this.pos.lookFor(LOOK_ENERGY).head();
+        if (dropEnergy) this.pickup(dropEnergy);
+        const tombstone = this.pos.lookFor(LOOK_TOMBSTONES).head();
+        if (tombstone) this.withdraw(tombstone, RESOURCE_ENERGY);
+    }
+};
+
+/**
+ * 占矿：Memory.contestRooms[room] 显式开启后，对「别人 reserved / 别人在采」的外矿房
+ * 派一只小 ATTACK 驻守。
+ *   · 目标优先级：带 CLAIM 的 reserver > 最近的其它他方爬；Invader / Source Keeper
+ *     不归它管（现有 outer defense 负责）。
+ *   · 清场后驻守控制器；reservation 仍是别人的时由我方 reserver 磨（本爬无 CLAIM）。
+ *   · 清场且 reservation 归我方/为空满 120 tick → 回收，经济补员恢复。
+ * 经济（keeper/carrier）在占矿期间由 strategy 跳过，避免替对方喂容器。
+ */
+Creep.prototype.outerOccupy = function (this: any): void {
+    const task = this.headTask();
+    if (!task) return;
+    // 占矿开关撤销（用户 2026-12-03）：立即回收，不再继续交战。
+    if (!Memory.contestRooms || !Memory.contestRooms[task.roomName]) {
+        return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
+    }
+    if (task.roomName != this.room.name) {
+        this.moveTo(new RoomPosition(25, 25, task.roomName), { range: 18 });
+        return;
+    }
+    const targets = this.room.find(FIND_HOSTILE_CREEPS).filter((c: any) => c.owner
+        && c.owner.username !== "Invader" && c.owner.username !== "Source Keeper");
+    if (targets.length) {
+        delete this.memory.occupyClearSince;
+        // 对方带武装时先清武装：防守爬会在我们打 reserver/矿工时反杀。
+        const armed = targets.filter((c: any) => typeof c.getActiveBodyparts === "function"
+            && (c.getActiveBodyparts(ATTACK) > 0 || c.getActiveBodyparts(RANGED_ATTACK) > 0));
+        const reserver = targets.find((c: any) => c.getActiveBodyparts(CLAIM) > 0);
+        const target = armed.length ? this.pos.findClosestByRange(armed)
+            : (reserver || this.pos.findClosestByRange(targets));
+        const code = this.attack(target);
+        if (code == ERR_NOT_IN_RANGE) this.moveTo(target, { range: 1 });
+        else if (code != OK && code != ERR_NO_BODYPART && this.hits < this.hitsMax && this.getActiveBodyparts(HEAL)) this.heal(this);
+        return;
+    }
+    const controller = this.room.controller;
+    if (controller && controller.reservation && controller.reservation.username != WHO_AM_I) {
+        // 没有 CLAIM 帮不上忙，驻守等 reserver 磨掉。
+        delete this.memory.occupyClearSince;
+        return this.moveTo(controller, { range: 3 });
+    }
+    this.memory.occupyClearSince = this.memory.occupyClearSince || Game.time;
+    if (!Memory.contestRooms || !Memory.contestRooms[task.roomName]
+        || Game.time - this.memory.occupyClearSince > 120) {
+        return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
+    }
+    if (controller) this.moveTo(controller, { range: 3 });
+};
+
+/** 外矿 reserver：磨掉别人的 reservation 或维持我方 reservation。 */
+Creep.prototype.reserveOuterHar = function (this: any): void {
+    const task = this.headTask();
+    if (task) {
+        // 用房间对象时 outerRetreatCheck 会**就地观测**并写入威胁记忆；原来传字符串
+        // 只读旧记忆 —— 经济被占矿闸停掉后没人观测，reserver 会带着过期状态直接
+        // 走进有武装防守爬的房间。
+        const probe = this.room && this.room.name == task.roomName ? this.room : task.roomName;
+        if (pro.outerRetreatCheck(probe)) return pro.outerRetreatMove(this, false);
+        // 占矿期对方武装未清：在房外等待，由 occupier 先打。
+        const occ = Memory.rooms && Memory.rooms[task.roomName] && Memory.rooms[task.roomName].outerOccupied;
+        if (occ && occ.armed && Game.time - occ.at <= 500) return pro.outerRetreatMove(this, false);
+    }
+    if (task && task.roomName != this.room.name) {
+        this.goTo(task); // reserver 目标是控制器，不走矿区道路
+    } else {
+        const controller: any = this.headTaskObj();
+        const stand = controller && pro.reserveOuterHarStandPos(this, controller);
+        if (controller && controller.reservation && controller.reservation.username != WHO_AM_I) {
+            const code = this.attackController(controller);
+            if (code == ERR_NOT_IN_RANGE) {
+                if (stand) this.moveTo(stand, { range: 0, reusePath: 10 });
+                else this.moveTo(controller);
+            } else if (stand && !this.pos.isEqualTo(stand)) {
+                this.moveTo(stand, { range: 0, reusePath: 10 });
+            }
+        } else if (controller) {
+            const code = this.reserveController(controller);
+            if (code == ERR_NOT_IN_RANGE) {
+                if (stand) this.moveTo(stand, { range: 0, reusePath: 10 });
+                else this.moveTo(controller);
+            } else if (stand && !this.pos.isEqualTo(stand)) {
+                // 已经能 reserve，但当前格可能压在外矿路上；先挪到旁侧站位。
+                this.moveTo(stand, { range: 0, reusePath: 10 });
+            }
+        }
+    }
+    this.memory.dontPullMe = this.ticksToLive % 3 != 0; // 给爬让路
+};
