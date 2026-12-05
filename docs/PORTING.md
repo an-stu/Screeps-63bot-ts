@@ -79,7 +79,8 @@ src/
    - [ ] `manager_planner`(1203)——**进行中**：
      - [x] 第 1 段：缓存结构 + init/dismiss + `getBlockPutAbleCnt`
      - [x] 第 2 段：`computeBlock`（地形插值/区块切分/出口距离/合并小块）
-     - [ ] 第 3 段：`computeManor`（放置 storage/lab/塔/extension 与 structMap 输出）
+     - [x] 第 3 段：`computeManor`（storage/lab 选址、塔/extension 分配、道路连通、rampart）
+     - 已挂载：`ManagerPlanner`（structMap 蓝图输出，供 autoPlanner/console 使用）
    - [ ] `manager_autoPlanner`(825)
 5. **stations**：`station_defense`、`station_sources`、`station_minetral`、`station_hive`、
    `station_carry`、`station_upgrade`、`station_work`、`station_tower`、`station_lab`、

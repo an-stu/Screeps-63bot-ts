@@ -28,6 +28,7 @@ import "./prototypes/powerCreep";
 import "./managers/rooms";
 import "./managers/creeps";
 import "./managers/flags";
+import "./managers/planner";
 import "./managers/missions";
 import "./managers/crossShard";
 

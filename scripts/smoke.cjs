@@ -405,4 +405,9 @@ if (!Array.isArray(sandbox.global.ALL_SHARD_NAME) || sandbox.global.ALL_SHARD_NA
 const csId = sandbox.global.ManagerCrossShard.addCrossShardRequest("shard3", { func: "test", data: { y: 2 } });
 if (!Memory.missions[csId]) throw new Error("同 shard 请求未进 mission 队列");
 
-console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition/PowerCreep/Creep/Managers/Missions/CrossShard ready");
+// Planner：挂载与接口完整性（不做全量规划，CPU 太重）
+if (typeof sandbox.global.ManagerPlanner.computeManor !== "function") throw new Error("ManagerPlanner.computeManor 缺失");
+if (typeof sandbox.global.ManagerPlanner.computeBlock !== "function") throw new Error("ManagerPlanner.computeBlock 缺失");
+if (sandbox.global.minPlaneCnt !== 140) throw new Error("minPlaneCnt 错误");
+
+console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition/PowerCreep/Creep/Managers/Missions/CrossShard/Planner ready");
