@@ -166,6 +166,8 @@ declare var taskDispatchThrottle: boolean;
 declare var MIN_CPU: boolean;
 declare var WHO_AM_I: string;
 declare var LOCAL_SHARD_NAME: string;
+declare var ALL_SHARD_NAME: string[];
+declare var CORSS_SHARD_TIME_OUT: number;
 declare var RUNTIME_PROFILE: { version: string; uploadedModules: number; restoredSnapshotModules: number; intentionallyExcluded: string[] };
 declare var CPU_FEATURES: { [name: string]: boolean };
 declare var CPU_OPT_IN_FEATURES: Set<string>;

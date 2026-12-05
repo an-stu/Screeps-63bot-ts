@@ -75,7 +75,8 @@ src/
    - [x] `manager_creeps` → `managers/creeps.ts`（PC 清理/产 ops、creep 归组注入）
    - [x] `manager_flags` → `managers/flags.ts`（延迟旗标、孤立清理、前缀索引）
    - [x] `manager_missions` → `managers/missions.ts`（跨片任务队列、原型链防护）
-   - [ ] `manager_crossShard`(392)、`manager_planner`(1203)、`manager_autoPlanner`(825)
+   - [x] `manager_crossShard` → `managers/crossShard.ts`（InterShardMemory 邮箱、5 阶段状态机）
+   - [ ] `manager_planner`(1203)、`manager_autoPlanner`(825)
 5. **stations**：`station_defense`、`station_sources`、`station_minetral`、`station_hive`、
    `station_carry`、`station_upgrade`、`station_work`、`station_tower`、`station_lab`、
    `station_factory`、`station_observer`

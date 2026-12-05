@@ -398,4 +398,11 @@ if (Memory.missions[mid]) throw new Error("test mission 应执行后删除");
 if (sandbox.global.missionFunc.setMemoryWithPath({ path: "__proto__.x", data: 1 }) !== false) throw new Error("原型链写入未拦截");
 if (!sandbox.global.missionFunc.setMemoryWithPath({ path: "smoke.path", data: 5 }) || Memory.smoke.path !== 5) throw new Error("setMemoryWithPath 失败");
 
-console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition/PowerCreep/Creep/Managers/Missions ready");
+// CrossShard：本地 shard 的请求直接进 mission 队列；Init 在无 InterShardMemory 时安全返回
+sandbox.global.ManagerCrossShard.init();
+sandbox.global.ManagerCrossShard.afterWork();
+if (!Array.isArray(sandbox.global.ALL_SHARD_NAME) || sandbox.global.ALL_SHARD_NAME.length !== 4) throw new Error("ALL_SHARD_NAME 错误");
+const csId = sandbox.global.ManagerCrossShard.addCrossShardRequest("shard3", { func: "test", data: { y: 2 } });
+if (!Memory.missions[csId]) throw new Error("同 shard 请求未进 mission 队列");
+
+console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition/PowerCreep/Creep/Managers/Missions/CrossShard ready");

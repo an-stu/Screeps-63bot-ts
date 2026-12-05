@@ -172,6 +172,13 @@ interface Creep {
     posWalkAble(pos: RoomPosition, withCreep?: boolean): boolean;
     touchAbleNTickInRange(objOrPos: any, tick: number, range?: number, plainCost?: number): boolean;
 
+    /** 跨 shard 路径状态机（src/managers/crossShard.ts）。 */
+    moveCrossShardByPath(): void;
+    notifyClaimDone(flagName?: string, flagShard?: string): void;
+    submitCrossShardCreepMemory(toShard: string): void;
+    testStart(): void;
+    testEnd(): void;
+
     /** 原始 heal 引用（heal 被包装后保留）。 */
     $heal?: (...args: any[]) => number;
 }
