@@ -1,0 +1,768 @@
+/**
+ * station_sources.js 的 pro 对象片段 4（原文件第 4159~5003 行）。
+ *
+ * 请求范围是 4300~5000，但 4300 行落在 `outerRetreatMove` 方法内部，按约定从该方法
+ * 起点 4159 行开始；5000 行落在 `generatorReleaseAbleHarTask` 内部，按约定读到该方法
+ * 结束 5003 行。本段共 31 个方法，全部是 `let pro = { ... }` 对象自身的属性与方法，
+ * **没有**游离在 pro 之外的顶层 const/独立函数，也没有硬编码房间名字面量列表
+ * （只在注释里出现 E48S29 这类实测房间），分片名判断本段不涉及。
+ *
+ * 依赖的模块级常量：sources.ts 里都已有定义，但 srcConst 常量表尚未导出下列 7 个 ——
+ * OUTER_KEEPER_FLEE_RANGE、OUTER_INVADER_LIFE_FALLBACK、OUTER_INVADER_EXPIRE_MARGIN、
+ * OUTER_ROAD_FAIL_TOLERANCE、OUTER_ROAD_KEEP_HITS、OUTER_ROAD_STUCK_FALLBACK、
+ * OUTER_ROAD_STUCK_INVALIDATE。本文件按 `srcConst.常量名` 引用（未自行声明），
+ * 整合时把它们补进 sources.ts 的 srcConst 即可。
+ */
+import { sourcesPro as pro } from "./sources_shared";
+import { srcConst } from "./sources";
+
+export const sourceMethods4: any = {
+    /**
+     * 外矿爬撤退移动：越界（已在途经房）就停在离矿区边界 2~4 格的待命格，
+     * 仍在矿区房内则沿缓存路回主房。
+     * 2026-11-30 E48S29 修正：旧逻辑按「离 hunter 最远的边界」出口，从东侧矿区
+     * 往北/西横穿反而扎进 (34,31) 的怪群；改为先走缓存路，只有 hunter 已贴近
+     * （≤OUTER_KEEPER_FLEE_RANGE）或路线前方有敌对爬时才退回最远边界应急出口。
+     */
+    outerRetreatMove(creep: any, dropEnergy: any, targetRoom: any) {
+        let task = creep.headTask?.();
+        if (targetRoom && !task) task = {roomName: targetRoom};
+        if (!task) return;
+        let mineRoom = targetRoom || task.mineRoom || task.roomName;
+        const stations = Memory.rooms[mineRoom]?.[pro.stationName];
+        let data = stations?.[task.stationId || task.id] || Object.values(stations || {}).find((s: any) => s?.roadPathStr);
+        const raid = pro.outerRetreatState(mineRoom);
+        if (raid?.npc && creep.memory) creep.memory.outerRaidWaitRoom = mineRoom;
+        if (dropEnergy && creep.pos.roomName === mineRoom && creep.store?.[RESOURCE_ENERGY] > 0) creep.drop(RESOURCE_ENERGY);
+
+        // 先看当前房里的追兵：路线安全检查要用全部敌人，不能只看离自己最近的那只
+        // （另一只可能正站在回主房的路线格上）。
+        let hostiles = creep.room && creep.room.find
+            ? (creep.room.getHostileCreeps?.() ?? creep.room.find(FIND_HOSTILE_CREEPS)).filter(pro.outerHostileIsThreat) : null;
+        let hunter = hostiles
+            ? creep.pos.findClosestByRange(hostiles)
+            : creep.pos.findClosestByRange(FIND_HOSTILE_CREEPS);
+        let threats = hostiles || (hunter ? [hunter] : []);
+        const {x, y, roomName} = creep.pos;
+        const outside = roomName !== mineRoom;
+
+        if (hunter && outside && creep.pos.getRangeTo(hunter) <= 3) {
+            let step = PathFinder.search(creep.pos, {pos: hunter.pos, range: 8}, {flee: true, maxRooms: 1}).path[0];
+            if (step && (!outside || (step.x > 0 && step.x < 49 && step.y > 0 && step.y < 49))) {
+                return pro.defenseStep(creep, new RoomPosition(step.x, step.y, creep.room.name), 0);
+            }
+        }
+        if (outside) {
+            // E41S29→E42S29 实测：撤退爬待命在 (48,20)/(47,20) 一带会反复挡住按道路
+            // 进场的防守爬，待命格必须离边界至少两格、同时避开交通格。
+            let side = pro.outerRetreatMineSide(roomName, mineRoom);
+            let edge = side ? pro.outerRetreatEdgeDistance(creep.pos, mineRoom) : -2;
+            if (!side || edge < 0) {
+                // 已在安全远房的车可沿已知道路站位；显式 transit 目标必须留在本房，
+                // 不许寻路进去。
+                if (!targetRoom && raid?.npc && data && !creep.fatigue)
+                    pro.moveOuterCarrierOnRoad(creep, task, data, -1);
+                return;
+            }
+            if (creep.fatigue) return;
+            let holdX = Math.max(1, Math.min(48, x)), holdY = Math.max(1, Math.min(48, y));
+            if (side == 1) holdY = 2;        // 矿区在北
+            else if (side == 5) holdY = 47;  // 矿区在南
+            else if (side == 7) holdX = 2;   // 矿区在西
+            else if (side == 3) holdX = 47;  // 矿区在东
+            const terrain = Game.map?.getRoomTerrain?.(roomName);
+            const local = creep.room;
+            const byMine = local && (local._outerRetreatLanes ||= Object.create(null));
+            let lanes = byMine?.[mineRoom];
+            if (!lanes) {
+                lanes = new Set();
+                for (const source of Object.values(Memory.rooms[mineRoom]?.[pro.stationName] || {}) as any[]) {
+                    if (!source?.id) continue;
+                    for (const p of pro.getOuterRoadPath(source) || [])
+                        if (p.roomName === roomName) lanes.add(p.x * 50 + p.y);
+                }
+                if (byMine) byMine[mineRoom] = lanes;
+            }
+            const parking = local && (local._outerRetreatParking ||= new Set());
+            const structuresAt = (tx: any, ty: any) => local?.lookForAt?.(LOOK_STRUCTURES, tx, ty) || [];
+            const onLane = (tx: any, ty: any, structures: any) => lanes.has(tx * 50 + ty)
+                || structures.some((s: any) => s.structureType === STRUCTURE_ROAD);
+            const safeStructures = (structures: any) => structures.every((s: any) =>
+                s.structureType !== STRUCTURE_CONTAINER && pro.outerRoadStructureWalkable(s));
+            if (edge >= 2 && edge <= 4) {
+                const structures = structuresAt(x, y);
+                if (!onLane(x, y, structures) && safeStructures(structures)) return;
+            }
+            const depth = (tx: any, ty: any) => side === 1 ? ty : side === 5 ? 49 - ty : side === 7 ? tx : 49 - tx;
+            const options = {range: 0, maxRooms: 1, maxOps: 250, reusePath: 4, ignoreCreeps: false};
+            let fallback: any;
+            for (const wantedDepth of [2, 3, 4]) for (let r = 0; r <= 3; r++) {
+                for (let tx = Math.max(1, holdX - r); tx <= Math.min(48, holdX + r); tx++) {
+                    for (let ty = Math.max(1, holdY - r); ty <= Math.min(48, holdY + r); ty++) {
+                        if (Math.max(Math.abs(tx - holdX), Math.abs(ty - holdY)) !== r) continue;
+                        const key = tx * 50 + ty, d = depth(tx, ty);
+                        if (d !== wantedDepth || (tx === x && ty === y) || parking?.has(key)
+                            || terrain?.get(tx, ty) === TERRAIN_MASK_WALL
+                            || local?.lookForAt?.(LOOK_CREEPS, tx, ty)?.length) continue;
+                        const structures = structuresAt(tx, ty);
+                        if (!safeStructures(structures)) continue;
+                        if (onLane(tx, ty, structures)) {
+                            // 狭窄通道没有路旁格时，至少进到更深处，不停在门口。
+                            if (d > Math.max(edge, 2) && (!fallback || d > fallback.d)) fallback = {tx, ty, key, d};
+                            continue;
+                        }
+                        const result = creep.moveTo(new RoomPosition(tx, ty, roomName), options);
+                        if (result === ERR_NO_PATH) continue;
+                        if (result === OK) parking?.add(key);
+                        return result;
+                    }
+                }
+            }
+            if (fallback) {
+                const result = creep.moveTo(new RoomPosition(fallback.tx, fallback.ty, roomName), options);
+                if (result === OK) parking?.add(fallback.key);
+                return result;
+            }
+            return; // 不许退回边界另一侧
+        }
+
+        // 还在矿区房内：先走缓存路回主房，路线前方有怪才换出口
+        // （2026-11-30 E48S29：缓存路向南进 E48S30，横穿会扎进怪群）。
+        if (!outside && hunter) {
+            if (creep.pos.getRangeTo(hunter.pos) > srcConst.OUTER_KEEPER_FLEE_RANGE
+                && data && !pro.outerRetreatRoadBlocked(creep, data, threats)) {
+                if (pro.moveOuterCarrierOnRoad(creep, task, data, 1)) return;
+            }
+            let exits = pro.outerRetreatExitTargets(creep, hunter);
+            if (exits) {
+                for (let target of exits) {
+                    let code = creep.moveTo(target, {range: 0, maxRooms: 2, reusePath: 4});
+                    if (typeof ERR_NO_PATH == "undefined" || code !== ERR_NO_PATH) return code;
+                }
+            }
+        }
+
+        // 仍在矿区房内（或看不到 hunter）：沿缓存路 +1 往主房方向撤离。
+        if (pro.moveOuterCarrierOnRoad(creep, task, data, 1)) return;
+        // 兜底：缓存路不可用时仍先离开矿区房（跨房 moveTo）。
+        let home = creep.memory?.roomName || pro.outerHomeRoom(mineRoom);
+        if (home && home != creep.pos.roomName) {
+            return creep.moveTo(new RoomPosition(25, 25, home));
+        }
+        if (hunter) {
+            let step = PathFinder.search(creep.pos, {pos: hunter.pos, range: 8}, {flee: true, maxRooms: 1}).path[0];
+            if (step) return pro.defenseStep(creep, new RoomPosition(step.x, step.y, creep.room.name), 0);
+        }
+    },
+    /** 外矿房对应的主房：读放在该矿区、名字为 har_<home> 的旗。 */
+    outerHomeRoom(mineRoom: any) {
+        for (let name in Game.flags) {
+            let flag = Game.flags[name];
+            if (flag.pos.roomName == mineRoom && name.indexOf("har_") == 0) {
+                let home = flag.memory?.spawnRoom || name.slice(4).split("_")[0];
+                if (home) return home;
+            }
+        }
+        return null;
+    },
+    /**
+     * 这个路点格是不是被**别的爬**占着（典型：keeper 站在容器格上挖矿）。
+     * 缓存路从矿区容器格起算，`path[0]` 常常就是容器本身；此时
+     * `creep.moveTo(point, {range:0})` 返回 OK，但引擎会把「走进被占格」这一步
+     * 静默取消 —— 车看起来每 tick 都在走，实际一格没动（0.78.224 的裸 move 同病）。
+     */
+    outerRoadPointOccupied(creep: any, point: any) {
+        if (!point || point.roomName != creep.pos.roomName) return false;
+        let room = creep.room;
+        if (!room || !room.lookForAt) return false;
+        let there = room.lookForAt(LOOK_CREEPS, point.x, point.y) || [];
+        return there.some((c: any) => c && c.name != creep.name);
+    },
+    /** 沿路线跳过被别的爬占住的连续路点，返回新 index；越界或连跳 maxSteps 仍占着返回 -1。 */
+    skipOccupiedRoadPoint(path: any, index: any, direction: any, creep: any, maxSteps: any) {
+        for (let step = 1; step <= (maxSteps || 1); step++) {
+            let skip = index + step * direction;
+            if (skip < 0 || skip >= path.length) return -1;
+            if (pro.outerRoadPointOccupied(creep, path[skip])) continue;
+            return skip;
+        }
+        return -1;
+    },
+    /**
+     * 外矿路上的「下一房」缓存（Game 每 tick 重建，天然按 tick 失效）。
+     * 源文件写 `Game._outerNextRoomCache`，Game 类型没有索引签名，故按 any 访问。
+     */
+    outerNextRoomToward(fromRoom: any, toRoom: any) {
+        if (!fromRoom || !toRoom || fromRoom === toRoom) return null;
+        const game: any = Game;
+        let cache = game._outerNextRoomCache || (game._outerNextRoomCache = {});
+        let key = fromRoom + ">" + toRoom;
+        if (key in cache) return cache[key];
+        let route = Game.map && Game.map.findRoute ? Game.map.findRoute(fromRoom, toRoom) : null;
+        let next = route && route !== ERR_NO_PATH && route.length ? route[0].room : null;
+        cache[key] = next;
+        return next;
+    },
+    /** 战斗爬（防守/清怪）不拦：它们就是去处理敌人的。 */
+    outerTransitExempt(creep: any) {
+        return !!(creep && creep.getActiveBodyparts
+            && (creep.getActiveBodyparts(ATTACK) > 0 || creep.getActiveBodyparts(RANGED_ATTACK) > 0));
+    },
+    /**
+     * 途经房当前是否有 Invader 威胁（用户 2026-12-03：「外矿房间必经之路上存在
+     * invader 时也不要进入该房间」）。有视野按活体武装 Invader 判，并顺手把情报
+     * 落盘（outerInvaderSeen 含 expireAt，失视野后可继续拦截）；无视野按同源
+     * 情报的 TTL 到期推算。
+     */
+    outerTransitThreat(roomName: any) {
+        if (!roomName) return false;
+        let room = Game.rooms && Game.rooms[roomName];
+        if (room?.controller?.my) return false;
+        if (room) {
+            // 只观测 raid，不改变玩家/SK 的通行政策。
+            if (pro.outerInvaderCount(room) > 0) return !!pro.outerRetreatCheck(roomName)?.npc;
+            return !!pro.outerRetreatState(roomName)?.npc;
+        }
+        let state = pro.outerRetreatState(roomName);
+        if (state) return state.npc || (state.threatCount || state.count || 0) > 0;
+        let mem = Memory.rooms && Memory.rooms[roomName];
+        let seen = mem && mem.outerInvaderSeen;
+        if (seen && (seen.profile?.n || seen.n) > 0
+            && (mem.outerInvaderClearedAt ?? -Infinity) < (seen.t ?? 0)) {
+            if (Number.isFinite(seen.expireAt)) return Game.time < seen.expireAt;
+            return Game.time - (Number.isFinite(seen.t) ? seen.t : 0)
+                < srcConst.OUTER_INVADER_LIFE_FALLBACK + srcConst.OUTER_INVADER_EXPIRE_MARGIN;
+        }
+        return false;
+    },
+    /** 停在当前房内、朝危险房出口的边界外等待（不进入该房间）。 */
+    outerTransitWait(creep: any, dangerRoom: any) {
+        if (!pro.outerRetreatMineSide(creep.room?.name, dangerRoom)) return false;
+        pro.outerRetreatMove(creep, false, dangerRoom);
+        return true;
+    },
+    /** 已身处危险房（途经房）内：朝主房一侧的边界退出，不许继续深入（用户 2026-12-04）。 */
+    outerTransitExit(creep: any, homeRoom: any) {
+        let dir = creep.room && creep.room.findExitTo ? creep.room.findExitTo(homeRoom) : ERR_NO_PATH;
+        if (typeof dir !== "number" || dir < 0) return false;
+        let exit = creep.pos.findClosestByRange(dir);
+        if (!exit) return false;
+        let ret = creep.moveTo(exit, {range: 0, reusePath: 0, maxRooms: 1});
+        return typeof ERR_NO_PATH == "undefined" || ret !== ERR_NO_PATH;
+    },
+    /** 民用外矿爬在「不是自己矿房」的 Invader 房里：true（应立刻退出）。 */
+    outerTransitInsideDanger(creep: any, targetRoomName: any) {
+        if (!creep || !creep.room || !creep.pos) return false;
+        let here = creep.pos.roomName;
+        if (!here || here === targetRoomName) return false;   // 自己矿房由撤退政策处理
+        let home = creep.memory && creep.memory.roomName;
+        if (!home || home === here) return false;             // 在自己出兵房里不算途经
+        return pro.outerTransitThreat(here);
+    },
+    /**
+     * 目标路上（下一房）有 Invader 时接管移动：停在边界外等待；若已经身处途经
+     * 危险房内，则朝主房边界退出（不许继续深入）。返回 true 表示已接管，
+     * 调用方不要再发起跨房移动。
+     */
+    outerTransitHold(creep: any, toRoomName: any) {
+        if (!creep || !creep.room || !toRoomName || creep.room.name === toRoomName) return false;
+        if (pro.outerTransitExempt(creep)) return false;
+        if (pro.outerTransitInsideDanger(creep, toRoomName)) {
+            pro.outerTransitExit(creep, creep.memory.roomName);
+            return true;
+        }
+        let next = pro.outerNextRoomToward(creep.room.name, toRoomName);
+        if (!next || !pro.outerTransitThreat(next)) return false;
+        pro.outerTransitWait(creep, next);
+        return true;
+    },
+    /**
+     * 沿缓存外矿路点一次推进一格：direction=+1 回主房、-1 去矿房。
+     * 只有本 tick 用不上缓存（端点已到 / 路点被占 / 途经房危险）才返回 false，
+     * 让调用方走一次原生寻路兜底，并在连续失败后触发路线重建。
+     */
+    moveOuterCarrierOnRoad(creep: any, task: any, data: any, direction: any) {
+        // 途经房情报留档：外矿爬路过时把当前房的 Invader 情况写进 outerInvaderSeen
+        //（含 expireAt）——途经房没有常驻视野，后面的车只能据此在边界外等待。
+        if (creep && creep.room && !pro.outerTransitExempt(creep)
+            && (creep.room.getHostileCreeps || creep.room.find)) {
+            pro.outerTransitThreat(creep.room.name);
+        }
+        let path = data && pro.getOuterRoadPath(data);
+        if (!path || !path.length) return false;
+        let index = task.returnPathIndex;
+        if (index == undefined || index < 0 || index >= path.length) {
+            let nearest = pro.nextRoadPathIndex(path, creep.pos);
+            if (nearest.dist >= 999) return false;
+            index = nearest.index;
+        }
+        let point = path[index];
+        let range = point.roomName == creep.pos.roomName
+            ? Math.max(Math.abs(point.x - creep.pos.x), Math.abs(point.y - creep.pos.y)) : 999;
+        if (range > 1) {
+            let nearest = pro.nextRoadPathIndex(path, creep.pos);
+            if (nearest.dist >= 999) return false;
+            index = nearest.index;
+            // 重新定位后必须重算 range：正好落在路点上（如跨房后到达对面边界格）
+            // 时要继续推进 index，否则会永远在边界两侧来回横跳。
+            point = path[index];
+            range = point.roomName == creep.pos.roomName
+                ? Math.max(Math.abs(point.x - creep.pos.x), Math.abs(point.y - creep.pos.y)) : 999;
+        }
+        if (range == 0) {
+            // 走到路线尽头：必须交回调用方的 goTo 兜底（0.78.319）。
+            // 缓存路两端工作格是故意裁掉的（留给 keeper 站桩），端点没有下一格
+            // 路点就是这段路到头；2026-11-24 shard2 E33S29 实测：4 只空车 + 1 只
+            // keeper 全钉在 path[0]，两只车每十几 tick 互换位置，整房静默停产。
+            // return false 只表示本 tick 不走缓存路，不作废共享路线。
+            let next = index + (direction == 1 ? 1 : -1);
+            if (next < 0 || next >= path.length) return false;
+            index = next;
+        }
+        // 路点被别的爬占住：沿路线跳过这一格（0.78.325）。
+        // 车停在容器旁边（range 1）而路点就是容器格时，旧代码每 tick 往那格 moveTo：
+        // 引擎静默取消 ⇒ 报 OK 但一格没走。2026-11-25 shard2 E57S29 实测 4 只满载车
+        // 轮流卡在容器格，outerRoadStuck 涨到 25 才整条作废重算（每趟白烧 ~25 tick）。
+        let here = path[index];
+        let near = here && here.roomName == creep.pos.roomName
+            ? Math.max(Math.abs(here.x - creep.pos.x), Math.abs(here.y - creep.pos.y)) : 999;
+        if (here && near <= 1 && pro.outerRoadPointOccupied(creep, here)) {
+            // 这一侧已无下一格可跳 = 路点就是端点：交回调用方的 goTo 兜底。
+            let skip = pro.skipOccupiedRoadPoint(path, index, direction, creep, 1);
+            if (skip < 0) return false;
+            index = skip;
+        }
+        index = Math.max(0, Math.min(index, path.length - 1));
+        task.returnPathIndex = index;
+        point = path[index];
+        // 已经在途经危险房内（不是自己的矿）：朝主房边界退出，不许继续深入。
+        if (!pro.outerTransitExempt(creep) && pro.outerTransitInsideDanger(creep, task.roomName)) {
+            pro.outerTransitExit(creep, creep.memory.roomName);
+            return true;
+        }
+        // 途经房有 Invader：不进入该房间，停在边界外等待（用户 2026-12-03）；
+        // 战斗爬例外 —— 它们必须进去处理敌人。
+        if (point.roomName !== creep.pos.roomName && !pro.outerTransitExempt(creep)
+            && pro.outerTransitThreat(point.roomName)) {
+            pro.outerTransitWait(creep, point.roomName);
+            return true;
+        }
+        let code = pro.moveToOuterRoadPoint(creep, task, point);
+        if (code != ERR_NO_PATH && code != ERR_NO_BODYPART) {
+            pro.clearOuterRoadPathFail(data);
+            return true;
+        }
+        // 单次失败只作废本次移动，连续失败超过 OUTER_ROAD_FAIL_TOLERANCE 才丢路线。
+        pro.invalidateOuterRoadPath(data);
+        delete task.returnPathIndex;
+        return false;
+    },
+    /**
+     * 沿缓存路线走不通时的作废判定：缓存是同矿点所有爬共用的一份，
+     * 一次瞬时挡路不该把它整份抹掉（见 OUTER_ROAD_FAIL_TOLERANCE）。
+     */
+    invalidateOuterRoadPath(data: any) {
+        if (!data || !data.roadPathStr) return;
+        if (!data.roadPathFailTick) data.roadPathFailTick = Game.time;
+        if (Game.time - data.roadPathFailTick < srcConst.OUTER_ROAD_FAIL_TOLERANCE) return;
+        delete data.roadPathStr;
+        delete data.roadPathTick;
+        delete data.roadPathFailTick;
+        delete data.roadPathError;
+    },
+    /** 成功沿路线走了一步：清掉失败计时。 */
+    clearOuterRoadPathFail(data: any) {
+        if (data && data.roadPathFailTick) delete data.roadPathFailTick;
+    },
+    /**
+     * 沿外矿缓存路走一格：同房与跨房都走 `moveTo`（绝不用裸 `creep.move(dir)` ——
+     * 落点被占时引擎会静默取消移动，见 0.78.224）。偏离路线的爬用 `moveTo` 强行
+     * 回到最近缓存路点（单步 move 会被墙/建筑挡住并误报成无效路径）。
+     */
+    moveToOuterRoadPoint(creep: any, task: any, point: any) {
+        let positionKey = creep.pos.roomName + ":" + creep.pos.x + ":" + creep.pos.y;
+        let targetKey = point.roomName + ":" + point.x + ":" + point.y;
+        // 卡住计数只统计**连续 tick**：上一次调用不在上一 tick（车中途真挪过，或被
+        // 经济 pass 跳过几 tick）就必须重置。原来隔拍调用照样累加 —— 2026-11-08
+        // 实测 shard3_84131356_1 在 W26N58(13,0)/W26N59(13,49) 边境弹跳约 450 tick，
+        // outerRoadStuck 涨到 197 越过 25 之后每次调用都直接 return ERR_NO_PATH，
+        // 车永久退化成原生 goTo（闸门自锁）。
+        if (task.outerRoadMovePos == positionKey && task.outerRoadMoveTarget == targetKey
+            && task.outerRoadStuckTick === Game.time - 1) {
+            task.outerRoadStuck = (task.outerRoadStuck || 0) + 1;
+        } else {
+            task.outerRoadStuck = 0;
+        }
+        task.outerRoadMovePos = positionKey;
+        task.outerRoadMoveTarget = targetKey;
+        task.outerRoadStuckTick = Game.time;
+        // 同一路点反复无法到达（如被建筑永久占据）：返回 ERR_NO_PATH，让调用方
+        // 失效缓存并重算。连续卡住时先交给移动优化器（BetterMove 能做对穿/让路/
+        // 绕障），不要死磕裸 creep.move —— 一拥堵就更堵。
+        // 卡 OUTER_ROAD_STUCK_FALLBACK tick 改用 moveTo，卡到 INVALIDATE 才认不可达。
+        if (task.outerRoadStuck >= srcConst.OUTER_ROAD_STUCK_INVALIDATE) {
+            // 判一次就够：计数器必须在这里归零，否则这只爬永远不再尝试走缓存路线，
+            // 而调用方每 tick 都会 invalidate 共享路线 —— 双向下不来。
+            task.outerRoadStuck = 0;
+            return ERR_NO_PATH;
+        }
+        if (task.outerRoadStuck >= srcConst.OUTER_ROAD_STUCK_FALLBACK) {
+            return creep.moveTo(point, {range: 0, reusePath: 3});
+        }
+        if (creep.pos.roomName == point.roomName) {
+            let range = creep.pos.getRangeTo(point);
+            if (range == 0) return OK;
+            if (range == 1) {
+                // 这里原来是「creep.move(dir) 试 8 个方向，最后一个 return OK」：裸
+                // move 在目标格被别的爬占住时返回 OK 但引擎静默取消，实测 6 只外矿
+                // carrier 全部「返回 true 但 pos 不变」，且做不了对穿/拉人 —— 单格宽
+                // 单行道一堵就是死锁，统一交给 BetterMove 的 moveTo。
+                return creep.moveTo(point, {range: 0, reusePath: 3, visualizePathStyle: {stroke: '#fffa00'}});
+            }
+            // 偏离路径：强行 moveTo 回到最近缓存路点，绕开墙体/建筑
+            return creep.moveTo(point, {range: 0, reusePath: 5, visualizePathStyle: {stroke: '#fffa00'}});
+        }
+        // 跨房：边界格持续向目标房间位移。**不要用裸 move(exit)**（0.78.224：实测
+        // W26N59 重启时 shard3_84131356_1 在 (13,0) 趴了 500+ tick，堵死
+        // reserver/keeper 走廊）——落点格被占时裸 move 报 OK 但移动被静默取消。
+        // 改 moveTo(对面路点)：BetterMove 处理落点占用；路点固定朝矿房方向，
+        // 不会出现「退回造成边界来回弹跳」的旧问题。
+        if (creep.pos.isBorder()) {
+            return creep.moveTo(point, {reusePath: 3, visualizePathStyle: {stroke: '#fffa00'}});
+        }
+        return creep.moveTo(point, {range: 0, reusePath: 5, visualizePathStyle: {stroke: '#fffa00'}});
+    },
+    /** 从缓存路线的第 index 格走到下一格（跨房时同理由 BetterMove 处理落点占用）。 */
+    stepFromOuterRoadPoint(creep: any, roadPath: any, index: any, direction: any) {
+        let next = roadPath[index + direction];
+        if (!next) return ERR_NO_PATH;
+        if (next.roomName == creep.pos.roomName) {
+            // 同 moveToOuterRoadPoint：不用裸 move（目标格被占时它返回 OK 但移动被
+            // 静默取消，且无法对穿/拉人），交给 BetterMove。
+            return creep.moveTo(next, {range: 0, reusePath: 3});
+        }
+        // 跨房同理（0.78.224）：裸 move(exit) 落点格被占时被引擎静默取消，
+        // moveTo(下一路点) 让 BetterMove 处理落点占用。
+        return creep.moveTo(next, {reusePath: 3});
+    },
+    /**
+     * 当前房里离 creep 最近的「落在缓存路线上」的修路工地。
+     * 扫房里的小工地列表远比 PathFinder 便宜，也避免选中看不见的房间边界后的工地。
+     */
+    nearestOuterRoadSite(roadPath: any, pos: any) {
+        let room = Game.rooms[pos.roomName];
+        if (!room) return undefined;
+        let routeIndex: any = {};
+        roadPath.forEach((point: any, index: any) => {
+            if (point.roomName == pos.roomName) routeIndex[point.x + ":" + point.y] = index;
+        });
+        let best: any;
+        room.find(FIND_MY_CONSTRUCTION_SITES).forEach(site => {
+            if (site.structureType != STRUCTURE_ROAD) return;
+            // 容器格不需要路（用户 2026-11-29）：残留的修路工地也不接活，让旧路自然衰减。
+            if (pro.outerRoadContainerTile(room, site.pos.x, site.pos.y)) return;
+            let index = routeIndex[site.pos.x + ":" + site.pos.y];
+            if (index == undefined) return;
+            let range = pos.getRangeTo(site);
+            if (!best || range < best.range || (range == best.range && index < best.index)) {
+                best = {site: site, index: index, range: range};
+            }
+        });
+        return best;
+    },
+    /** 矿区目标（修路端点）：容器优先，否则源点。 */
+    getOuterMineTarget(data: any) {
+        let container = Game.getObjectById(data.container);
+        return container ? container : new RoomPosition(data.x, data.y, data.roomName);
+    },
+    /**
+     * 外矿道路是否完整：路径上每个可修路的位置都有一格**血量够**的 road
+     * （低于 OUTER_ROAD_KEEP_HITS 视为未完成，提前派修路爬补，而不是等它烂到 0）。
+     * 每 10 tick 检查一次并缓存；force 强制刷新；无视野时沿用上次判定（盲飞 ≠ 路没了）。
+     */
+    outerRoadComplete(data: any, force: any) {
+        if (!force && data.roadCompleteTick && Game.time - data.roadCompleteTick < 10) return data.roadComplete;
+        data.roadCompleteTick = Game.time;
+        let path = pro.getOuterRoadPath(data);
+        if (!path || !path.length) { data.roadComplete = false; return false; }
+        const homeName = data.pathOriginRoom || path[path.length - 1].roomName;
+        let routeTiles: any;
+        for (let p of path) {
+            // 房间边界格（x/y=0/49）不能放任何建筑，永远不可能有路：不跳过它们
+            // complete 永远为假 —— 实测 W34N55/W35N55 六条路线每条都卡在 2~4 个
+            // 边界格上（W34N55:49,19 / W33N55:0,19 这类配对），系统一直空补修路爬。
+            if (p.x == 0 || p.x == 49 || p.y == 0 || p.y == 49) continue;
+            let room = Game.rooms[p.roomName];
+            if (!room) {
+                // 没视野 ≠ 路没了：盲飞期间沿用上一次判定，否则一失视野就持续补
+                // WORK 型修路爬，掉头目标（RoomPosition）还会抛
+                // `UtilsTask.task: invalid target`（实测 shard3_83436569_2 每 tick 一次）。
+                return data.roadComplete === undefined ? true : data.roadComplete;
+            }
+            let structures = room.lookForAt(LOOK_STRUCTURES, p.x, p.y);
+            // 容器格不要求路（用户 2026-11-29）：容器/工地占着的格子不按血量判定、
+            // 不修，让旧路自然衰减，否则旧路掉到 50% 以下会把整条路线永远判成未完成。
+            if (pro.outerRoadContainerTile(room, p.x, p.y)) continue;
+            let road = structures.find(s => s.structureType == STRUCTURE_ROAD);
+            // 有路也要看血量：崩到 OUTER_ROAD_KEEP_HITS 以下就算未完成，让修路爬提前补。
+            if (road && road.hits >= road.hitsMax * srcConst.OUTER_ROAD_KEEP_HITS) continue;
+            if (road) { data.roadComplete = false; return false; }
+            // 单独的己方 rampart 可以叠路，不能算完工。
+            if (pro.outerRoadSourceContainerTileSet(room).has(p.x + ":" + p.y)) continue;
+            // 蓝图占位格（规划了非路建筑）按设计永远铺不了路：placeOuterRoadSites 明确
+            // 跳过它，这里再算成缺口整条路线就永久未完成（实测 shard2 E51S26 (12,19)
+            // 是蓝图里的第 3 个 spawn，两条 E51S27 路线因此一直 roadComplete=false）。
+            if (pro.roadBlockedByBlueprint(p)) continue;
+            // 主房既有路旁那条没规划的快捷格按政策永远不会有工地，别让车长期停在修路
+            // 模式；路线上真有工地或上面那格烂路仍按未完成算。
+            if (p.roomName === homeName && pro.outerRoadCanShareTile(structures)
+                && !room.lookForAt(LOOK_CONSTRUCTION_SITES, p.x, p.y).some(s => s.structureType === STRUCTURE_ROAD)) {
+                routeTiles ||= new Set(path.map((q: any) => q.roomName + ":" + q.x + ":" + q.y));
+                if (pro.outerRoadSkipsHomeShortcut(room, p, routeTiles)) continue;
+            }
+            data.roadComplete = false;
+            return false;
+        }
+        data.roadComplete = true;
+        return true;
+    },
+    /**
+     * 缓存路线上的修路工地数量（修路编制动态平衡的判据）。只数落在路点格上的 road
+     * 工地（与 nearestOuterRoadSite 同口径）。默认任一路线房无视野时返回 -1；
+     * visibleOnly 只确认眼前有活，不能用它断定盲区已完工。
+     */
+    outerRoadSiteCount(data: any, visibleOnly: any = false) {
+        let path = pro.getOuterRoadPath(data);
+        if (!path || !path.length) return -1;
+        let routeTiles: any = {};
+        path.forEach((p: any) => {
+            (routeTiles[p.roomName] = routeTiles[p.roomName] || {})[p.x + ":" + p.y] = true;
+        });
+        let cnt = 0;
+        for (let roomName in routeTiles) {
+            let room = Game.rooms[roomName];
+            if (!room) {
+                if (!visibleOnly) return -1;
+                continue;
+            }
+            room.find(FIND_MY_CONSTRUCTION_SITES).forEach(site => {
+                if (site.structureType != STRUCTURE_ROAD) return;
+                if (routeTiles[roomName][site.pos.x + ":" + site.pos.y]) cnt++;
+            });
+        }
+        return cnt;
+    },
+    /** 蓝图保护：排除冲突建筑。保护用 rampart 可叠加在道路上。 */
+    roadBlockedByBlueprint(pos: any) {
+        const room: any = Game.rooms[pos.roomName];
+        if (!room) return false;
+        if (pro.outerRoadSourceContainerTileSet(room).has(pos.x + ":" + pos.y)) return true;
+        if (!room.memory || !room.memory.structMap) return false;
+        if (!room._plannedBlockedSet) {
+            room._plannedBlockedSet = new Set();
+            for (let type in room.memory.structMap) {
+                if (type == 'road' || type == 'container' || type == 'rampart') continue;
+                pro.structMapPositions(room.memory.structMap[type]).forEach((p: any) => {
+                    room._plannedBlockedSet.add((p.x != undefined ? p.x : p[0]) + ":" + (p.y != undefined ? p.y : p[1]));
+                });
+            }
+        }
+        return room._plannedBlockedSet.has(pos.x + ":" + pos.y);
+    },
+    /** 外矿搬运固定送到主房 Storage。 */
+    outerCarryDropOff(home: any) {
+        return home && home.storage;
+    },
+    /**
+     * 外矿车回主房需要多少 tick（装货 TTL 闸用，用户 2026-11-29）。优先用实测
+     * `pathTime`（keeper 走完整条路的时间，写入端已按路线长度×1.2 封顶）；缺失时
+     * 退回缓存路线长度（每格约 1 tick），再退回 300。
+     */
+    outerCarryReturnTicks(data: any) {
+        let pathTime = Number(data && data.pathTime);
+        if (pathTime > 0) return pathTime;
+        let path = data && pro.getOuterRoadPath(data);
+        return (path && path.length) || 300;
+    },
+    /**
+     * 搬运爬**身边**值得捡的地面掉落能量堆（只挑能量）。
+     * keeper 站容器上、容器满时溢出的能量全掉在容器那一格，而 keeper 占着那格 ——
+     * 引擎 pickup 判定是切比雪夫 ≤1（`Math.abs(target.x - object.x) > 1`），站旁边
+     * 就能捡。范围 1 内不设数量门槛（就在身边、不用绕路，捡多少都是净赚；带 500
+     * 门槛会让容器边上一点点溢出的小堆永远没人收），取最大的一堆。
+     */
+    outerCarryNearbyDrop(creep: any) {
+        if (!creep || !creep.pos) return undefined;
+        return creep.pos.findInRange(FIND_DROPPED_RESOURCES, 1, {
+            filter: (e: any) => e.resourceType == RESOURCE_ENERGY && e.amount > 0
+        }).maxBy((e: any) => e.amount);
+    },
+    /**
+     * 干涸矿点上「空手等货」的待命格：离容器 2~4 格、**不在矿区路线上**、没人占。
+     *
+     * 卸货口只有容器相邻格，而 keeper 必须站**容器那一格**才能把溢出的能量吃进容器；
+     * 空车堵在卸货口和进门那条单格路上 keeper 就上不了容器 —— 2026-10-31 W26N59
+     * (29,4) 实测：两只空车在 (28,6)/(27,7) 每 tick 互相对穿，keeper 被钉在
+     * (27,8) 561 tick，矿点整条链停摆。所以等货必须退到路线外 2~4 格去。
+     *
+     * `roadSet` / `isFree` 由调用方给，本函数只做几何挑选 —— 便于单测，也避免
+     * 每格调一次 walkable（这笔开销只该在重算待命格时付一次）。
+     */
+    outerCarryHoldTile(creepPos: any, containerPos: any, roadSet: any, isFree: any) {
+        if (!creepPos || !containerPos) return undefined;
+        let best: any, bestScore = Infinity;
+        for (let dx = -4; dx <= 4; dx++) {
+            for (let dy = -4; dy <= 4; dy++) {
+                let d = Math.max(Math.abs(dx), Math.abs(dy));
+                // 1 格内是卸货口，5 格外太远（回来装货要多走一段）
+                if (d < 2 || d > 4) continue;
+                let x = containerPos.x + dx, y = containerPos.y + dy;
+                if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+                if (roadSet && roadSet[x + "," + y]) continue;
+                if (isFree && !isFree(x, y)) continue;
+                // 优先离自己近（少走路），其次偏向 3 格（既不挡门也不至于太远）
+                let score = creepPos.getRangeTo(x, y) + Math.abs(d - 3) * 2;
+                if (score < bestScore) {
+                    bestScore = score;
+                    best = {x: x, y: y, roomName: containerPos.roomName};
+                }
+            }
+        }
+        return best;
+    },
+    /**
+     * 干涸卸货口上的空车要不要退到路线外待命 —— **纯判据**（只读库存，不移动）。
+     * 0.78.163 就栽在闸门上加了永远到不了/回不来的时长条件，所以判据必须能单测，
+     * 且只依赖库存：容器有货就去装，身上有货就不许退开。也不要加「keeper 是否
+     * 还活着」这类派生条件 —— keeper 刚死正是卸货口干涸的原因。
+     */
+    outerCarryShouldHold(creep: any, container: any) {
+        if (!creep || !creep.store || !container || !container.store) return false;
+        if (container.store[RESOURCE_ENERGY] > 0) return false;   // 卸货口有货：去装
+        if (creep.store[RESOURCE_ENERGY] > 0) return false;       // 带半车货的不许退开
+        return true;
+    },
+    /**
+     * 把「等货的空车」挪到 `outerCarryHoldTile` 选出的待命格；已经在待命格就不动。
+     * 待命格缓存在 `creep.memory.holdPos`（60 tick 有效）：选格要扫一片区域，
+     * 不该每 tick 重算，60 tick 刷新又能跟上「别人先占了这格」的变化。
+     * 返回 false 表示连一格都挑不出来（整片被堵），调用方按原逻辑处理。
+     */
+    outerCarryHoldOffRoad(creep: any, data: any, container: any) {
+        if (!creep || !creep.pos || !creep.room || !container) return false;
+        let here = creep.pos;
+        let mem = creep.memory.holdPos;
+        if (mem && mem.room == here.roomName && Game.time - mem.t < 60) {
+            if (mem.x == here.x && mem.y == here.y) return true;   // 已经站好了：不再寻路
+            creep.moveTo(new RoomPosition(mem.x, mem.y, mem.room), {reusePath: 20});
+            return true;
+        }
+        // 路线格：keeper 与进出的车都走这一条，待命位必须让开
+        let roadSet: any = {};
+        let path = data && pro.getOuterRoadPath(data);
+        if (path) {
+            for (let i = 0; i < path.length; i++) {
+                let q = path[i];
+                if (q.roomName == container.pos.roomName) roadSet[q.x + "," + q.y] = true;
+            }
+        }
+        // 占用格：一次区域扫描建集合（别对每个候选格各调一次 lookFor）
+        let taken: any = {};
+        let top = Math.max(0, container.pos.y - 4), left = Math.max(0, container.pos.x - 4);
+        let bottom = Math.min(49, container.pos.y + 4), right = Math.min(49, container.pos.x + 4);
+        creep.room.lookForAtArea(LOOK_CREEPS, top, left, bottom, right, true).forEach((o: any) => {
+            if (o.creep && o.creep.name == creep.name) return;      // 自己脚下算空的
+            taken[o.x + "," + o.y] = true;
+        });
+        creep.room.lookForAtArea(LOOK_STRUCTURES, top, left, bottom, right, true).forEach((o: any) => {
+            let st = o.structure && o.structure.structureType;
+            if (st && OBSTACLE_OBJECT_TYPES.indexOf(st) >= 0) taken[o.x + "," + o.y + "#wall"] = true;
+        });
+        let terrain = creep.room.getTerrain();
+        let tile = pro.outerCarryHoldTile(here, container.pos, roadSet, (x: any, y: any) =>
+            terrain.get(x, y) != TERRAIN_MASK_WALL && !taken[x + "," + y] && !taken[x + "," + y + "#wall"]);
+        if (!tile) return false;
+        creep.memory.holdPos = {x: tile.x, y: tile.y, room: tile.roomName, t: Game.time};
+        if (here.x == tile.x && here.y == tile.y) return true;
+        creep.moveTo(new RoomPosition(tile.x, tile.y, tile.roomName), {reusePath: 20});
+        return true;
+    },
+    /**
+     * 防守爬的出生任务。`ops` 会把**岗位**一起写进任务（`defenseGroup` /
+     * `defenseLairIds`），即「这只爬负责哪几个窝」出生时就下达，而不是等运行时
+     * `outerDefensePosts` 现场猜；任务里的矿点也换成离它那组窝最近的那个
+     * （见 defenseGroupStation）。
+     */
+    generatorOuterHarDefenseTask(data: any, ops: any) {
+        return [
+            UtilsTask.taskOutView(data["id"], data["roomName"], data["x"], data["y"], "outerDefense", "registerStationSourcesDefenseOutRoom", ops)
+        ]
+    },
+    /**
+     * 返回 1~2 个「从本房容器往主房搬能量」的任务。
+     * level 8 房默认门槛 1600，但调用方显式传了更低门槛（如 hive 满时抽容器传
+     * 300）时以显式参数为准 —— 否则容器 900~1000 能量在 level 8 房永远不搬、
+     * 积压溢出。
+     */
+    generatorCarryEnergyTask(roomName: any, minEnergy: any = 1200) {
+        let rm = Memory.rooms[roomName.name || roomName];
+        let room: any = Game.rooms[roomName.name || roomName]
+        room.used = room.used || {}
+        let tasks: any[] = [];
+        if (rm) {
+            if (room.level == 8 && arguments.length < 2) minEnergy = 1600;
+            let maxContainerEnergyCnt = 0;
+            for (let resm of _.values(rm[pro.stationName])) {
+                let container: any = Game.getObjectById(resm["container"]);
+                if (container && container.store[RESOURCE_ENERGY] > maxContainerEnergyCnt)
+                    maxContainerEnergyCnt = container.store[RESOURCE_ENERGY]
+                if (container && container.store[RESOURCE_ENERGY] > minEnergy && !room.used[container.id]) {
+                    tasks.push([UtilsTask.task(container, "carryRes", "registerStationSourcesCarryInRoom", {
+                        resType: RESOURCE_ENERGY,
+                        // 高级房保留「满装才发车」：容器里刚好一车能量时留给 keeper 当缓冲。
+                        // 低级房没有 storage，满装要求会让 carrier 永远等不到（2000 上限的
+                        // 容器被 keeper 缓慢填充），hive 因此长期缺能 —— 允许部分装载。
+                        requireFullLoad: !!room.storage,
+                    })])
+                }
+            }
+        }
+        return tasks;
+    },
+    /** 容器有能量进账且中心 link 有存量时，把 link 能量搬进 storage（无 storage 则直接搬走）。 */
+    generatorCarryEnergyFromLinkTask(roomName: any, minEnergy: any = 1200) {
+        let rm = Memory.rooms[roomName.name || roomName];
+        let room: any = Game.rooms[roomName.name || roomName]
+        let tasks: any[] = [];
+        if (rm) {
+            let needCarry: any = 0;
+            for (let resm of _.values(rm[pro.stationName])) {
+                let container: any = Game.getObjectById(resm["container"]);
+                let link: any = Game.getObjectById(resm["link"]);
+                let link2: any = Game.getObjectById(resm["link2"]);
+
+                if (!needCarry) {
+                    needCarry = (container ? (container.store[RESOURCE_ENERGY] || 0) : 0) > ((link && link2 && (link.store.isFull() && link2.store.isFull())) ? 0 : 800)
+                }
+            }
+            let centerLink = rm[StationCarry.stationName] && Game.getObjectById(rm[StationCarry.stationName][STRUCTURE_LINK]);
+            if (needCarry && centerLink && !centerLink.store.isEmpty() && !room.used[centerLink.id]) {
+                if (room.storage) tasks.push([
+                    UtilsTask.task(room.storage, "fillRes", "registerStationSourcesCarryInRoom", {resType: RESOURCE_ENERGY}),
+                    UtilsTask.task(centerLink, "carryRes", "registerStationSourcesCarryInRoom", {resType: RESOURCE_ENERGY}),
+                ])
+                else tasks.push([
+                    UtilsTask.task(centerLink, "carryRes", "registerStationSourcesCarryInRoom", {resType: RESOURCE_ENERGY})
+                ])
+            }
+        }
+        return tasks;
+    },
+    /** 可释放的矿点采集任务（退役 keeper 前把矿点交回任务队列）。 */
+    generatorReleaseAbleHarTask(data: any) {
+        return [
+            UtilsTask.taskOutView(data["id"], data["roomName"], data["x"], data["y"], "harvestEnergy")
+        ]
+    },
+    // ===== 片段结束（对应源文件 5003 行 generatorReleaseAbleHarTask 结尾） =====
+};
