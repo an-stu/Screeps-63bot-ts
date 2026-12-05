@@ -76,7 +76,11 @@ src/
    - [x] `manager_flags` → `managers/flags.ts`（延迟旗标、孤立清理、前缀索引）
    - [x] `manager_missions` → `managers/missions.ts`（跨片任务队列、原型链防护）
    - [x] `manager_crossShard` → `managers/crossShard.ts`（InterShardMemory 邮箱、5 阶段状态机）
-   - [ ] `manager_planner`(1203)、`manager_autoPlanner`(825)
+   - [ ] `manager_planner`(1203)——**进行中**：
+     - [x] 第 1 段：缓存结构 + init/dismiss + `getBlockPutAbleCnt`
+     - [ ] 第 2 段：`computeBlock`（地形插值/区块切分/出口距离）
+     - [ ] 第 3 段：`computeManor`（放置 storage/lab/塔/extension 与 structMap 输出）
+   - [ ] `manager_autoPlanner`(825)
 5. **stations**：`station_defense`、`station_sources`、`station_minetral`、`station_hive`、
    `station_carry`、`station_upgrade`、`station_work`、`station_tower`、`station_lab`、
    `station_factory`、`station_observer`
@@ -113,3 +117,16 @@ npm run smoke        # 最小 Screeps 沙箱冒烟（scripts/smoke.cjs）
   `src/config/rooms.ts` 的 `TEST_ROOMS` / 特殊房间表，业务代码只维护这一处。
 - **命名**：类/接口 PascalCase，函数与变量 camelCase，全局命名空间保持旧名
   （`Utils`、`ManagerRooms`……）以降低迁移风险，后续可再统一。
+
+## 完成后验证计划（vlab / 本地服）
+
+用户要求：全部移植完成后检查 vlab 上的 Screeps 是否跑通；跑通则用
+`Screeps-63bot-ts/screeps.sample.json` 的 pserver 配置连接（或新建 role + 首个 spawn）
+逐模块验证，本地服可用作弊指令快速调整。
+
+现状（第 12 轮）：
+- `screeps.sample.json` 的 `pserver` 段是模板（hostname 1.2.3.4 / username），
+  本机 21025 端口无本地 Screeps 服在监听；
+- `Screeps-63bot/external/Screeps-Simulation/bin/screeps-sim.mjs` 可用，
+  是逐模块行为对拍的首选（可注入 fixture / 作弊房间）；
+- 待全部模块移植后：先 sim 对拍 → 再本地 pserver（需要补真实地址/账号）→ 最后 vlab。
