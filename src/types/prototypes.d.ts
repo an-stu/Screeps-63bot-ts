@@ -198,6 +198,7 @@ interface Creep {
     harvestMineralOuterKeeper(): void;
     harvestMineralOuterCarry(): void;
     buildOuterMineralContainer(): void;
+    harvestEnergyKeeper(): void;
 
     /** 升级链（src/stations/upgrade.ts）。 */
     registerStationUpgrade(): void;

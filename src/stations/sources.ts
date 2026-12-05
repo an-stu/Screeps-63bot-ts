@@ -778,3 +778,111 @@ function keeperNearestSite(room: any, pos: any): any {
     }
     return best === undefined ? undefined : entry.sites[best];
 }
+
+/**
+ * 主房矿点 keeper：站矿点容器上采矿，优先向矿点 link 转能量。
+ *
+ * 关键取舍（都有现场依据）：
+ *  · 自身/容器/link 满时**不能停止 harvest**：引擎满载时会把溢出 drop 到脚下，
+ *    站容器上就是落进容器；反之源里的能量永远采不完（用户 2026-11-30）。
+ *  · repair/build 的引擎优先级高于 harvest，同 tick 会顶掉采集 —— 所以维护只在
+ *    「本 tick 没有可采能量」时做（E41S29 复现：每 3 tick 修容器让源少采一轮）。
+ *  · 只往 link 倒；link 满不倒，原地产出由引擎落脚下。容器积压仍可 withdraw 给 link。
+ */
+Creep.prototype.harvestEnergyKeeper = function (this: any): void {
+    const task = this.headTask();
+    if (task.roomName != this.room.name) {
+        this.goTo(task);
+        return;
+    }
+    const station = Memory.rooms[task.roomName]?.[pro.stationName]?.[task.id];
+    if (!station) return;
+    const container: any = Game.getObjectById(station["container"]);
+    if (container && !container.pos.isEqualTo(this)) {
+        const occupied = container.pos.lookFor(LOOK_CREEPS).length > 0
+            || container.pos.lookFor(LOOK_POWER_CREEPS).length > 0;
+        if (!occupied) {
+            // 站到容器上：creep 站在 container 上挖矿时，store 满后的溢出能量自动
+            // 进入脚下的容器（Screeps 机制），无需每 tick transfer。
+            this.moveTo(container, { range: 0, reusePath: 15, visualizePathStyle: { stroke: "#67ffed" } });
+            return;
+        }
+    }
+    // 容器被占或不在采矿范围时，仍按矿点位置决定站位。
+    const source: any = Game.getObjectById(task.id);
+    if (!source) return;
+    if (!source.pos.isNearTo(this)) {
+        this.moveTo(source, { range: 1, reusePath: 15, visualizePathStyle: { stroke: "#67ffed" } });
+        return;
+    }
+    if (task.keeperArrivalPending) pro.recordKeeperArrival(this, task, station);
+    // 搬到作业位前不需要 link 状态；把这些对象查询挪到抵达分支之后，避免每 tick
+    // 行进时都解析 link/link2（双 link 房尤其多一次 getObjectById）。
+    let link: any = station.link ? Game.getObjectById(station.link) : undefined;
+    // link2 只有双 link 房才有。只在两种情况需要：主 link 缺失，或主 link 满（==800）
+    // 且比 link2 多 —— 主 link 不满时查了也是白查。
+    let link2: any;
+    if (!link || link.store[RESOURCE_ENERGY] == 800) {
+        link2 = station["link2"] ? Game.getObjectById(station["link2"]) : undefined;
+    }
+    if (!link && link2) link = link2;
+    if (link && link2 && (link.store.getUsedCapacity(RESOURCE_ENERGY) > link2.store.getUsedCapacity(RESOURCE_ENERGY))
+        && link.store[RESOURCE_ENERGY] == 800) link = link2;
+    const freeEnergyCapacity = this.store.getFreeCapacity(RESOURCE_ENERGY);
+    const notLinkFull = link && link.store[RESOURCE_ENERGY] != 800;
+    // 引擎 harvest 满载时仍会先把产量加进 store，再把超出容量那部分 drop 到爬脚下；
+    // keeper 站在 container 上，落点就是容器格。所以不能因为自身/容器/link 满就
+    // 停止 harvest，否则源里的能量永远采不完（用户 2026-11-30）。
+    const canHarvest = (source.energy + 300) / source.energyCapacity
+        > (source.ticksToRegeneration || 300) / 300 && source.energy;
+    let harvested = false;
+    if (canHarvest) {
+        if (!pro.skipKeeperHarvestForCpu(this, source, station)) {
+            this.harvest(source);
+            harvested = true;
+        }
+    }
+    if (this.ticksToLive % 3 == 0 || freeEnergyCapacity <= 0) {
+        const nearFull = freeEnergyCapacity < this.getPartCnt(WORK) * 2;
+        // 让采集优先，维护留到本 tick 没有可采能量时再做。
+        if (nearFull && !harvested) {
+            // 工地扫描按 9 tick 节流（附近工地几乎不变），避免每 tick filter 全房工地
+            if (this.ticksToLive % 9 == 0 || !this.memory.keeperCsId) {
+                const cs = keeperNearestSite(this.room, this.pos);
+                const csId = cs ? cs.id : undefined;
+                if (this.memory.keeperCsId != csId) this.memory.keeperCsId = csId;
+            }
+            const constructionSite: any = this.memory.keeperCsId ? Game.getObjectById(this.memory.keeperCsId) : undefined;
+            if (constructionSite) {
+                this.build(constructionSite);
+            } else if (container && container.hits / container.hitsMax < 0.9) {
+                this.repair(container);
+            } else if (link && link.hits / link.hitsMax < 0.9) {
+                this.repair(link);
+            }
+        }
+        // 只往 link 倒；link 满就不倒，原地产出的多余能量由引擎落脚下。
+        if (notLinkFull && container && nearFull) {
+            this.transfer(link, RESOURCE_ENERGY);
+            if (container.store.getUsedCapacity(RESOURCE_ENERGY) > this.getPartCnt(CARRY) * 50) {
+                this.withdraw(container, RESOURCE_ENERGY);
+            }
+        }
+    }
+
+    if (container && (global.taskDispatchThrottle === false || this.ticksToLive % 6 <= 1)) {
+        // 捡起掉落的能量 / 尸体能量，link 未满时倒进容器
+        const dropEnergy = this.pos.lookFor(LOOK_ENERGY).head();
+        if (dropEnergy) {
+            this.pickup(dropEnergy);
+            if (!notLinkFull) this.transfer(container, RESOURCE_ENERGY);
+        }
+        const tombstone = this.pos.lookFor(LOOK_TOMBSTONES).head();
+        if (tombstone) {
+            this.withdraw(tombstone, RESOURCE_ENERGY);
+            if (!notLinkFull) this.transfer(container, RESOURCE_ENERGY);
+        }
+    }
+    const dontPullMe = this.ticksToLive % 40 != 0;
+    if (this.memory.dontPullMe != dontPullMe) this.memory.dontPullMe = dontPullMe;
+};
