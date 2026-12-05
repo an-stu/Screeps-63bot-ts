@@ -107,3 +107,55 @@ interface RoomPosition {
     coverRampart(): StructureRampart | undefined;
     hashCode(): number;
 }
+
+/** creep 任务栈与主房方法（src/prototypes/creep.ts 实现，PC 复用同源方法）。 */
+interface Creep {
+    addTask(tasks: any | any[]): this;
+    popTask(): this;
+    execLastTask(): void;
+    mainRoom(): Room;
+    lastTaskObj(): any;
+    goTo(target: any): void;
+}
+
+/** PowerCreep 技能入口（src/prototypes/powerCreep.ts）。 */
+interface PowerCreep {
+    addTask(tasks: any | any[]): this;
+    popTask(): this;
+    execLastTask(): void;
+    mainRoom(): Room;
+    lastTaskObj(): any;
+    goTo(target: any): void;
+
+    spawnPowerCreep(powerSpawn: StructurePowerSpawn, role: string, roomName: string): number;
+    needRenewInRoom(): boolean;
+    addRenewMainRoomTask(): void;
+    renewMainRoom(): void;
+
+    needOpSource(): Source | false;
+    OpSource(): void;
+    storageOnCapacityCliff(): boolean;
+    needOpStorage(storage: StructureStorage | undefined): StructureStorage | false;
+    OpStorage(): void;
+    hasPBInRoom(room: Room): boolean;
+    needOpSpawn(): StructureSpawn | false;
+    OpSpawn(): void;
+    needOpTower(): StructureTower | false;
+    OpTower(): void;
+    needSaveOps(): boolean | undefined;
+    saveRoomOps(): void;
+    needGenerateOps(): boolean;
+    generateOps(): number;
+    needGetOps(): boolean;
+    getRoomOps(): void;
+    roomPowerEnable(): void;
+    needOpPowerSpawn(): any;
+    OpPowerSpawn(): void;
+    OpFactory(): void;
+    needOpExt(): any;
+    OpExt(): void;
+    needOpLab(): any;
+    OpLab(): void;
+    needOpMineral(): any;
+    OpMineral(): void;
+}

@@ -61,6 +61,7 @@ src/
 - [x] `prototypes/flag.ts` ← `modules/prototype_flag.js`（旗帜命名约定）
 - [x] `prototypes/room.ts` ← `modules/prototype_room.js`（creep/flag 分包缓存、降级判定）
 - [x] `prototypes/roomPosition.ts` ← `modules/prototype_roomPostiton.js`（跨房距离/边界弹出/方向位移）
+- [x] `prototypes/powerCreep.ts` ← `modules/prototype_powerCreep.js`（PC 技能判定与执行；方法复用 Creep）
 - [x] `mount.ts` ← `modules/main_mount.js`（global 部分，模块加载待补全）
 - [x] `main.ts` ← `modules/main.js`（目前仅占位，业务未接入）
 
@@ -68,7 +69,7 @@ src/
 
 1. **core**：`超级移动优化hotfix 0.9.4.js`
 2. **helpers**：无（helper 层已完成）
-3. **prototypes**：`prototype_powerCreep`(508)、`prototype_creep`(1290)
+3. **prototypes**：`prototype_creep`(1290)
 4. **managers**：`manager_rooms`、`manager_creeps`、`manager_flags`、`manager_planner`、
    `manager_autoPlanner`、`manager_missions`、`manager_crossShard`
 5. **stations**：`station_defense`、`station_sources`、`station_minetral`、`station_hive`、

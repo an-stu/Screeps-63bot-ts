@@ -1,0 +1,521 @@
+/**
+ * PowerCreep 扩展（原 modules/prototype_powerCreep.js）。
+ *
+ * 依赖 prototype_creep.ts：启动时把 Creep.prototype 上的通用方法（addTask /
+ * popTask / execLastTask / mainRoom / lastTaskObj / goTo 等）复制到 PowerCreep，
+ * 再补上 PC 专属的技能判定（needOpXxx）与执行（OpXxx）。
+ *
+ * 每个 need* 判断“现在该不该放这个技能”，返回目标对象（或 false）；
+ * Op* 负责移动、放技能、按结果弹栈。PC 的能力冷却与 ops 成本差异极大，
+ * 这里的注释记录了线上踩过的坑，迁移时保留。
+ */
+
+// 把 creep 的方法全部挂到 powerCreep 上（代理对象拷贝会抛异常，忽略即可）。
+_.keys(Creep.prototype).forEach((key: string) => {
+    try {
+        if (!(PowerCreep.prototype as any)[key]) (PowerCreep.prototype as any)[key] = (Creep.prototype as any)[key];
+    } catch (e) {
+        // 代理模式的属性会抛异常，跳过
+    }
+});
+
+/** 使用 powerSpawn 孵化一只 PC 并写入 memory（role/roomName/tasks）。 */
+PowerCreep.prototype.spawnPowerCreep = function (this: PowerCreep, powerSpawn: StructurePowerSpawn, role: string, roomName: string): number {
+    this.memory = { role, roomName, tasks: [] } as any;
+    return this.spawn(powerSpawn);
+};
+
+/** 寿命低于 1000 就需要回主房 renew。 */
+PowerCreep.prototype.needRenewInRoom = function (this: PowerCreep): boolean {
+    return (this.ticksToLive as number) < 1000;
+};
+
+/** 挂一个回主房 renew 的任务。 */
+PowerCreep.prototype.addRenewMainRoomTask = function (this: any): void {
+    this.addTask([UtilsTask.taskData("renewMainRoom")]);
+};
+
+/** renewMainRoom：走到 powerSpawn 续命，成功后弹出任务。 */
+PowerCreep.prototype.renewMainRoom = function (this: any): void {
+    const room = this.mainRoom();
+    if (room && room.my && room.powerSpawn) {
+        if (!this.pos.isNearTo(room.powerSpawn)) {
+            this.moveTo(room.powerSpawn, { reusePath: 25 });
+        } else if (OK == this.renew(room.powerSpawn)) {
+            this.popTask().execLastTask();
+        }
+    }
+};
+
+/** PC 携带 ops 的上限（超过就存回主房）。 */
+const OPS_MAX_CARRY_CNT = 1900;
+/** PC 携带 ops 的下限（低于就从主房取）。 */
+const OPS_MIN_CARRY_CNT = 200;
+
+/** REGEN_SOURCE 的提前量：冷却小于这个值就开始找 source。 */
+const OP_SOURCE_WAIT_TIME = 50;
+
+/**
+ * 连续多少个 tick **原地不动**（位置完全没变）才认定这个 source 够不到、
+ * 先把它记成「暂时不可达」、让 PC 去照顾**另一个** source
+ * （用户 10-10：两个 source 都要，否则能量少很多）。
+ *
+ * ⚠️ 判据必须是「**没移动**」，不能是「累计失败次数」：PC 从 powerSpawn 走到
+ * source 要几十格，路上每一 tick 都「不在射程内」但一直在动。10-10 第一版写的
+ * 就是无条件计数，结果走到第 3 tick 就被判够不到、把 source 冷藏 200 tick ——
+ * 12 只 PC 的 2 个 source 全被标记，**26/26 source 一个 REGEN 都没有**。
+ */
+const OP_SOURCE_STUCK_ATTEMPTS = 3;
+/** 记成不可达的时长（tick），到点自动重试，不会永久放弃。 */
+const OP_SOURCE_UNREACHABLE_TTL = 200;
+
+/** 选出值得放 REGEN_SOURCE 的 source（跳过暂时不可达的）。 */
+PowerCreep.prototype.needOpSource = function (this: any): Source | false {
+    const pcPower = this.powers[PWR_REGEN_SOURCE];
+    if (pcPower && pcPower.cooldown < OP_SOURCE_WAIT_TIME) {
+        const source: Source[] = this.mainRoom().source;
+        // 暂时够不到的先跳过（见 OP_SOURCE_STUCK_ATTEMPTS 的说明）——
+        // 不跳的话它会一直返回同一个够不到的 source，另一个永远轮不到。
+        const unreach = this.memory.opSourceUnreachable || {};
+        for (const s of source) {
+            const pathTime = StationSources.sourcePathTime(this.mainRoom(), s);
+            if (s.effects && s.effects.length && s.effects.head().ticksRemaining >= pathTime + 5) continue;
+            if (unreach[s.id] && unreach[s.id] > Game.time) continue;
+            return s;
+        }
+    }
+    return false;
+};
+
+/**
+ * 「容量悬崖」线：storage 用到这条线以上时，OP_STORAGE 一旦断档就再也回不来。
+ *
+ * OP_STORAGE 的效果只是**临时**扩容（4 级 5M / 5 级 8M），效果一过期容量立刻掉回
+ * 基础 1M，而仓里已有的资源**不会消失** ⇒ `store.getFreeCapacity()` 变成**负数**，
+ * 整仓彻底失去入货能力（11-12 实测 W31N55：4,741,167 / 1,000,000 ⇒ 余量 -3,741,167）。
+ *
+ * 这个状态没有任何自动出口：容量不会自己恢复，只能等 PC 攒够 100 ops 重放效果，
+ * 而 PC 的 ops 收入只有 ~0.11/tick（GENERATE_OPS 4 级 = 6 点 / 50 tick）。
+ * 所以**这条线以上的房，那 100 ops 是硬预算**，见 needOpSpawn 的预留判据。
+ */
+const OPS_STORAGE_CLIFF_CNT = 950000;
+
+/** storage 是否已经处在容量悬崖之上（效果断档即卡死）。 */
+PowerCreep.prototype.storageOnCapacityCliff = function (this: any): boolean {
+    if (!this.powers[PWR_OPERATE_STORAGE]) return false;
+    const room = this.mainRoom();
+    const storage = room && room.storage;
+    return !!(storage && storage.store.getUsedCapacity() > OPS_STORAGE_CLIFF_CNT);
+};
+
+/** 是否该给 storage 放 OP_STORAGE（付不起就返回 false，不挂任务）。 */
+PowerCreep.prototype.needOpStorage = function (this: any, storage: StructureStorage | undefined): StructureStorage | false {
+    const pcPower = this.powers[PWR_OPERATE_STORAGE];
+    if (!storage) return false;
+    const effect = storage.effects && storage.effects.find((e: any) => e.power == PWR_OPERATE_STORAGE);
+    // **付不起就别挂任务**（2026-11-12 W31N55）：usePower 的 ops 成本是 100，
+    // 而 OpStorage 对 ERR_NOT_ENOUGH_RESOURCES 是「弹栈交给别人」—— 不在这里拦，
+    // 就会每 3 tick 挂一次、下一 tick 必然失败弹掉，PC 整个周期都耗在这条注定
+    // 失败的重试上（实测 P7 ops=40 时 tasks 恒为空、效果已断档 1 天以上）。
+    // 拦掉之后 PC 会继续用 GENERATE_OPS 自己慢慢攒，攒到 100 自然重新开闸。
+    if ((this.store[RESOURCE_OPS] || 0) < POWER_INFO[PWR_OPERATE_STORAGE].ops) return false;
+    const shouldOperate = pcPower && !pcPower.cooldown && pcPower.level >= 1 &&
+        storage.store.getUsedCapacity() > OPS_STORAGE_CLIFF_CNT &&
+        (!effect || effect.ticksRemaining < 100);
+    return shouldOperate ? storage : false;
+};
+
+PowerCreep.prototype.OpStorage = function (this: any): void {
+    const pcPower = this.powers[PWR_OPERATE_STORAGE];
+    const storage = this.lastTaskObj();
+    if (!pcPower || pcPower.cooldown > 0 || !storage) {
+        this.popTask().execLastTask();
+        return;
+    }
+    if (!this.pos.inRangeTo(storage, 3)) {
+        this.moveTo(storage, { range: 3, reusePath: 25 });
+        return;
+    }
+    const code = this.usePower(PWR_OPERATE_STORAGE, storage);
+    if (code == OK || code == ERR_INVALID_ARGS || code == ERR_NOT_ENOUGH_RESOURCES) {
+        this.popTask().execLastTask();
+    }
+};
+
+PowerCreep.prototype.OpSource = function (this: any): void {
+    const pcPower = this.powers[PWR_REGEN_SOURCE];
+    const source = this.lastTaskObj();
+    if (pcPower.cooldown > OP_SOURCE_WAIT_TIME || !source) {
+        // 必须 return：否则下面会拿着已弹出/undefined 的 source 继续 moveTo+usePower
+        this.memory.opSourceStuck = 0;
+        this.popTask().execLastTask();
+        return;
+    }
+    // 够不到 / 放不出技能时必须**最终弹栈**，否则任务永久挂着（isFree 恒 false，
+    // PC 的其它能力全被堵死）。但计数**只能算「原地不动」**：
+    //
+    // ⚠️ 10-10 第一版是无条件计数，结果 PC 从 powerSpawn 往 source 走的路上
+    // （几十格、每 tick 都在移动）连数 3 tick 就被判「够不到」，把 source 标记成
+    // 不可达 —— 12 只 PC 的 2 个 source **全被标记**，26/26 source 一个 REGEN 都没有，
+    // `needOpSource` 恒返回 false，整条链看起来「能力没在用」。
+    // 现在按位置是否变化计数（与 outerStuck / outerRoadStuck 同一套写法）：
+    // 还在赶路就清零，真的贴着墙不动 3 tick 才认。
+    const stuck = (): boolean => {
+        const key = this.pos.roomName + ":" + this.pos.x + ":" + this.pos.y;
+        if (this.memory.opSourceLastPos === key) {
+            this.memory.opSourceStuck = (this.memory.opSourceStuck || 0) + 1;
+        } else {
+            this.memory.opSourceLastPos = key;
+            this.memory.opSourceStuck = 1;      // 本 tick 就是「待在原地」的第 1 次
+        }
+        if (this.memory.opSourceStuck < OP_SOURCE_STUCK_ATTEMPTS) return false;
+        const u = this.memory.opSourceUnreachable || (this.memory.opSourceUnreachable = {});
+        u[source.id] = Game.time + OP_SOURCE_UNREACHABLE_TTL;
+        this.memory.opSourceStuck = 0;
+        this.popTask().execLastTask();
+        return true;
+    };
+    if (!this.pos.inRangeTo(source, 3)) {
+        this.moveTo(source, { range: 3, reusePath: 25 });
+        stuck();
+        return;
+    }
+    if (pcPower.cooldown) return;
+    const code = this.usePower(PWR_REGEN_SOURCE, source);
+    if (code == OK) {
+        this.memory.opSourceStuck = 0;
+        delete this.memory.opSourceLastPos;
+        if (this.memory.opSourceUnreachable) delete this.memory.opSourceUnreachable[source.id];
+        StationSources.powerSource(this.room, source, pcPower.level); // 标记被用 power，使爬的体积变大
+        const mainRoom = this.mainRoom();
+        const obj = mainRoom.storage || mainRoom.terminal || mainRoom.powerSpawn;
+        if (obj) this.popTask().addTask(UtilsTask.task(obj, "goToNearPop")).execLastTask();
+        return;
+    }
+    // 在射程内、冷却也是 0，但技能还是放不出去（ops 不够 / 目标无效）——
+    // 这是**另一类**失败，跟「够不到」无关。只弹栈让它去干别的，
+    // **不要**打不可达标记：否则会因为一个与可达性无关的原因把这个 source 冷藏 200 tick。
+    this.memory.opSourceStuck = 0;
+    this.popTask().execLastTask();
+};
+
+/** 房间是否有 powerBank 任务旗标（持久化查询，避免每 tick find）。 */
+PowerCreep.prototype.hasPBInRoom = function (this: PowerCreep, room: Room): boolean {
+    if (!global.ManagerFlags) return false;
+    const flags = ManagerFlags.getFlagsByPrefix("powerBank") || [];
+    return flags.some((f: Flag) => f.getRoomName(1) === room.name);
+};
+
+/** 是否该给 spawn 放 OP_SPAWN（只在 spawn 全忙/PB 房时花 ops）。 */
+PowerCreep.prototype.needOpSpawn = function (this: any): StructureSpawn | false {
+    const pcPower = this.powers[PWR_OPERATE_SPAWN];
+    if (!pcPower || pcPower.cooldown > 0) return false;
+    // ops 很贵：至少保留 200 ops（两次效果）。
+    if ((this.store[RESOURCE_OPS] || 0) < 200) return false;
+    // **容量悬崖上的房，OP_STORAGE 的 100 ops 要先扣出来**（2026-11-12 W31N55）：
+    // 一次 OP_SPAWN 花 100 ops ≈ 这只 PC 900 tick 的全部 ops 收入，换来的只是
+    // 缩短 10~40% 孵化时间；而同房 OP_STORAGE 断档 = storage 永久卡死（见
+    // storageOnCapacityCliff 的说明）。所以悬崖边上必须留出 200 + 100 才允许花。
+    if (this.storageOnCapacityCliff()
+        && (this.store[RESOURCE_OPS] || 0) < 200 + POWER_INFO[PWR_OPERATE_STORAGE].ops) return false;
+    const room = this.mainRoom();
+    if (!room || !room.my) return false;
+    // 什么时候值得花这笔 ops：
+    //  1) PB 任务房：为了快速把抢 PB 的爬生出来。
+    //  2) 出兵压力大的房：所有 spawn 都忙说明确实在排队。
+    // 这是通用规则，与具体房间无关。
+    if (!this.hasPBInRoom(room)) {
+        const spawns: StructureSpawn[] = room.spawn || [];
+        const busy = spawns.filter((s: StructureSpawn) => s.spawning).length;
+        if (!spawns.length || busy < spawns.length) return false;
+    }
+    const freeSpawns = (room.spawn || []).filter((s: any) => !s.effects || !s.effects.some((e: any) => e.power == PWR_OPERATE_SPAWN));
+    if (!freeSpawns.length) return false;
+    const spawning = freeSpawns.filter((s: StructureSpawn) => s.spawning);
+    return spawning[0] || freeSpawns[0];
+};
+
+PowerCreep.prototype.OpSpawn = function (this: any): void {
+    const pcPower = this.powers[PWR_OPERATE_SPAWN];
+    const spawn = this.lastTaskObj();
+    if (!pcPower || pcPower.cooldown > 0 || !spawn) {
+        this.popTask().execLastTask();
+        return;
+    }
+    if (!this.pos.inRangeTo(spawn, 3)) {
+        this.moveTo(spawn, { range: 3, reusePath: 25 });
+        return;
+    }
+    const code = this.usePower(PWR_OPERATE_SPAWN, spawn);
+    if (code != ERR_NOT_IN_RANGE) this.popTask().execLastTask();
+};
+
+/** 是否该给 tower 放 OP_TOWER（只在被攻击时花 10 ops/100t）。 */
+PowerCreep.prototype.needOpTower = function (this: any): StructureTower | false {
+    const pcPower = this.powers[PWR_OPERATE_TOWER];
+    if (!pcPower || pcPower.cooldown > 0) return false;
+    if ((this.store[RESOURCE_OPS] || 0) < 100) return false;
+    const room = this.mainRoom();
+    if (!room || !room.my || !room.tower || !room.tower.length) return false;
+    const hostile = room.getHostileCreeps();
+    if (!hostile.length && room.find(FIND_HOSTILE_POWER_CREEPS).length == 0) return false;
+    const tower = room.tower.find((t: any) => (t.energy || 0) >= 10
+        && (!t.effects || !t.effects.some((e: any) => e.power == PWR_OPERATE_TOWER)));
+    return tower || false;
+};
+
+PowerCreep.prototype.OpTower = function (this: any): void {
+    const pcPower = this.powers[PWR_OPERATE_TOWER];
+    const tower = this.lastTaskObj();
+    if (!pcPower || pcPower.cooldown > 0 || !tower) {
+        this.popTask().execLastTask();
+        return;
+    }
+    if (!this.pos.inRangeTo(tower, 3)) {
+        this.moveTo(tower, { range: 3, reusePath: 25 });
+        return;
+    }
+    const code = this.usePower(PWR_OPERATE_TOWER, tower);
+    if (code != ERR_NOT_IN_RANGE) this.popTask().execLastTask();
+};
+
+/** PC 身上 ops 太多时是否该存回主房（主房 ops 不足或仓满）。 */
+PowerCreep.prototype.needSaveOps = function (this: any): boolean | undefined {
+    const mainRoom = this.mainRoom();
+    if (mainRoom.storage && (mainRoom.storage.store[RESOURCE_OPS] < 100000 || mainRoom.storage.store.getFreeCapacity(RESOURCE_OPS) > 100000)) {
+        return this.store[RESOURCE_OPS] > OPS_MAX_CARRY_CNT;
+    }
+    return undefined;
+};
+
+/** 把多余的 ops 存回主房（预留 OPS_MIN_CARRY_CNT）。 */
+PowerCreep.prototype.saveRoomOps = function (this: any): void {
+    const cnt = (this.store[RESOURCE_OPS] || 0) - OPS_MIN_CARRY_CNT;
+    if (cnt <= 0) return;
+    const mainRoom = this.mainRoom();
+    const saveObj = mainRoom.storage || mainRoom.mineral;
+    if (saveObj) {
+        this.addTask([
+            UtilsTask.task(saveObj, "fillRes", undefined, {
+                resType: RESOURCE_OPS,
+                resCount: cnt,
+            }),
+        ]);
+    }
+};
+
+/**
+ * 是否该用 PWR_GENERATE_OPS 产 ops。
+ *
+ * 这是每只 PC 0 级自带、无消耗、只吃冷却的产 ops 能力。整个代码库此前
+ * 从未调用过它 —— ops 归零的 PC 全是「所在房 ops < 200、needGetOps 不成立」
+ * 才饿死的，而这条本可以一直白产（2026-11-03）。
+ */
+PowerCreep.prototype.needGenerateOps = function (this: any): boolean {
+    const pw = this.powers[PWR_GENERATE_OPS];
+    if (!pw || pw.cooldown > 0) return false;
+    return (this.store[RESOURCE_OPS] || 0) < OPS_MAX_CARRY_CNT;
+};
+
+/** 瞬时动作：成功即入冷却，失败（ERR_TIRED 等）静默轮空即可，不占任务栈。 */
+PowerCreep.prototype.generateOps = function (this: any): number {
+    return this.usePower(PWR_GENERATE_OPS);
+};
+
+/** 是否该从主房取 ops。 */
+PowerCreep.prototype.needGetOps = function (this: any): boolean {
+    return this.store[RESOURCE_OPS] < OPS_MIN_CARRY_CNT && StationCarry.roomMassStoreCnt(this.mainRoom(), RESOURCE_OPS) >= 200;
+};
+
+/** 从主房补 ops 到 OPS_MIN_CARRY_CNT。 */
+PowerCreep.prototype.getRoomOps = function (this: any): void {
+    const cnt = OPS_MIN_CARRY_CNT - (this.store[RESOURCE_OPS] || 0);
+    if (cnt <= 0) return;
+    const mainRoom = this.mainRoom();
+    const saveObj = mainRoom.storage || mainRoom.mineral;
+    if (saveObj) {
+        this.addTask(StationCarry.generatorMassStoreCarry(mainRoom, RESOURCE_OPS, cnt));
+    }
+};
+
+/** 走到 controller 并开启房间 power。 */
+PowerCreep.prototype.roomPowerEnable = function (this: any): void {
+    const controller = this.lastTaskObj();
+    if (!this.pos.isNearTo(controller)) {
+        this.goTo(controller);
+    } else {
+        this.enableRoom(controller);
+        this.popTask().execLastTask();
+    }
+};
+
+/** 是否该对 powerSpawn 放 OP_POWER（要有足够能量烧完一个完整周期）。 */
+PowerCreep.prototype.needOpPowerSpawn = function (this: any): any {
+    const room = this.mainRoom();
+    if (!room || !room.my || !room.storage) return false;
+    // **不要用账号级 isEnergyAbundant() 当闸门**（用户 2026-10-21）。
+    // 下面几行是**本房级**判据（能量/power/ops），足够保护能量。
+    // 一个 OPERATE_POWER 周期能烧掉多少 energy，就要求仓里先有那么多。
+    // 一次 processPower = (1 + 等级) 个 power，每 power 50 energy，效果约 1000 tick：
+    //   4 级 ⇒ 5 个/tick × 1000 tick × 50 = 250,000 energy
+    // 不够就不开效果（否则烧到一半效果过期，等于白花 ops）。
+    const pcLevel = (this.powers[PWR_OPERATE_POWER] || {}).level || 0;
+    const batchEnergy = Number((Memory.marketSettings || {}).powerBatchEnergy) > 0
+        ? Number(Memory.marketSettings.powerBatchEnergy)
+        : 50 * (1 + pcLevel) * 1000;
+    if (this.store[RESOURCE_OPS] < 400 || (room.storage.store[RESOURCE_POWER] || 0) < 3000
+        || room.storage.store[RESOURCE_ENERGY] < batchEnergy) return false;
+    if (StationCarry.roomMassStoreCnt(room, RESOURCE_OPS) < 600) return false;
+    const pcPower = this.powers[PWR_OPERATE_POWER];
+    if (pcPower && pcPower.cooldown < OP_SOURCE_WAIT_TIME) {
+        const s = room.powerSpawn;
+        if (!s || !s.effects || !s.effects.length || s.effects.head().ticksRemaining <= 0) {
+            return s;
+        }
+    }
+    return false;
+};
+
+PowerCreep.prototype.OpPowerSpawn = function (this: any): void {
+    const pcPower = this.powers[PWR_OPERATE_POWER];
+    const powerSpawn = this.lastTaskObj();
+    if (pcPower.cooldown > 0 || !powerSpawn) {
+        this.popTask().execLastTask();
+        return;
+    }
+    if (!this.pos.inRangeTo(powerSpawn, 3)) {
+        this.moveTo(powerSpawn, { reusePath: 25 });
+    }
+    this.usePower(PWR_OPERATE_POWER, powerSpawn);
+};
+
+PowerCreep.prototype.OpFactory = function (this: any): void {
+    const pcPower = this.powers[PWR_OPERATE_FACTORY];
+    const factory = this.lastTaskObj();
+    if (pcPower.cooldown > 0 || !factory) {
+        this.popTask().execLastTask();
+        return;
+    }
+    if (!this.pos.inRangeTo(factory, 3)) {
+        this.moveTo(factory, { reusePath: 25 });
+        return;
+    }
+    // ops 不足（ERR_NOT_ENOUGH_RESOURCES）时冷却不变、任务不弹 ⇒ 原写法
+    // 下一 tick 原样重试，PC 在任务栈上永久卡死（isFree 恒 false，
+    // needGetOps 再也轮不到）。非 OK 且非 NOT_IN_RANGE 一律弹栈。
+    const code = this.usePower(PWR_OPERATE_FACTORY, factory);
+    if (code != OK && code != ERR_NOT_IN_RANGE) this.popTask().execLastTask();
+};
+
+/** 是否该对 extension 放 OP_EXTENSION（能量缺口够大时才用）。 */
+PowerCreep.prototype.needOpExt = function (this: any): any {
+    const pcPower = this.powers[PWR_OPERATE_EXTENSION];
+    if (pcPower && !pcPower.cooldown && pcPower.level >= 1) {
+        const room = this.mainRoom();
+        const needFillRatio = 1 - room.energyAvailable / room.energyCapacityAvailable;
+        if (needFillRatio < (isSaveCpu ? 0.1 : pcPower.level * 0.1 + 0.1)) {
+            this.memory.opExtSleep = 0;
+            return false;
+        }
+        const t = [room.storage, room.terminal].maxBy((e: any) => e.store[RESOURCE_ENERGY]);
+        if (t && t.store[RESOURCE_ENERGY] > room.energyCapacityAvailable) {
+            // 隔一次放一次，避免每次 fill 都触发（旧逻辑保留）。
+            if (this.memory.opExtSleep == 1) {
+                this.memory.opExtSleep = 0;
+                return t;
+            }
+            if (!this.memory.opExtSleep) this.memory.opExtSleep = 1;
+            else this.memory.opExtSleep += 1;
+        }
+    }
+    return false;
+};
+
+PowerCreep.prototype.OpExt = function (this: any): void {
+    const container = this.lastTaskObj();
+    if (!container) {
+        this.popTask().execLastTask();
+        return;
+    }
+    if (!this.pos.inRangeTo(container, 3)) {
+        this.moveTo(container, { range: 3, reusePath: 25 });
+        return;
+    }
+    const room = this.mainRoom();
+    const pcPower = this.powers[PWR_OPERATE_EXTENSION];
+    const needFillRatio = 1 - room.energyAvailable / room.energyCapacityAvailable;
+    if (needFillRatio >= (isSaveCpu ? 0.1 : pcPower.level * 0.1 + 0.1)) {
+        this.usePower(PWR_OPERATE_EXTENSION, container);
+    }
+    this.popTask().execLastTask();
+};
+
+/** 是否该对 lab 放 OP_LAB（4 级起、节流检查，lab 有效果剩余不足 50 tick 才放）。 */
+PowerCreep.prototype.needOpLab = function (this: any): any {
+    const pcPower = this.powers[PWR_OPERATE_LAB];
+    if (pcPower && pcPower.level < 4) return false;
+    if (pcPower && pcPower.cooldown < OP_SOURCE_WAIT_TIME
+        && (global.taskDispatchThrottle === false || Game.time % 5 == 1)) {
+        const room = this.mainRoom();
+        const obj = room?.memory?.[StationLab.stationName];
+        if (!obj?.otherLabs) return false;
+        const otherLabs = obj.otherLabs.map((id: string) => Game.getObjectById(id));
+        for (const lab of otherLabs) {
+            if (lab && (global.isSaveCpu === false || Game.cpu.bucket > 2000)
+                && (!lab.effects || !lab.effects.length || lab.effects.head().ticksRemaining < 50)) {
+                return lab;
+            }
+        }
+    }
+    return false;
+};
+
+PowerCreep.prototype.OpLab = function (this: any): void {
+    const pcPower = this.powers[PWR_OPERATE_LAB];
+    const lab = this.lastTaskObj();
+    if (pcPower.cooldown > 0 || !lab) {
+        this.popTask().execLastTask();
+        return; // 原来缺 return：弹栈后继续用已失效的 lab 走 move/usePower
+    }
+    if (!this.pos.inRangeTo(lab, 3)) {
+        this.moveTo(lab, { range: 3, reusePath: 25 });
+        return;
+    }
+    this.usePower(PWR_OPERATE_LAB, lab);
+};
+
+/** 是否该对 mineral 放 OP_MINERAL（快再生的矿物才值得）。 */
+PowerCreep.prototype.needOpMineral = function (this: any): any {
+    const pcPower = this.powers[PWR_REGEN_MINERAL];
+    if (pcPower && pcPower.cooldown < OP_SOURCE_WAIT_TIME) {
+        const room = this.mainRoom();
+        const obj = room.memory[StationMineral.stationName];
+        // 没有矿物记忆的房间（新占/无 mineral）obj 为 undefined，直接取 .id 会抛
+        // TypeError，被 catchError 吞掉后本 PC 整 tick 后续分支全部跳过
+        if (!obj || !obj.id) return false;
+        const mineral = Game.getObjectById(obj.id);
+        if (mineral && !(mineral as any).ticksToRegeneration
+            && (!(mineral as any).effects || !(mineral as any).effects.length
+                || (mineral as any).effects.head().ticksRemaining < 5)) {
+            return mineral;
+        }
+    }
+    return false;
+};
+
+PowerCreep.prototype.OpMineral = function (this: any): void {
+    const pcPower = this.powers[PWR_REGEN_MINERAL];
+    const mineral = this.lastTaskObj();
+    if (pcPower.cooldown > 5 || !mineral || !mineral.mineralAmount) {
+        this.popTask().execLastTask();
+        return;
+    }
+    if (!this.pos.inRangeTo(mineral, 3)) {
+        this.moveTo(mineral, { range: 3, reusePath: 25 });
+        return;
+    }
+    // 与 OpFactory 同理：ops 耗尽返回 ERR_NOT_ENOUGH_RESOURCES 时必须弹栈，
+    // 否则 PC 永久卡死在本任务上（needGetOps 永远轮不到）。
+    const code = this.usePower(PWR_REGEN_MINERAL, mineral);
+    if (code != OK && code != ERR_NOT_IN_RANGE) this.popTask().execLastTask();
+};

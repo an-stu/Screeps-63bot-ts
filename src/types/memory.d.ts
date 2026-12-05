@@ -1,3 +1,8 @@
+/** PC 记忆：旧代码按需写入 role/tasks/opSource* 等键。 */
+interface PowerCreepMemory {
+    [key: string]: any;
+}
+
 /** flag 记忆：旧代码按需写入 nextPos 等键。 */
 interface FlagMemory {
     [key: string]: any;

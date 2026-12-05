@@ -22,6 +22,7 @@ import "./prototypes/store";
 import "./prototypes/flag";
 import "./prototypes/room";
 import "./prototypes/roomPosition";
+import "./prototypes/powerCreep";
 
 /** 开启省 CPU 模式的 shard：shard3 是 20 CPU 的成熟基地。 */
 const SAVE_CPU_SHARD = "shard3";

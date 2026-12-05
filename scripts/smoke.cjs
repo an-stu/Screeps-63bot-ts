@@ -49,6 +49,8 @@ const sandbox = {
         throw new Error(`bundle 不应在冒烟测试中 require ${name}`);
     },
     Room: class Room {},
+    Creep: class Creep {},
+    PowerCreep: class PowerCreep {},
     Flag: class Flag {},
     Store: class Store { getFreeCapacity() { return 0; } },
     StructureTerminal: class StructureTerminal {
@@ -75,6 +77,18 @@ const sandbox = {
     BODYPART_COST: { move: 50, work: 100, carry: 50, attack: 80, ranged_attack: 150, heal: 250, claim: 600, tough: 10 },
     STRUCTURE_CONTAINER: "container",
     ERR_TIRED: -6,
+    POWER_INFO: { 4: { ops: 100 }, 1: { ops: 0 }, 2: { ops: 100 }, 3: { ops: 10 } },
+    PWR_GENERATE_OPS: 1,
+    PWR_OPERATE_SPAWN: 2,
+    PWR_OPERATE_TOWER: 3,
+    PWR_OPERATE_STORAGE: 4,
+    PWR_OPERATE_LAB: 5,
+    PWR_OPERATE_EXTENSION: 6,
+    PWR_OPERATE_FACTORY: 7,
+    PWR_OPERATE_POWER: 8,
+    PWR_REGEN_SOURCE: 9,
+    PWR_REGEN_MINERAL: 10,
+
     TOP: 1, TOP_RIGHT: 2, RIGHT: 3, BOTTOM_RIGHT: 4,
     BOTTOM: 5, BOTTOM_LEFT: 6, LEFT: 7, TOP_LEFT: 8,
     CONTROLLER_STRUCTURES: { 7: { extension: 28 }, 8: { extension: 28 } },
@@ -318,4 +332,12 @@ const h2 = new RP(10, 10, "E5N6").hashCode();
 if (h1 === h2) throw new Error("RoomPosition.hashCode 房间维度未参与");
 if (new RP(1, 1, "W1N1").isTerrainWall()) throw new Error("isTerrainWall 错误");
 
-console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition ready");
+// PowerCreep 扩展
+const pc = new sandbox.PowerCreep();
+pc.store = {}; pc.powers = {}; pc.memory = {};
+if (typeof pc.OpSource !== "function" || typeof pc.needOpStorage !== "function") throw new Error("PowerCreep 方法未挂载");
+if (pc.needOpStorage(undefined) !== false) throw new Error("needOpStorage(undefined) 应为 false");
+if (pc.needGenerateOps() !== false) throw new Error("needGenerateOps 无 power 时应为 false");
+if (pc.storageOnCapacityCliff() !== false) throw new Error("storageOnCapacityCliff 无 power 时应为 false");
+
+console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition/PowerCreep ready");
