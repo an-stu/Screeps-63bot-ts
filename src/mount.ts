@@ -8,6 +8,7 @@
 import "./core/algorithm";
 import "./core/roomArray";
 import "./helpers/consoleLogger";
+import "./helpers/cpuUsed";
 import "./helpers/error";
 import "./core/utils";
 import "./core/utilsTask";

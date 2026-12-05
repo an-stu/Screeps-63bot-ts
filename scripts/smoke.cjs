@@ -85,4 +85,18 @@ const roomArr = new sandbox.global.RoomArray();
 roomArr.init().set(1, 2, 7);
 if (roomArr.get(1, 2) !== 7) throw new Error("RoomArray 行为错误");
 
-console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/RUNTIME_PROFILE ready");
+const cpuApi = sandbox.global.HelperCpuUsed;
+if (!cpuApi) throw new Error("global.HelperCpuUsed 未挂载");
+Game.time = 5;
+cpuApi.exec();
+if (cpuApi.size !== 1) throw new Error("HelperCpuUsed.exec 采样失败");
+Game.time = 1;
+cpuApi.recordLongTerm(1.5);
+Game.time = 2;
+cpuApi.recordLongTerm(2.5);
+const summary = cpuApi.longTermSummary();
+if (summary.samples !== 2 || Math.abs(summary.average - 2) > 1e-9) throw new Error("longTermSummary 结果错误");
+const renewal = cpuApi.renewAccountUnlock();
+if (renewal.state !== "no_stock") throw new Error("renewAccountUnlock 状态错误: " + renewal.state);
+
+console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed ready");

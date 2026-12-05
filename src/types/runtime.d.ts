@@ -32,6 +32,14 @@ declare var randomId: () => string;
 declare const RESOURCE_CPU_UNLOCK: string;
 
 /**
+ * 由 prototype_room.ts 挂到 Room.prototype 上的便捷字段
+ * （官方 API 没有 room.my，旧代码大量使用）。
+ */
+interface Room {
+    my: boolean;
+}
+
+/**
  * 各业务模块挂到 global 上的命名空间。
  *
  * 第一轮移植时先声明为 any，随着对应模块被翻译成 TypeScript，

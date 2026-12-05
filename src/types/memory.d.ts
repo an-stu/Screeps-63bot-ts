@@ -25,4 +25,70 @@ interface Memory {
     autoCpuUnlock?: boolean;
     /** main.js 写入的统计快照。 */
     stats?: any;
+
+    /** 长期 CPU 遥测（HelperCpuUsed.recordLongTerm 维护）。 */
+    cpuTelemetry?: CpuTelemetry;
+    /** 模块级 CPU 遥测（HelperCpuUsed.recordProfile 维护）。 */
+    cpuModuleTelemetry?: CpuModuleTelemetry;
+    /** CPU unlock 续订诊断。 */
+    cpuUnlockRenewal?: CpuUnlockRenewal;
+}
+
+/** 单个 CPU 长周期统计桶（按 longTermBucketTicks 聚合）。 */
+interface CpuBucket {
+    id: number;
+    samples: number;
+    sum: number;
+    max: number;
+    overLimit: number;
+}
+
+/** Memory.cpuTelemetry：逐 tick 采样 + 分桶的长期 CPU 遥测。 */
+interface CpuTelemetry {
+    version: number;
+    startTick: number;
+    lastTick: number;
+    samples: number;
+    sum: number;
+    min: number;
+    max: number;
+    overLimit: number;
+    bucketStart: number;
+    bucketEnd: number;
+    buckets: CpuBucket[];
+}
+
+/** 单项统计（阶段/角色/房间的 CPU 耗时）。 */
+interface CpuStat {
+    sum: number;
+    max: number;
+    samples: number;
+    last?: number;
+}
+
+/** Memory.cpuModuleTelemetry：按阶段/角色/房间拆分的模块级 CPU 遥测。 */
+interface CpuModuleTelemetry {
+    version: number;
+    startTick: number;
+    lastTick: number;
+    samples: number;
+    lastRoomPrune: number;
+    phases: { [key: string]: CpuStat };
+    roles: { [key: string]: CpuStat };
+    rooms: { [key: string]: CpuStat };
+}
+
+/** CPU unlock 自动续订的状态机取值。 */
+type CpuUnlockState = "idle" | "disabled" | "wrong_shard" | "unsupported" | "pending"
+    | "subscription" | "not_due" | "no_stock" | "cooldown" | "retry_wait" | "failed" | "renewed";
+
+/** Memory.cpuUnlockRenewal：账户级 CPU unlock 续订诊断（只放原始类型）。 */
+interface CpuUnlockRenewal {
+    checkedAt: number | null;
+    expiresAt: number | null;
+    stock: number;
+    state: CpuUnlockState;
+    lastAttemptAt: number | null;
+    lastSuccessAt: number | null;
+    result: number | "exception" | "unknown" | null;
 }
