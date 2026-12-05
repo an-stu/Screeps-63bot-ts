@@ -334,3 +334,103 @@ const OUTER_REBIND_COOLDOWN = 400;
  */
 const SOURCE_REGEN_TICKS = 300;
 
+
+/**
+ * 外矿站对外接口（主流程在第 3 段补全；这里先给出后续分片需要的占位）。
+ */
+const pro: any = {
+    stationName: "stationSources",
+    /** 外矿路线（第 3 段补全）。 */
+    getOuterRoadPath(data: any): any {
+        void data;
+        return undefined;
+    },
+};
+
+/** 登记采集爬（只在实际内容变化时写回 Memory，避免每 tick 序列化抖动）。 */
+Creep.prototype.registerStationSources = function (this: any): void {
+    const head = this.headTask();
+    const rm = Memory.rooms[head.roomName];
+    if (rm && rm[pro.stationName] && rm[pro.stationName][head.id]) {
+        const source = rm[pro.stationName][head.id];
+        if (this.spawning) source["spawnTime"] = Game.time;
+        // 只在实际内容变化时写回 Memory：清理死爬、首次注册自己。
+        const rmHarList: string[] = source["creeps"] || [];
+        let changed = false;
+        const alive: string[] = [];
+        for (const id of rmHarList) {
+            if (Game.getObjectById(id as any)) alive.push(id);
+            else changed = true;
+        }
+        if (!alive.includes(this.id)) {
+            alive.push(this.id);
+            changed = true;
+        }
+        if (changed) source["creeps"] = alive;
+    }
+};
+
+/** 登记“本 tick 该矿点搬运目标已被占用”（并用 room.used 取代旧的持久认领表）。 */
+Creep.prototype.registerStationSourcesCarryInRoom = function (this: any): void {
+    const room = Game.rooms[this.memory["roomName"]];
+    if (!room) return;
+    room.used = room.used || {};
+    room.used[this.headTask().id] = true;
+    // 活跃任务会在每 tick 注册到 room.used；无需把认领关系持久化到 Memory。
+    // 顺便清除早期版本遗留的两种认领表。
+    if (room.memory._carryClaim) delete room.memory._carryClaim;
+    if (room.memory[pro.stationName] && room.memory[pro.stationName]._carryClaim) {
+        delete room.memory[pro.stationName]._carryClaim;
+    }
+};
+
+/**
+ * keeper 接班的**额外余量**（tick），可用
+ * `Memory.marketSettings.keeperSuccessionMargin` 覆盖。
+ *
+ * 提前量 = 移动时间（spawn→source）+ 孵化时间（体型×3）+ 本余量；判据写成
+ * 「在岗那只的 ticksToLive ≤ 提前量就派」，接班人会在老那只死前余量 tick 到位。
+ * 用户 10-16 定案：6 → 16（所有 energykeeper 的接力再加 10 tick）。
+ */
+let KEEPER_SUCCESSION_MARGIN = 16;
+const KEEPER_TRAVEL_CAP = 600;
+
+/**
+ * keeper 首次到岗：实测移动时间并重锚 spawnTime（接班提前量的基准）。
+ *
+ * 关键修复：
+ *  1) 移动时间用**爬自己的存活时长**量（1500 - ticksToLive），不能用
+ *     `Game.time - spawnTime`（spawnTime 本身被倒推过，第二代起量到的是间隔）；
+ *  2) pathTime 要留**上界**（路线长度×1.2 或 300），否则「堵路 → pathTime 变大 →
+ *     派更多 carrier → 更堵」的正反馈（W33N55 实测 pathTime 843、一次堆 8 只）；
+ *  3) spawnTime 必须**赋值**而不是 `-=`，累减会让每一代越派越早，最后被钳成 0。
+ */
+Creep.prototype.concatStationSources = function (this: any): void {
+    const rm = Memory.rooms[this.headTask().roomName];
+    if (rm) {
+        // 取不到登记表就跳过记账，但必须把任务弹掉再往下走。
+        //
+        // 任务 id 取的是**根任务**（headTask）的 id，而这个任务既可能挂在 source 上，
+        // 也可能挂在 container 上（harvestEnergyOuterKeeper / harvestMineralOuterKeeper
+        // 都往栈里推过它）。外矿矿物爬的根任务是**矿物**，登记在 stationMineral 而不是
+        // stationSources —— 于是原来那句 rm[stationName][id]["spawnTime"] 必然抛
+        // TypeError；而 execLastTask 只执行栈顶不 pop，抛错的栈顶会一直留着、
+        // 爬卡在容器上一动不动直到老死（Memory.codeHealth 里 errorCount 4187）。
+        const data = rm[pro.stationName] && rm[pro.stationName][this.headTask().id];
+        if (!data) {
+            this.popTask();
+            this.execLastTask();
+            return;
+        }
+        // 移动时间：用爬自己的存活时长量（孵化期间 ticksToLive 为 undefined）
+        const travel = Math.max(1, 1500 - (this.ticksToLive || 1500));
+        // 运力需求仍要留个有上界的值，避免「堵 → pathTime 变大 → 派更多车 → 更堵」。
+        const path = pro.getOuterRoadPath(data);
+        const cap = path && path.length ? Math.round(path.length * 1.2) : 300;
+        data["pathTime"] = Math.min(travel, cap);
+        // 提前量 = 移动时间 + 孵化时间 + 余量；赋值而不是累减。
+        data["spawnTime"] = Game.time - (travel + this.body.length * 3 + KEEPER_SUCCESSION_MARGIN);
+    }
+    this.popTask();
+    this.execLastTask();
+};

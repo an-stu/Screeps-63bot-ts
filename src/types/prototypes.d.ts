@@ -190,6 +190,11 @@ interface Creep {
     registerStationHiveCarryInRoom(): void;
     fillHive(): void;
 
+    /** 矿点链（src/stations/sources.ts）。 */
+    registerStationSources(): void;
+    registerStationSourcesCarryInRoom(): void;
+    concatStationSources(): void;
+
     /** 升级链（src/stations/upgrade.ts）。 */
     registerStationUpgrade(): void;
     unregisterStationUpgrade(): void;
