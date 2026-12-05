@@ -30,6 +30,8 @@ import "./managers/creeps";
 import "./managers/flags";
 import "./managers/planner";
 import "./managers/autoPlanner";
+import "./stations/work";
+import "./stations/tower";
 import "./managers/missions";
 import "./managers/crossShard";
 

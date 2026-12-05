@@ -84,9 +84,12 @@ src/
    - [x] `manager_autoPlanner` → `managers/autoPlanner.ts`（RCL 分级建造、道路/围墙、蓝图保存、工作位旁路）
 
    managers 层已全部完成。
-5. **stations**：`station_defense`、`station_sources`、`station_minetral`、`station_hive`、
-   `station_carry`、`station_upgrade`、`station_work`、`station_tower`、`station_lab`、
-   `station_factory`、`station_observer`
+5. **stations**（进行中）：
+   - [x] `station_work` → `stations/work.ts`（worker 体型/工地优先级）
+   - [x] `station_tower` → `stations/tower.ts`（维修/集火/安全模式/补能），W31N51 抽到 `config/rooms.ts`
+   - [ ] `station_hive`(254)、`station_observer`(258)、`station_minetral`(280)、`station_carry`(417)、
+     `station_factory`(455)、`station_lab`(812)、`station_defense`(997)、`station_upgrade`(1052)、
+     `station_sources`(7294)
 6. **war/team**：`war_damageCal`、`war_cache`、`war_teamCore`、`war_teamControl`、
    `war_teamFlag`、`war_attackRoom`、`war_defenseCore`、`war_powerCreepOperator`、
    `teamL2`、`team_raL1`

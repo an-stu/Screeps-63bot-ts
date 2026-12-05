@@ -62,6 +62,7 @@ const sandbox = {
     PowerCreep: class PowerCreep {},
     Flag: class Flag {},
     Store: class Store { getFreeCapacity() { return 0; } },
+    StructureTower: class StructureTower {},
     StructureTerminal: class StructureTerminal {
         send() { return 0; }
     },
@@ -415,4 +416,11 @@ if (typeof sandbox.global.ManagerAutoPlanner.exec !== "function") throw new Erro
 if (typeof sandbox.global.ManagerAutoPlanner.tryCurrentBlueprintTier !== "function") throw new Error("tryCurrentBlueprintTier 缺失");
 if (typeof sandbox.global.ManagerAutoPlanner.computeRoom !== "function") throw new Error("computeRoom 缺失");
 
-console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition/PowerCreep/Creep/Managers/Missions/CrossShard/Planner/AutoPlanner ready");
+// Stations：工/塔
+if (typeof sandbox.global.StationWork.buildSitePriority !== "function") throw new Error("StationWork 缺失");
+if (typeof sandbox.StructureTower.prototype.getDamageTo !== "function") throw new Error("tower.getDamageTo 缺失");
+if (sandbox.global.StationWork.buildSitePriority({ structureType: "spawn" }) !== 0) throw new Error("buildSitePriority 错误");
+if (sandbox.global.StationWork.buildSitePriority({ structureType: "lab" }) !== 4) throw new Error("buildSitePriority lab 错误");
+if (typeof sandbox.global.StationTower.invaderThreat !== "function") throw new Error("StationTower 缺失");
+
+console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition/PowerCreep/Creep/Managers/Missions/CrossShard/Planner/AutoPlanner/Stations ready");

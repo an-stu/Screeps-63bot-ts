@@ -80,7 +80,7 @@ interface Room {
     setFlagList(list?: Flag[]): void;
     flags(prefix?: string): Flag[];
     /** 同 tick 的搬运目标去重表（creep 侧登记、station 侧消费）。 */
-    used?: { [id: string]: boolean };
+    used?: { [id: string]: any };
     getHostileCreeps(): Creep[];
     getHostileStructures(): Structure[];
     hashCode(): number;
@@ -171,6 +171,9 @@ interface Creep {
     fillPowerSpawnContinuous(): void;
     posWalkAble(pos: RoomPosition, withCreep?: boolean): boolean;
     touchAbleNTickInRange(objOrPos: any, tick: number, range?: number, plainCost?: number): boolean;
+
+    /** 塔补能登记（src/stations/tower.ts）。 */
+    registerTowerCarryInRoom(): void;
 
     /** 跨 shard 路径状态机（src/managers/crossShard.ts）。 */
     moveCrossShardByPath(): void;
