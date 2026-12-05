@@ -462,3 +462,176 @@ Object.assign(pro, {
 });
 
 export { pro as stationUpgrade };
+
+Object.assign(pro, {
+    /**
+     * 带交通通道的升级动作：通道格只能路过补能、不能当固定站位；
+     * 取能与移动同 tick 并行；补给不足时把通道让出来。
+     */
+    upgradeWithTraffic(creep: any, controller: any, stand: any, link: any, container: any,
+        traffic: Set<string> | undefined, delivery: any, approach: any): void {
+        const pos = creep.pos;
+        const memory = creep.memory;
+        const onLane = (traffic ? traffic.has(pos.x + ":" + pos.y) : false)
+            || (delivery && pos.isEqualTo(delivery)) || (approach && pos.isEqualTo(approach));
+        const atStand = stand && pos.isEqualTo(stand);
+        const energy = creep.store[RESOURCE_ENERGY];
+        const work = creep.getPartCnt(WORK);
+        const needEnergy = energy <= work;
+        const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
+        const bufferFree = container ? container.store.getFreeCapacity(RESOURCE_ENERGY) : 0;
+        const feedBuffer = link && bufferFree > creep.getPartCnt(CARRY) * 100;
+        let refillTarget: any;
+        let fallbackSupply: any;
+        let refillRange = Infinity;
+        let withdrew = false;
+        if (free > 0 && (needEnergy || feedBuffer)) {
+            for (const supply of [link, container]) {
+                if (!supply || (supply === container && !needEnergy)) continue;
+                const amount = Math.min(free, supply.store[RESOURCE_ENERGY] - (supply._upgrade_used || 0));
+                if (!(amount > 0)) continue;
+                const range = pos.getRangeTo(supply);
+                if (range <= 1) {
+                    if (creep.withdraw(supply, RESOURCE_ENERGY, amount) !== OK) continue;
+                    supply._upgrade_used = (supply._upgrade_used || 0) + amount;
+                    withdrew = true;
+                    // A creep already adjacent to both can pass surplus link
+                    // energy into the buffer without making a separate trip.
+                    if (supply === link && feedBuffer && !onLane && pos.isNearTo(container) && energy > work * 2) {
+                        creep.transfer(container, RESOURCE_ENERGY, Math.min(bufferFree, energy - work * 2));
+                    }
+                    break;
+                }
+                // If we already have some energy on the lane, return to work
+                // instead of crossing it again for a second refill target.
+                if (needEnergy && (!onLane || energy === 0)) {
+                    if (range < refillRange) {
+                        fallbackSupply = refillTarget;
+                        refillTarget = supply;
+                        refillRange = range;
+                    } else {
+                        fallbackSupply = supply;
+                    }
+                }
+            }
+        }
+
+        const canWorkHere = !onLane && pos.inRangeTo(controller, 3);
+        if (canWorkHere && energy > 0) {
+            creep.upgradeController(controller);
+            if (memory.needUnboost === undefined) memory.needUnboost = creep.body.filter((part: any) => part.boost).length;
+            if (!memory.concated) {
+                creep.concatStationUpgrade();
+                memory.concated = true;
+            }
+            if (creep.ticksToLive % 7 === 0 && container && container.hits < container.hitsMax * 0.9
+                && pos.inRangeTo(container, 3)) creep.repair(container);
+        }
+
+        let headingForSupply = false;
+        if (!withdrew && refillTarget) {
+            const options = { range: 1, reusePath: 12 };
+            let move = creep.moveTo(refillTarget, options);
+            if (move === ERR_NO_PATH && fallbackSupply) move = creep.moveTo(fallbackSupply, options);
+            headingForSupply = move === OK || move === ERR_TIRED;
+        }
+        if (!headingForSupply && stand && !atStand) {
+            // Movement and withdrawal can execute together. Leave the lane
+            // immediately on pickup, without waiting for Store to update.
+            if (creep.moveTo(stand, { range: 0, reusePath: 20 }) === ERR_NO_PATH && onLane && !creep.fatigue) {
+                pro.parkOffControllerLane(creep, traffic, delivery, approach);
+            }
+        } else if (!headingForSupply && onLane && !creep.fatigue) {
+            pro.parkOffControllerLane(creep, traffic, delivery, approach);
+        } else if (!headingForSupply && !stand && !canWorkHere && !onLane && energy > 0) {
+            creep.moveTo(controller, { range: 3, reusePath: 20 });
+        }
+        // upgradeController/repair (and movement) can set a swap pin. Only
+        // a productive fixed stand is allowed to retain it.
+        const stay = !!(!onLane && atStand && !headingForSupply && (energy > 0 || withdrew));
+        if (memory.dontPullMe !== stay) memory.dontPullMe = stay;
+    },
+
+    /** 让通道上的 carrier 保持可被对穿，空闲时停到通道外。 */
+    clearCarrierTraffic(creep: any): boolean {
+        const room = creep.room;
+        const station = room?.memory?.[pro.stationName];
+        if (!room?.my || !room.controller || (!station?.transitTiles && !station?.deliveryPosition)
+            || creep.spawning || (creep.memory.role !== "carrier" && creep.memory.role !== "outerHarvestEnergyCarrier")) return false;
+        const traffic = pro.getTransitTiles(room);
+        const delivery = station.deliveryPosition && pro.getDeliveryPosition(room);
+        const approach = delivery && pro.getDeliveryApproach(room, delivery);
+        const pos = creep.pos;
+        if (!((traffic ? traffic.has(pos.x + ":" + pos.y) : false)
+            || (delivery && pos.isEqualTo(delivery)) || (approach && pos.isEqualTo(approach)))) return false;
+        if (creep.memory.dontPullMe) creep.memory.dontPullMe = false;
+        if (creep.memory.tasks?.length !== 0 || creep.fatigue > 0
+            || (creep.memory.role === "outerHarvestEnergyCarrier" && !creep.storeEmpty())) return false;
+        return pro.parkOffControllerLane(creep, traffic, delivery, approach);
+    },
+
+    /** 把挡在控制器通道上的爬停到旁边空格（优先道路/升级范围内低代价格）。 */
+    parkOffControllerLane(creep: any, traffic: Set<string> | undefined, delivery: any, approach: any): boolean {
+        const room = creep.room;
+        const tileKey = (p: any): string => p.x + ":" + p.y;
+        const deliveryKey = delivery && tileKey(delivery);
+        const approachKey = approach && tileKey(approach);
+        const isLane = (key: string): boolean => (traffic ? traffic.has(key) : false) || key === deliveryKey || key === approachKey;
+        const reserved = getUpgradeReservations(room, room.controller, delivery, approach);
+        const claimed: Set<string> = room._upgradeTrafficParking || (room._upgradeTrafficParking = new Set());
+        const sources = room.source;
+        const mineral = room.mineral?.pos;
+        const adjacent = (origin: any, onLane: boolean): any => {
+            let best: any;
+            let score = Infinity;
+            const laneSteps: any[] = [];
+            for (let dx = -1; dx <= 1; dx++) {
+                for (let dy = -1; dy <= 1; dy++) {
+                    const x = origin.x + dx;
+                    const y = origin.y + dy;
+                    const key = x + ":" + y;
+                    if ((!dx && !dy) || x < 1 || x > 48 || y < 1 || y > 48 || claimed.has(key)) continue;
+                    if (onLane) {
+                        if (!(traffic ? traffic.has(key) : false) || key === deliveryKey || key === approachKey
+                            || (x === creep.pos.x && y === creep.pos.y)) continue;
+                    } else if (isLane(key) || reserved[key]) continue;
+                    const p = new RoomPosition(x, y, room.name);
+                    if (!p.walkable(true) || p.lookFor(LOOK_POWER_CREEPS).length || p.lookFor(LOOK_CONSTRUCTION_SITES).length
+                        || sources?.some((s: any) => p.isEqualTo(s.pos)) || (mineral && p.isEqualTo(mineral))) continue;
+                    const structures = p.lookFor(LOOK_STRUCTURES);
+                    if (structures.some((o: any) => o.structureType === STRUCTURE_CONTAINER)) continue;
+                    if (onLane) {
+                        laneSteps.push(p);
+                    } else {
+                        const cost = (structures.some((o: any) => o.structureType === STRUCTURE_ROAD) ? 4 : 0)
+                            + (p.inRangeTo(room.controller, 3) ? 1 : 0);
+                        if (cost < score) {
+                            best = p;
+                            score = cost;
+                        }
+                    }
+                }
+            }
+            return onLane ? laneSteps : best;
+        };
+        let step = adjacent(creep.pos, false);
+        let turnout = step;
+        if (!step) {
+            // At a one-wide loading point, advance one free lane square only
+            // if a free turnout is available beside it. Never start a search.
+            for (const next of adjacent(creep.pos, true)) {
+                turnout = adjacent(next, false);
+                if (turnout) {
+                    step = next;
+                    break;
+                }
+            }
+        }
+        // BetterMove's adjacent range:0 fast path records this step (so a
+        // later swap won't overwrite it) without calling PathFinder.
+        if (!step || creep.moveTo(step, { range: 0, ignoreCreeps: false }) !== OK) return false;
+        claimed.add(tileKey(step));
+        claimed.add(tileKey(turnout));
+        return true;
+    },
+});
