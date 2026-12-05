@@ -78,7 +78,7 @@ src/
    - [x] `manager_crossShard` → `managers/crossShard.ts`（InterShardMemory 邮箱、5 阶段状态机）
    - [ ] `manager_planner`(1203)——**进行中**：
      - [x] 第 1 段：缓存结构 + init/dismiss + `getBlockPutAbleCnt`
-     - [ ] 第 2 段：`computeBlock`（地形插值/区块切分/出口距离）
+     - [x] 第 2 段：`computeBlock`（地形插值/区块切分/出口距离/合并小块）
      - [ ] 第 3 段：`computeManor`（放置 storage/lab/塔/extension 与 structMap 输出）
    - [ ] `manager_autoPlanner`(825)
 5. **stations**：`station_defense`、`station_sources`、`station_minetral`、`station_hive`、

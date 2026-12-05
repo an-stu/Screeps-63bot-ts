@@ -73,6 +73,7 @@ declare namespace WebAssembly {
  */
 declare var Logger: any;
 declare var Utils: any;
+declare var minPlaneCnt: number;
 declare var ROLE_PRIORITY: { [role: string]: number };
 declare var ROLE_PRIORITY_ALLOWED: (role: string) => boolean;
 declare var SPECIAL_ROOM: Set<string>;

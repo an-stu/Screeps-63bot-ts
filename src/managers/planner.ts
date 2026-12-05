@@ -183,6 +183,312 @@ const managerPlanner = {
         AllCacheMap[tarRoot] = AllCacheList;
         return [putAbleCacheMap[tarRoot], AllCacheMap[tarRoot]];
     },
+
+    /**
+     * 预处理整房：地形可走性、近墙距离、出口距离、区块切分与合并。
+     *
+     * 步骤：
+     *   1. 地形 -> roomWalkable；
+     *   2. 从墙 BFS 得到 nearWall（到最近墙的距离）；
+     *   3. 边界 1 格内标记为墙（不能封口）；
+     *   4. 为 controller/mineral/source 预留 container/link/extractor 位置；
+     *   5. 拉普拉斯插值得到 nearWallWithInterpolation（用于评估“靠墙程度”）；
+     *   6. 从出口 BFS 得到 routeDistance，作为区块切分的起点顺序；
+     *   7. 以“沿插值下降”为规则 DFS 切块，再按可放置指标合并小块。
+     *
+     * @returns [unionFind, sizeMap, roomWalkable, nearWall, putAbleCacheMap, allCacheMap]
+     */
+    computeBlock(roomName: string, blocked?: any): any[] {
+        const walkable: any = roomWalkable;
+        const visitedA: any = visited;
+        const nearWallA: any = nearWall;
+        const routeDistanceA: any = routeDistance;
+        const roomObjectCacheA: any = roomObjectCache;
+        const nearWallWI: any = nearWallWithInterpolation;
+        const interpolationA: any = interpolation;
+        const queMinA: any = queMin;
+        const queMin2A: any = queMin2;
+        const startPointA: any = startPoint;
+        const unionFindA: any = unionFind;
+        const objectsA = objects;
+        const visual = new RoomVisual(roomName);
+
+        walkable.initRoomTerrainWalkAble(roomName);
+
+        // 计算距离山体要多远
+        walkable.forEach((x: number, y: number, val: number) => {
+            if (!val) { queMinA.push(NewNode(0, x, y)); visitedA.set(x, y, 1); }
+        });
+        queMinA.whileNoEmpty((nd: any) => {
+            walkable.for4Direction((x: number, y: number, val: number) => {
+                if (!visitedA.exec(x, y, 1) && val) {
+                    queMinA.push(NewNode(nd.k + 1, x, y));
+                }
+            }, nd.x, nd.y);
+            nearWallA.exec(nd.x, nd.y, nd.k);
+        });
+
+        // 距离出口一格不能放墙
+        walkable.forBorder((x: number, y: number, val: number) => {
+            if (val) {
+                walkable.forNear((x1: number, y1: number, val1: number) => {
+                    if (val1) {
+                        nearWallA.set(x1, y1, 50);
+                        queMinA.push(NewNode(0, x1, y1));
+                    }
+                }, x, y);
+                queMinA.push(NewNode(0, x, y));
+                nearWallA.set(x, y, 50);
+            }
+        });
+
+        const roomPutAble: any = routeDistanceA;
+        roomPutAble.initRoomTerrainWalkAble(roomName);
+        walkable.forBorder((x: number, y: number, val: number) => {
+            if (val) {
+                walkable.forNear((x1: number, y1: number, val1: number) => {
+                    if (val1) roomPutAble.set(x1, y1, 0);
+                }, x, y);
+                roomPutAble.set(x, y, 0);
+            }
+        });
+
+        // 计算 controller/mineral/source 附近可以放 container/link 的格子
+        const getObjectPos = function (x: number, y: number, struct: string): [number, number] {
+            let put = false;
+            let finalX = 0;
+            let finalY = 0;
+            roomPutAble.for4Direction((x1: number, y1: number, val: number) => {
+                if (val && !put && !roomObjectCacheA.get(x1, y1)) {
+                    finalX = x1; finalY = y1; put = true;
+                }
+            }, x, y);
+            roomPutAble.forNear((x1: number, y1: number, val: number) => {
+                if (val && !put && !roomObjectCacheA.get(x1, y1)) {
+                    finalX = x1; finalY = y1; put = true;
+                }
+            }, x, y);
+            roomObjectCacheA.set(finalX, finalY, struct);
+            return [finalX, finalY];
+        };
+        for (let i = 0; i < objectsA.length; i++) {
+            const pos = objectsA[i];
+            // container 位置
+            const p = getObjectPos(pos.x, pos.y, "container");
+            // link 位置（mineral 不配 link，改记 extractor）
+            if (i != 1) {
+                const linkPos = getObjectPos(p[0], p[1], "link");
+                roomObjectCacheA.link = roomObjectCacheA.link || [];
+                roomObjectCacheA.link.push(linkPos);
+            } else {
+                roomObjectCacheA.extractor = [[pos.x, pos.y]];
+            }
+            roomObjectCacheA.container = roomObjectCacheA.container || [];
+            if (i != 1) roomObjectCacheA.container.unshift(p);
+            else roomObjectCacheA.container.push(p);
+        }
+
+        // 拉普拉斯插值：把 nearWall 平滑成 nearWallWithInterpolation
+        nearWallA.forEach((x: number, y: number, val: number) => {
+            let value = -4 * val;
+            nearWallA.for4Direction((x1: number, y1: number, val1: number) => { value += val1; }, x, y);
+            interpolationA.set(x, y, value);
+            if (value > 0) value = 0;
+            if (val && walkable.get(x, y)) nearWallWI.set(x, y, val + value * 0.1);
+        });
+
+        if (blocked) {
+            blocked.forEach((x: number, y: number, val: number) => {
+                if (val) nearWallWI.set(x, y, 0);
+            });
+        }
+
+        // 计算距离出口多远
+        visitedA.init();
+        routeDistanceA.init();
+        queMinA.whileNoEmpty((nd: any) => {
+            walkable.forNear((x: number, y: number, val: number) => {
+                if (!visitedA.exec(x, y, 1) && val) {
+                    queMinA.push(NewNode(nd.k + 1, x, y));
+                }
+            }, nd.x, nd.y);
+            routeDistanceA.set(nd.x, nd.y, nd.k);
+        });
+
+        // 按到出口的距离排序，作为分块起点
+        routeDistanceA.forEach((x: number, y: number, val: number) => {
+            if (!walkable.get(x, y)) return;
+            if (val) startPointA.push(NewNode(-val, x, y));
+        });
+
+        const sizeMap: { [root: number]: number } = {};
+        const posSeqMap: { [root: number]: number[] } = {};
+
+        // 分块
+        visitedA.init();
+        for (let i = 0; i < 2500; i++) {
+            if (startPointA.isEmpty()) break;
+            let cnt = 0;
+            const nd = startPointA.pop();
+            const currentPos = nd.x * 50 + nd.y;
+            if (blocked && blocked.get(nd.x, nd.y)) {
+                unionFindA.union(currentPos, 0);
+                continue;
+            }
+            const posSeq: number[] = [];
+
+            // 沿插值下降方向 DFS（同列/同行）
+            const dfsFindDown = function (roomArray: any, x: number, y: number): void {
+                const currentValue = roomArray.get(x, y);
+                if (!visitedA.exec(x, y, 1)) {
+                    roomArray.for4Direction((x1: number, y1: number, val: number) => {
+                        if (val && (x1 == x || y1 == y) && val < currentValue) {
+                            dfsFindDown(roomArray, x1, y1);
+                        }
+                    }, x, y);
+                    const pos = x * 50 + y;
+                    if (unionFindA.find(pos) && unionFindA.find(currentPos) && (!blocked || !blocked.get(x, y))) {
+                        unionFindA.union(currentPos, pos);
+                        posSeq.push(pos);
+                        cnt++;
+                    } else if (blocked) unionFindA.union(pos, 0);
+                }
+            };
+
+            // 先往高点爬，再下降到低点
+            const dfsFindUp = function (roomArray: any, x: number, y: number): void {
+                const currentValue = roomArray.get(x, y);
+                if (!visitedA.exec(x, y, 1)) {
+                    roomArray.forNear((x1: number, y1: number, val: number) => {
+                        if (val > currentValue && currentValue < 6) {
+                            dfsFindUp(roomArray, x1, y1);
+                        } else if (val && val < currentValue) {
+                            dfsFindDown(roomArray, x1, y1);
+                        }
+                    }, x, y);
+                    const pos = x * 50 + y;
+                    if (unionFindA.find(pos) && unionFindA.find(currentPos) && (!blocked || !blocked.get(x, y))) {
+                        unionFindA.union(currentPos, pos);
+                        posSeq.push(pos);
+                        cnt++;
+                    } else if (blocked) unionFindA.union(pos, 0);
+                }
+            };
+
+            dfsFindUp(nearWallWI, nd.x, nd.y);
+
+            // 记录每一块的位置和大小，以并查集根节点作为记录点
+            if (cnt > 0) {
+                const pos = unionFindA.find(currentPos);
+                queMinA.push(NewNode(cnt, 0, 0, pos));
+                sizeMap[pos] = cnt;
+                posSeqMap[pos] = posSeq;
+            }
+        }
+
+        // 将出口附近的块删掉（出口区不能放核心建筑）
+        walkable.forBorder((x: number, y: number, val: number) => {
+            if (val) {
+                walkable.forNear((x1: number, y1: number, val1: number) => {
+                    if (val1) {
+                        const pos = unionFindA.find(x1 * 50 + y1);
+                        if (sizeMap[pos]) delete sizeMap[pos];
+                    }
+                }, x, y);
+                const pos = unionFindA.find(x * 50 + y);
+                if (sizeMap[pos]) delete sizeMap[pos];
+            }
+        });
+        delete sizeMap[0];
+
+        const putAbleCacheMap: { [root: number]: any[] } = {};
+        const allCacheMap: { [root: number]: any[] } = {};
+
+        // 合并小块成大块
+        queMinA.whileNoEmpty((nd: any) => {
+            const pos = nd.v;
+            if (nd.k != sizeMap[pos]) return; // 已经被合并了
+
+            visitedA.init();
+            const nearCntMap: { [root: number]: number } = {};
+            let allNearCnt = 0;
+
+            // 搜索附近的块
+            posSeqMap[pos].forEach((e: number) => {
+                const y = e % 50;
+                const x = ((e - y) / 50);
+                walkable.forNear((x1: number, y1: number, val: number) => {
+                    if (val && !visitedA.exec(x1, y1, 1)) {
+                        const currentPos = unionFindA.find(x1 * 50 + y1);
+                        if (currentPos == pos) return;
+                        allNearCnt += 1;
+                        const currentSize = sizeMap[currentPos];
+                        if (currentSize < 300) {
+                            nearCntMap[currentPos] = (nearCntMap[currentPos] || 0) + 1;
+                        }
+                    }
+                }, x, y);
+            });
+
+            let targetPos: any = undefined;
+            let nearCnt = 0;
+            let maxRatio = 0;
+
+            // 找出合并附近最优的块（按 邻接数 / sqrt(较小块) 的比值）
+            _.keys(nearCntMap).forEach((currentPos: string) => {
+                const currentRatio = nearCntMap[currentPos as any] / Math.sqrt(Math.min(sizeMap[currentPos as any], nd.k));
+                if (currentRatio == maxRatio ? sizeMap[currentPos as any] < sizeMap[targetPos] : currentRatio > maxRatio) {
+                    targetPos = currentPos;
+                    maxRatio = currentRatio;
+                    nearCnt = nearCntMap[currentPos as any];
+                }
+            });
+            _.keys(nearCntMap).forEach((currentPos: string) => {
+                if (nearCnt < nearCntMap[currentPos as any]) {
+                    targetPos = currentPos;
+                    nearCnt = nearCntMap[currentPos as any];
+                }
+            });
+            const minSize = sizeMap[targetPos];
+            const cnt = nd.k + minSize;
+
+            let targetBlockPutAbleCnt = 0;
+            let ndkBlockPutAbleCnt = 0;
+            if (minSize > minPlaneCnt) {
+                targetBlockPutAbleCnt = (managerPlanner.getBlockPutAbleCnt(walkable, visitedA, queMin2A, unionFindA, targetPos, putAbleCacheMap, allCacheMap) as any)[0].length;
+            }
+            if (nd.k > minPlaneCnt) {
+                ndkBlockPutAbleCnt = (managerPlanner.getBlockPutAbleCnt(walkable, visitedA, queMin2A, unionFindA, nd.v, putAbleCacheMap, allCacheMap) as any)[0].length;
+            }
+
+            // 合并：两个块都还不够放核心建筑时合并，直到够大
+            if (targetPos && Math.max(targetBlockPutAbleCnt, ndkBlockPutAbleCnt) < minPlaneCnt) {
+                unionFindA.union(pos, targetPos);
+                nd.v = unionFindA.find(pos);
+
+                if (pos != nd.v) delete sizeMap[pos];
+                else delete sizeMap[targetPos];
+
+                nd.k = cnt;
+                sizeMap[nd.v] = cnt;
+                posSeqMap[nd.v] = posSeqMap[targetPos].concat(posSeqMap[pos]);
+                delete putAbleCacheMap[nd.v];
+                delete putAbleCacheMap[targetPos];
+                if (pos != nd.v) delete posSeqMap[pos];
+                else delete posSeqMap[targetPos];
+                queMinA.push(NewNode(nd.k, nd.x, nd.y, nd.v));
+            }
+        });
+
+        // 调试可视化：每个区块一种颜色
+        walkable.forEach((x: number, y: number, val: number) => {
+            if (val > 0 && sizeMap[unionFindA.find(x * 50 + y)] > 0) {
+                visual.circle(x, y, { fill: HelperVisual.randomColor(unionFindA.find(x * 50 + y)), radius: 0.5, opacity: 0.15 });
+            }
+        });
+
+        return [unionFindA, sizeMap, walkable, nearWallA, putAbleCacheMap, allCacheMap];
+    },
 };
 
 global.ManagerPlanner = managerPlanner;
