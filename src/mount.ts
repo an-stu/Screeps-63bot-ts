@@ -42,6 +42,9 @@ import "./stations/lab";
 import "./stations/upgrade";
 import "./managers/missions";
 import "./managers/crossShard";
+// 策略层（按原 main_mount.js 的加载顺序，后续模块继续往下追加）
+import "./strategies/scouter";
+import "./strategies/factoryPowerCreep";
 
 
 global.isSaveCpu = Game.shard.name === SAVE_CPU_SHARD;

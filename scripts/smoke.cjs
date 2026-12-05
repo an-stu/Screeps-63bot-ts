@@ -461,4 +461,8 @@ if (typeof sandbox.global.StationUpgrade.trySpawnUpgrader !== "function") throw 
 if (typeof sandbox.Creep.prototype.upgradeKeeper !== "function") throw new Error("upgradeKeeper 缺失");
 if (sandbox.global.StationUpgrade.upgraderCoverageCount({ creeps: () => [] }) !== 0) throw new Error("upgraderCoverageCount 错误");
 
+void 0;
+if (typeof sandbox.global.StrategyScouter.exec !== "function") throw new Error("StrategyScouter 缺失");
+if (typeof sandbox.global.StrategyFactoryPowerCreep.execRoom !== "function") throw new Error("StrategyFactoryPowerCreep 缺失");
+
 console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition/PowerCreep/Creep/Managers/Missions/CrossShard/Planner/AutoPlanner/Stations/Hive/Observer ready");
