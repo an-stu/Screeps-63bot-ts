@@ -449,4 +449,10 @@ if (typeof sandbox.global.StationLab.exec !== "function") throw new Error("Stati
 if (!Array.isArray(sandbox.global.LAB_REACTIONS_KEYS) || !sandbox.global.LAB_REACTIONS_KEYS.length) throw new Error("LAB_REACTIONS_KEYS 缺失");
 if (!sandbox.global.BOOST_RES || typeof sandbox.global.BOOST_RES !== "object") throw new Error("BOOST_RES 缺失");
 
+void 0;
+if (typeof sandbox.global.StationDefense.checkSafeMode !== "function") throw new Error("StationDefense 缺失");
+if (sandbox.global.StationDefense.repairWallEnergyFloor !== 100000) throw new Error("repairWallEnergyFloor 错误");
+if (sandbox.global.StationDefense.inSafeZone({ name: "W1N1" }, { x: 1, y: 1 }) !== false) throw new Error("inSafeZone 非特殊房应为 false");
+if (typeof sandbox.global.StationDefense.safeZoneTick !== "function") throw new Error("safeZoneTick 缺失");
+
 console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition/PowerCreep/Creep/Managers/Missions/CrossShard/Planner/AutoPlanner/Stations/Hive/Observer ready");

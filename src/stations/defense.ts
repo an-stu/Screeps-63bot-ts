@@ -168,6 +168,11 @@ Creep.prototype.repairWall = function (this: any): void {
     }
 };
 
+/** 移动被安全区拦截时返回的错误码（兼容旧环境无 ERR_NO_PATH）。 */
+function blockedMoveCode(): number {
+    return typeof ERR_NO_PATH === "undefined" ? -2 : ERR_NO_PATH;
+}
+
 /** 是否是平民角色（警戒时需要回撤到 safeZone）。 */
 function isCivilian(creep: any): boolean {
     return !!(creep && creep.memory && SAFE_ZONE_CIVILIAN_ROLES.has(creep.memory.role));
@@ -581,3 +586,446 @@ Object.defineProperty(pro, "repairWallEnergyFloor", {
 pro.needRepairWallMap = pro.needRepairWallMap || {};
 
 export { pro as stationDefense };
+
+Object.assign(pro, {
+    /**
+     * 修墙工编制上限。
+     *
+     * 能量不足 → **一只都不派**（见 repairWallEnergyFloor 的推导）；Rampart work
+     * is intentionally sparse near the target. Once a wall reaches the 99.9%
+     * maintenance threshold, no replacement is made; the remaining worker
+     * expires naturally and a later small deficit starts one new maintenance
+     * worker. This avoids permanent repair traffic just to keep RCL8 ramparts
+     * near 300M hits.
+     */
+    getRepairWorkerLimit(room: any): number {
+        if (!pro.repairWallAffordable(room)) return 0;
+        const energy = room.storage ? (room.storage.store[RESOURCE_ENERGY] || 0) : 0;
+        const head = pro.needRepairWallMap[room.name];
+        const wall: any = head && Game.getObjectById(head.head());
+        const target = pro.wallHitsTarget(room);
+        const special = specialDefenseConfig(room);
+        if (special) {
+            if (!wall || !target) return 1;
+            // 核弹抢修期间（核弹墙未达标）：修墙工多两只；upgrader 完全不受影响。
+            const nukeExtra = pro.nukeRepairActive(room) ? 2 : 0;
+            // 警戒期间 spawn 要同时补 carrier 和修墙工：修墙编制降到 2 只，
+            // 其余 spawn 窗口留给 carrier（用户 2026-12-03）。
+            if (safeZoneAlertActive(room, room.name)) return 2 + nukeExtra;
+            // 用户 2026-12-03：数量走普通公式（缺口大 2 / 平时 1），不再特批 4 只。
+            return (wall.hits < target * 0.6 ? 2 : 1) + nukeExtra;
+        }
+        if (!wall || !target || energy < 1000000) return 1;
+        // Two workers are reserved for a material defensive deficit, never
+        // merely because the storage is large. Three are construction-only.
+        return wall.hits < target * 0.6 ? 2 : 1;
+    },
+
+    /**
+     * 「本房有墙要修」（生产侧，带能量闸）。
+     *
+     * ⚠️ 修墙阈值只控制生产、不控制动作（用户 2026-11-07：「要么别 spawn
+     * 要么正常工作」）：穷房不许开启修墙战役；已经出生的 worker 只看墙是否
+     * 低于目标，storage 中途跌穿也不再打断它。
+     */
+    needBuildWall(room: any): boolean {
+        if (!pro.repairWallAffordable(room)) return false;
+        const head = pro.needRepairWallMap[room.name];
+        if (!head) return false;
+        const wall: any = Game.getObjectById(head.head());
+        const target = pro.wallHitsTarget(room);
+        return !!(wall && (wall.hits < target * 0.999
+            || (isSaveCpu && Game.cpu.bucket > 8000 && (room.level as number) == 8 && wall.hits < pro.HitsCPUSave)));
+    },
+
+    /** 动作侧：**没有能量闸**（见 needBuildWall 说明）。 */
+    needBuildWallWorkerFree(room: any): boolean {
+        const head = pro.needRepairWallMap[room.name];
+        if (!head) return false;
+        const wall: any = Game.getObjectById(head.head());
+        return !!(wall && wall.hits < pro.wallHitsTarget(room));
+    },
+
+    /**
+     * 修墙站位：优先选 rampart **朝主房一侧**、且在 repair 范围 3 内的格子。
+     *
+     * 用户 2026-11-30：W31N51 的修墙工从北侧外围绕到 (45,28) 的 rampart，
+     * 停在墙外修。moveTo(obj,{range:3}) 只保证距离，不保证方向；这里用
+     * storage/controller 作为「主房侧」参照，已经在主房侧的爬不再折腾。
+     */
+    repairWallApproachPos(creep: any, obj: any): RoomPosition | null {
+        if (!creep || !creep.pos || !obj || !obj.pos) return null;
+        if (obj.structureType !== STRUCTURE_RAMPART) return null;
+        const room = obj.room;
+        const base = room && (room.storage && room.storage.pos ? room.storage : room.controller);
+        if (!base || !base.pos) return null;
+        const safeInfo = safeZoneForCreep(creep);
+        const useSafeZone = !!(safeInfo && safeInfo.roomName === obj.pos.roomName
+            && safeInfo.cfg && safeInfo.cfg.safeZone && pro.inSafeZone(room, obj.pos));
+        const objDist = obj.pos.getRangeTo(base.pos);
+        // 已经比墙更靠近主房：就在这一侧修，不再为「换边」乱走。
+        if (creep.pos.getRangeTo(base.pos) < objDist
+            && (!useSafeZone || creep.pos.getRangeTo(obj.pos) <= 3)) return null;
+        const key = obj.id || (obj.pos.roomName + ":" + obj.pos.x + ":" + obj.pos.y);
+        const cached = creep.memory && creep.memory.repairWallStand;
+        if (cached && cached.key === key) {
+            const cachedPos = new RoomPosition(cached.x, cached.y, obj.pos.roomName);
+            if (!useSafeZone || (pro.inSafeZone(room, cachedPos) && cachedPos.getRangeTo(base.pos) < objDist)) return cachedPos;
+        }
+        // 同一面 rampart 允许多只 worker，但站位要错开：避开队友已记住的工作格；
+        // 实在没有空位时才允许共用（用户 2026-12-03：尽量不同位置）。
+        let taken: Set<string> | null = null;
+        try {
+            const mateRoom = creep.room && typeof creep.room.creeps === "function" ? creep.room : room;
+            if (mateRoom && typeof mateRoom.creeps === "function") {
+                taken = new Set<string>();
+                for (const mate of mateRoom.creeps("worker", false)) {
+                    if (!mate || mate === creep || !mate.memory) continue;
+                    const stand = mate.memory.repairWallStand;
+                    if (stand && stand.key === key) taken.add(stand.x + ":" + stand.y);
+                }
+            }
+        } catch (e) {
+            taken = null;
+        }
+        let best: RoomPosition | undefined;
+        let bestScore = Infinity;
+        let fallback: RoomPosition | undefined;
+        let fallbackScore = Infinity;
+        for (let dx = -3; dx <= 3; dx++) {
+            for (let dy = -3; dy <= 3; dy++) {
+                if ((!dx && !dy) || Math.max(Math.abs(dx), Math.abs(dy)) > 3) continue;
+                const x = obj.pos.x + dx;
+                const y = obj.pos.y + dy;
+                if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+                const pos = new RoomPosition(x, y, obj.pos.roomName);
+                if (pos.getRangeTo(base.pos) >= objDist) continue;
+                if (useSafeZone && !pro.inSafeZone(room, pos)) continue;
+                if (typeof (pos as any).walkable == "function" && !(pos as any).walkable()) continue;
+                const score = pos.getRangeTo(base.pos) * 10 + creep.pos.getRangeTo(pos);
+                if (taken && taken.has(x + ":" + y)) {
+                    if (score < fallbackScore) {
+                        fallbackScore = score;
+                        fallback = pos;
+                    }
+                    continue;
+                }
+                if (score < bestScore) {
+                    bestScore = score;
+                    best = pos;
+                }
+            }
+        }
+        if (!best) best = fallback;
+        if (!best) return null;
+        if (creep.memory) creep.memory.repairWallStand = { key, x: best.x, y: best.y };
+        return best;
+    },
+
+    /**
+     * 目标不再去重（用户 2026-12-03）：允许几只 worker 同修一面 rampart，
+     * 各自保留自己的修墙任务与站位；此前的「同墙只留名字序第一只、其余改派/
+     * 等待」会在 W31N51 造成目标每 tick 互换 → 反复横跳。
+     */
+    repairWallClaim(creep: any, task: any): boolean {
+        if (creep && creep.memory && task && task.id) creep.memory.repairWallTarget = task.id;
+        return true;
+    },
+
+    /** 生成修墙任务（核弹期优先最危险的墙）。 */
+    generatorRepairTask(room: any, creep: any): any[] {
+        const map = pro.needRepairWallMap[room.name];
+        if (!map || !map.length) return [];
+        const target = pro.wallHitsTarget(room);
+        // 核弹在途：先修低 hits 墙 —— update() 已按「hits - 核弹打击值」升序排好，
+        // 头部即最危险的墙；每面墙修到保护阈值后从候选里移除，自然让位给下一面。
+        const nukes = roomNukes(room);
+        const candidates = map.map((id: string) => Game.getObjectById(id)).filter((w: any) => {
+            if (!w) return false;
+            const protect = nukes.length ? nukeProtectHits(w, nukes) : 0;
+            return w.hits < (protect || target);
+        }) as any[];
+        if (!candidates.length) return [];
+        // 优先沿用自己记住的墙（即使别人也在修），没有再做统一选择。
+        const current = creep && creep.memory && creep.memory.repairWallTarget;
+        let wall = current && candidates.find((w: any) => w.id === current);
+        // 但核弹期不许粘在圈外的旧墙（实测一只 worker 卡在 (45,28) 20.3M 的
+        // 普通墙上，中心 324k 的 storage rampart 没人修）。
+        if (wall && nukes.length && !nukeProtectHits(wall, nukes)) wall = null;
+        if (!wall) wall = candidates[0];
+        if (creep && creep.memory) creep.memory.repairWallTarget = wall.id;
+        return [UtilsTask.task(wall, "repairWall", "registerUsed")];
+    },
+
+    /**
+     * 建墙/镀金规划：按蓝图补 rampart/wall 工地，8 级后给重要建筑镀金。
+     * 每房每 tick 最多放一个工地（created 标记），避免一次把 10 个工地用光。
+     */
+    update(room: any): void {
+        if (!room.memory.structMap) return;
+        if (!room.storage) return;
+        if (!room.storage.my) return; // 4 级前什么都不做，防不住的
+        // 5 级不生成 rampart/wall（也不维护旧 rampart），6 级开始再建墙。
+        if ((room.level as number) < 6) {
+            delete pro.needRepairWallMap[room.name];
+            return;
+        }
+        let created = false;
+        const hasConSite = room.find(FIND_CONSTRUCTION_SITES).length > 0;
+        const needRepairs: any[] = [];
+
+        function createWallOrRampart(pos: RoomPosition, structType: string, force = false): any {
+            const existing = pos.lookFor(LOOK_STRUCTURES).filter((e: any) => e.structureType == structType).head();
+            if (!existing && (force || !hasConSite) && !created) {
+                if (OK == pos.createConstructionSite(structType as BuildableStructureConstant)) created = true;
+            }
+            if (existing) return existing;
+            return undefined;
+        }
+
+        for (const structs of [STRUCTURE_WALL, STRUCTURE_RAMPART]) {
+            if (room.memory.structMap[structs]) {
+                needRepairs.push(...Utils.decodePosArray(room.memory.structMap[structs]).map((e: any) =>
+                    createWallOrRampart(new RoomPosition(e.x, e.y, room.name), structs)));
+            }
+        }
+        if (created) return;
+        needRepairs.push(
+            ...room.controller.pos.nearPos(1)
+                .filter((e: RoomPosition) => !e.isTerrainWall())
+                .map((pos: RoomPosition) => createWallOrRampart(pos, STRUCTURE_RAMPART)));
+        if (created) return;
+
+        // 核弹在途：落点 5×5 内的重要建筑（含 lab/factory）立即补 rampart 工地
+        // —— 即便本房已有别的工地（常规镀金被 hasConSite 挡住）。同格主体工地
+        // （如工厂）建完后，这里下一 tick 自动补上。
+        const nukes = room.find(FIND_NUKES);
+        if (nukes.length) {
+            for (const p of nukeBlastRampartPositions(room, nukes)) {
+                if (created) break;
+                createWallOrRampart(new RoomPosition(p.x, p.y, room.name), STRUCTURE_RAMPART, true);
+            }
+            if (created) return;
+        }
+
+        // 8 级后开始给东西上镀金。塔保留在镀金清单里（用户 2026-12-04：塔在
+        // rampart 下能持续输出，战时防拆价值高，不需要为省维护费牺牲）。
+        // 只有「核弹补墙清单」去掉塔。
+        const rampartCover = [STRUCTURE_SPAWN, STRUCTURE_TERMINAL, STRUCTURE_STORAGE, STRUCTURE_TOWER,
+            STRUCTURE_POWER_SPAWN, STRUCTURE_FACTORY, STRUCTURE_NUKER, STRUCTURE_LAB];
+        const coverMap: any = {};
+        for (let i = 0; i < rampartCover.length; i++) coverMap[rampartCover[i]] = i + 1;
+        if ((room.level as number) >= 7) {
+            // 与 Tower.update 共享同一份每 tick 结构扫描缓存（getStructures）。
+            needRepairs.push(...room.getStructures().filter((e: any) => coverMap[e.structureType])
+                .sort((a: any, b: any) => coverMap[a.structureType] - coverMap[b.structureType])
+                .map((e: any) => createWallOrRampart(e.pos, STRUCTURE_RAMPART, true)));
+        }
+
+        const flat = needRepairs.flat().filter((e: any) => e);
+        const nukeHitsMap: any = {};
+        if (nukes.length) {
+            flat.forEach((e: any) => nukes.forEach((n: any) => {
+                if (e.hits != e.hitsMax) {
+                    if (e.pos.isEqualTo(n)) nukeHitsMap[e.id] = (nukeHitsMap[e.id] || 0) + 10000000;
+                    else if (e.pos.inRangeTo(n, 3)) nukeHitsMap[e.id] = (nukeHitsMap[e.id] || 0) + 5000000;
+                }
+            }));
+        }
+        pro.needRepairWallMap[room.name] = flat
+            .sort((a: any, b: any) => a.hits - (nukeHitsMap[a.id] || 0) - b.hits + (nukeHitsMap[b.id] || 0))
+            .map((e: any) => e.id);
+    },
+
+    /**
+     * 安全模式：只有“带 5 个以上 boosted HEAL 的玩家部队 + 本房已有损失”才开。
+     * NPC（Invader / Source Keeper）不拆建筑，永不触发；援建中的低级跨片房不自动开。
+     */
+    checkSafeMode(room: any, hostiles?: any[]): void {
+        // 援建中的低级跨 shard 房不自动开 safe mode：invader 不拆建筑，远程援建房
+        // 被 NPC 打也不值得消耗 safe mode（用户政策：低 RCL 只援建、少反应）。
+        if (Memory.crossShardBuilds && Memory.crossShardBuilds[room.name]) return;
+        const hostileList: any[] = hostiles || room.getHostileCreeps();
+        let dangerous = false;
+        for (const hostile of hostileList) {
+            const owner = hostile.owner && hostile.owner.username;
+            // NPC（Invader / Source Keeper）不拆建筑，永不触发 safe mode。
+            if (owner == "Invader" || owner == "Source Keeper") continue;
+            let boostedHeal = 0;
+            for (const part of hostile.body) {
+                if (part.type == HEAL && part.boost && ++boostedHeal >= 5) {
+                    dangerous = true;
+                    break;
+                }
+            }
+            if (dangerous) break;
+        }
+        if (!dangerous) return;
+        const MyRuinCnt = room.find(FIND_RUINS, {
+            filter: (e: any) => e.structure.owner && e.structure.owner.username == (room.controller.owner && room.controller.owner.username)
+                && e.structure.structureType != STRUCTURE_ROAD
+                && e.structure.structureType != STRUCTURE_CONTAINER
+                && e.structure.structureType != STRUCTURE_RAMPART
+                && e.structure.structureType != STRUCTURE_EXTRACTOR
+                && e.structure.structureType != STRUCTURE_LINK,
+        }).length;
+        if (!MyRuinCnt) return;
+        room.controller.activateSafeMode();
+    },
+});
+
+global.StationDefense = pro;
+
+// BetterMove (loaded before prototype_creep) normally serves its cached path and
+// calls the engine's captured move() internally. Install the narrow W31 guard
+// after it so in-zone civilians use native moveTo with a fresh fenced route, and
+// every public move intent is checked once more before it reaches the engine.
+if (!(Creep.prototype as any)._w31SafeZoneMoveWrapped) {
+    const optimizedMoveTo: any = Creep.prototype.moveTo;
+    const cachedMoveTo: any = (Creep.prototype as any).$moveTo;
+    const nativeMoveTo: any = (Creep.prototype as any).originMoveTo || optimizedMoveTo;
+    const nativeMove: any = Creep.prototype.move;
+    const nativePull: any = (Creep.prototype as any).pull;
+
+    function targetPosition(first: any, second: any, third: any, creep: any): any {
+        if (typeof first == "number") return { x: first, y: second, roomName: creep.room && creep.room.name };
+        return first && (first.pos || first);
+    }
+
+    // Memory task objects are plain {x,y,roomName} data, not live RoomObjects.
+    // The native moveTo rejects them with "serialized game object" — convert
+    // them (and id-only task objects) before crossing the runtime boundary.
+    function nativeTarget(first: any, second: any, third: any, creep: any): any {
+        const roomName = creep.room && creep.room.name;
+        if (typeof first == "number") return new RoomPosition(first, second, roomName);
+        if (!first) return first;
+        if (first.pos) return first;
+        if (Number.isInteger(first.x) && Number.isInteger(first.y)) {
+            return new RoomPosition(first.x, first.y, first.roomName || roomName);
+        }
+        if (first.id && Game.getObjectById) {
+            const live = Game.getObjectById(first.id);
+            if (live) return live;
+        }
+        return first;
+    }
+
+    function protectedOptions(options: any, info: any, currentRoomName: any, currentPos: any): any {
+        const opts = Object.assign({}, options || {});
+        const userCostCallback = opts.costCallback;
+        opts.costCallback = function (roomName: string, matrix: any): any {
+            const result = typeof userCostCallback == "function" ? userCostCallback(roomName, matrix) : matrix;
+            if (roomName !== info.roomName || result === false || currentRoomName !== info.roomName) return result;
+            const zone = info.cfg.safeZone;
+            const fenced = result && result.clone ? result.clone() : new PathFinder.CostMatrix();
+            const currentInside = isInZone(info, currentPos);
+            for (let y = 0; y < 50; y++) {
+                for (let x = 0; x < 50; x++) {
+                    const outside = x < zone.minX || x > zone.maxX || y < zone.minY || y > zone.maxY;
+                    if (!outside) continue;
+                    // Once inside, the whole exterior is forbidden. While
+                    // outside in W31, allow the freshly computed anchor route to
+                    // detour around obstacles, but price exterior tiles so the
+                    // pathfinder prefers inward progress. maxRooms=1 prevents
+                    // this trusted route from leaving the room.
+                    if (currentInside) fenced.set(x, y, 255);
+                    else if (x !== currentPos.x || y !== currentPos.y) {
+                        const existing = fenced.get(x, y);
+                        if (existing < 255) fenced.set(x, y, Math.max(existing, 20));
+                    }
+                }
+            }
+            return fenced;
+        };
+        opts.reusePath = 0;
+        return opts;
+    }
+
+    if (typeof nativeMoveTo === "function") {
+        (Creep.prototype as any).moveTo = function (this: any, first: any, second: any, third: any): any {
+            const info = safeZoneForCreep(this);
+            if (!info) return optimizedMoveTo.call(this, first, second, third);
+
+            const currentRoomName = (this.pos && this.pos.roomName) || (this.room && this.room.name);
+            const currentInside = currentRoomName === info.roomName && isInZone(info, this.pos);
+            const requestedPos = targetPosition(first, second, third, this);
+            const requestedInside = requestedPos
+                && (requestedPos.roomName || currentRoomName) === info.roomName
+                && requestedPos.x >= info.cfg.safeZone.minX && requestedPos.x <= info.cfg.safeZone.maxX
+                && requestedPos.y >= info.cfg.safeZone.minY && requestedPos.y <= info.cfg.safeZone.maxY;
+            const target = currentInside && requestedInside
+                ? nativeTarget(first, second, third, this)
+                : safeZoneAnchor(info);
+            const inputOptions = typeof first == "number" ? third : second;
+            const options = protectedOptions(inputOptions, info, currentRoomName, this.pos);
+            if (currentRoomName === info.roomName) options.maxRooms = 1;
+
+            // The prototype optimizer can reuse a cached path whose route was
+            // found before the alert. Use its original native entry point and
+            // also fence the emitted move() below as defense in depth.
+            if (!(Creep.prototype as any).originMoveTo && global.BetterMove
+                && global.BetterMove.creepPathCache) {
+                const cache = global.BetterMove.creepPathCache[this.name];
+                if (cache) {
+                    cache.path = undefined;
+                    cache.idx = 0;
+                }
+            }
+            const previousAuthorization = this._w31SafeMoveAuthorized;
+            this._w31SafeMoveAuthorized = true;
+            try {
+                return nativeMoveTo.call(this, target, options);
+            } finally {
+                this._w31SafeMoveAuthorized = previousAuthorization;
+            }
+        };
+    }
+
+    if (typeof cachedMoveTo === "function") {
+        // Combat modules intentionally call $moveTo to bypass the ordinary
+        // hotfix wrapper. Keep that behavior for them, but not for a civilian
+        // whose old cached route could leave W31's protected rectangle.
+        (Creep.prototype as any).$moveTo = function (this: any, first: any, second: any, third: any): any {
+            if (safeZoneForCreep(this)) return (Creep.prototype as any).moveTo.call(this, first, second, third);
+            return cachedMoveTo.call(this, first, second, third);
+        };
+    }
+
+    if (typeof nativeMove === "function") {
+        (Creep.prototype as any).move = function (this: any, direction: number): any {
+            const info = safeZoneForCreep(this);
+            if (!info) return nativeMove.apply(this, arguments as any);
+            const currentRoomName = (this.pos && this.pos.roomName) || (this.room && this.room.name);
+            if (currentRoomName !== info.roomName) {
+                return this._w31SafeMoveAuthorized ? nativeMove.apply(this, arguments as any) : blockedMoveCode();
+            }
+            const next = nextRoomPosition(this.pos, direction);
+            if (!next) return blockedMoveCode();
+            if (isInZone(info, this.pos)) {
+                if (!isInZone(info, next)) return blockedMoveCode();
+            } else {
+                // Outside the box only the moveTo wrapper may authorize a
+                // route: it rewrites the goal to the core anchor and limits a
+                // same-room retreat to maxRooms=1. Bare direct move() intents
+                // must make strict inward progress instead of wandering.
+                if (!isInZone(info, next) && !this._w31SafeMoveAuthorized) {
+                    const zone = info.cfg.safeZone;
+                    const distance = distanceToZone(zone, this.pos);
+                    const nextDistance = distanceToZone(zone, next);
+                    if (nextDistance >= distance) return blockedMoveCode();
+                }
+            }
+            return nativeMove.apply(this, arguments as any);
+        };
+    }
+
+    if (typeof nativePull === "function") {
+        (Creep.prototype as any).pull = function (this: any, target: any): any {
+            const actorInfo = safeZoneForCreep(this);
+            const targetInfo = target && safeZoneForCreep(target);
+            if (actorInfo || targetInfo) return typeof ERR_BUSY === "undefined" ? -4 : ERR_BUSY;
+            return nativePull.call(this, target);
+        };
+    }
+    (Creep.prototype as any)._w31SafeZoneMoveWrapped = true;
+}
