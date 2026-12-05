@@ -88,6 +88,7 @@ interface Room {
     _hiveTargetsCache?: any[];
     currentEnergyAvailable?: number;
     spawnedMap?: { [spawnId: string]: any };
+    dropUsed?: { [id: string]: any };
     spawnFailure?: boolean;
     _roadContainerWorkTiles?: Set<number>;
     getHostileCreeps(): Creep[];
@@ -187,6 +188,9 @@ interface Creep {
     /** hive 送能链（src/stations/hive.ts）。 */
     registerStationHiveCarryInRoom(): void;
     fillHive(): void;
+
+    /** 搬运链（src/stations/carry.ts）。 */
+    registerStationCarryDrop(): void;
 
     /** 矿物链（src/stations/mineral.ts）。 */
     registerStationMineral(): void;

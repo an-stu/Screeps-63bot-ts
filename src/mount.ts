@@ -35,6 +35,7 @@ import "./stations/tower";
 import "./stations/hive";
 import "./stations/observer";
 import "./stations/mineral";
+import "./stations/carry";
 import "./managers/missions";
 import "./managers/crossShard";
 

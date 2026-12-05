@@ -434,4 +434,8 @@ if (typeof sandbox.global.StationMineral.canMine !== "function") throw new Error
 if (sandbox.global.StationMineral.energyTooLowToMine(undefined) !== true) throw new Error("energyTooLowToMine(undefined) 应为 true");
 if (sandbox.global.StationMineral.energyTooLowToMine({}) !== false) throw new Error("无 storage 的房间不应被判定能量不足");
 
+void 0;
+if (typeof sandbox.global.StationCarry.generatorFillPowerSpawnTask !== "function") throw new Error("StationCarry 缺失");
+if (sandbox.global.STORE_OUT !== 2) throw new Error("STORE_* 常量错误");
+
 console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition/PowerCreep/Creep/Managers/Missions/CrossShard/Planner/AutoPlanner/Stations/Hive/Observer ready");

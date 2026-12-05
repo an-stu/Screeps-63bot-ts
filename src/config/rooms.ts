@@ -38,3 +38,6 @@ export const OBSERVER_AVOID_ROOMS: { [shard: string]: string[] } = {
 export function getObserverAvoidRooms(): Set<string> {
     return new Set(OBSERVER_AVOID_ROOMS[Game.shard.name] || []);
 }
+
+/** 默认的 power 烧制试点房（Memory.marketSettings.powerSpawnRoom 可覆盖，空串=关闭）。 */
+export const POWER_BURN_ROOM = "W32N56";
