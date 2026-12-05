@@ -194,6 +194,7 @@ interface Creep {
     registerStationSources(): void;
     registerStationSourcesCarryInRoom(): void;
     concatStationSources(): void;
+    harvestEnergyOuterKeeper(): void;
 
     /** 升级链（src/stations/upgrade.ts）。 */
     registerStationUpgrade(): void;

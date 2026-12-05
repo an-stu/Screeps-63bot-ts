@@ -434,3 +434,119 @@ Creep.prototype.concatStationSources = function (this: any): void {
     this.popTask();
     this.execLastTask();
 };
+
+/**
+ * 外矿能量 keeper：去程沿缓存路行军，到岗后站容器上挖矿。
+ *
+ * 撤离采用 Overmind 式（miner.flee + dropEnergy 的等价实现）：keeper 的命比
+ * 一包能量值钱 —— 敌对爬逼近 OUTER_KEEPER_FLEE_RANGE 且本房防守爬没有在
+ * OUTER_DEFENSE_GUARD_RADIUS 内接战时，朝主房方向撤并丢掉身上能量减重。
+ * 撤离方向 4 tick 复用一次：per-tick 的 flee PathFinder 实测把交战期 CPU 拉到
+ * 13.72/tick，keeper 十几只同时算会直接打爆 tick。
+ */
+Creep.prototype.harvestEnergyOuterKeeper = function (this: any): void {
+    const task = this.headTask();
+    if (task && global.StrategyOuterHarvest?.hasStopRemoteFlag?.(task.roomName)) {
+        return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
+    }
+    if (task && pro.outerRetreatCheck(task.roomName)) return pro.outerRetreatMove(this, true);
+    if (task.roomName != this.room.name) {
+        // 去程沿缓存路径走（路径方向 source→storage，去程是反向 -1），不脱离路线
+        const data = Memory.rooms[task.roomName] && Memory.rooms[task.roomName][pro.stationName]
+            && Memory.rooms[task.roomName][pro.stationName][task["id"]];
+        if (!pro.moveOuterCarrierOnRoad(this, task, data, -1)
+            && !pro.outerTransitHold(this, task.roomName)) this.goTo(task);
+        return;
+    }
+    const hunter = this.pos.findInRange(FIND_HOSTILE_CREEPS, OUTER_KEEPER_FLEE_RANGE)
+        .find(pro.outerHostileIsThreat);
+    if (hunter && !pro.defenseAllies(this.room).some((c: any) =>
+        c.memory.role == "outerHarvestDefenser" && c.pos.getRangeTo(hunter.pos) <= OUTER_DEFENSE_GUARD_RADIUS)) {
+        let fs = this.memory.fleeStep;
+        if (!fs || Game.time - fs.t >= 4 || (this.pos.x == fs.x && this.pos.y == fs.y)) {
+            const step = PathFinder.search(this.pos, { pos: hunter.pos, range: OUTER_KEEPER_FLEE_RANGE + 4 },
+                { flee: true, maxRooms: 1 }).path[0];
+            if (step) {
+                fs = this.memory.fleeStep = { x: step.x, y: step.y, t: Game.time };
+            } else {
+                delete this.memory.fleeStep;
+                fs = null;
+            }
+        }
+        if (this.store[RESOURCE_ENERGY] > 0 && fs) this.drop(RESOURCE_ENERGY);
+        if (fs) pro.defenseStep(this, new RoomPosition(fs.x, fs.y, this.room.name), 0);
+        return;
+    }
+
+    const source: any = Game.getObjectById(task["id"]);
+    const station = Memory.rooms[task.roomName]?.[pro.stationName]?.[task.id];
+    if (!station) return; // 可见矿房的站点刚初始化时，等待登记再工作。
+    const container: any = Game.getObjectById(station["container"]);
+    if (container && !container.pos.isEqualTo(this)) {
+        // Do not issue an exact-tile task when the outgoing keeper still
+        // occupies the container. The successor can approach the source
+        // normally so cleanup can hand over once it is in working range.
+        const occupied = container.pos.lookFor(LOOK_CREEPS).length > 0;
+        if (!occupied) {
+            this.addTask(UtilsTask.task(container, "concatStationSources"));
+            this.addTaskAndExec(UtilsTask.task(container, "goToPop"));
+            return;
+        }
+        if (source && !source.pos.isNearTo(this)) {
+            this.moveTo(source, { range: 1, reusePath: 15 });
+            return;
+        }
+    } else if (source && !source.pos.isNearTo(this)) {
+        this.addTask(UtilsTask.task(source, "concatStationSources"));
+        this.addTaskAndExec(UtilsTask.task(source, "goToNearPop"));
+        return;
+    }
+    if (task.keeperArrivalPending && source) pro.recordKeeperArrival(this, task, station);
+
+    // **容器满了就别挖**（2026-11-12，与主房 harvestEnergyKeeper 的
+    // harvestSinkFree 同源 —— 那条闸 0.78.234 只加在主房，外矿这条漏了）。
+    //
+    // 外矿 keeper 站在矿点容器上挖矿，产出先落进脚下容器；容器顶满之后每一 tick
+    // 的产量直接掉在地上按 0.5%/tick 衰减。实测 W26N59 (29,5)：容器 2000/2000
+    // 期间，源 (29,4) 仍以 10.3/tick 下降，同格地面堆 2,728→2,840 上涨 ——
+    // 这段产量是纯损失。判据只看「这一 tick 的溢出有没有地方去」：自己身上有余量、
+    // 或脚下容器还有余量，任一成立就照常挖。外矿不判 link：外矿房没有
+    // stationUpgrade 记忆，link 永不转出，把「link 没满」算成 sink 等于恒真。
+    const harvestSinkFree = this.store.getFreeCapacity(RESOURCE_ENERGY) > 0
+        || !!(container && container.store.getFreeCapacity(RESOURCE_ENERGY) > 0);
+    if (source && harvestSinkFree
+        && (source.energy + 100) / source.energyCapacity > (source.ticksToRegeneration || 300) / 300 && source.energy) {
+        this.harvest(source);
+    }
+    // 站在容器上挖矿：store 满后的溢出能量自动进入脚下容器，无需 transfer；
+    // 容器也满时溢出直接掉地（所以上面那道闸必须存在）。若容器被占只能站旁边，
+    // 则仍手动 transfer 兜底，避免能量滞留 keeper 身上/掉地上。
+    if (container && this.store[RESOURCE_ENERGY] > 0) {
+        if (container.hits < container.hitsMax * 0.95 && this.ticksToLive % 3 == 0) {
+            this.repair(container);
+        }
+        if (!this.pos.isEqualTo(container)) {
+            this.transfer(container, RESOURCE_ENERGY);
+        }
+    }
+    if (!container) pro.ensureOuterKeeperContainerSite(this, source);
+    if (this.store.getFreeCapacity(RESOURCE_ENERGY) < this.getPartCnt(WORK) * 2) {
+        const constructionSite = this.room.constructionSite
+            ? this.room.constructionSite.filter((e: any) => e.pos.isNearTo(this)).head() : undefined;
+        if (constructionSite) this.build(constructionSite);
+    }
+
+    if (container && (global.taskDispatchThrottle === false || this.ticksToLive % 7 < 2)) {
+        // 捡起掉落的能量 / 尸体能量，再转进容器
+        const dropEnergy = this.pos.lookFor(LOOK_ENERGY).head();
+        if (dropEnergy) {
+            this.pickup(dropEnergy);
+            this.transfer(container, RESOURCE_ENERGY);
+        }
+        const tombstone = this.pos.lookFor(LOOK_TOMBSTONES).head();
+        if (tombstone) {
+            this.withdraw(tombstone, RESOURCE_ENERGY);
+            this.transfer(container, RESOURCE_ENERGY);
+        }
+    }
+};
