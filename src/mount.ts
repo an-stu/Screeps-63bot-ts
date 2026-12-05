@@ -15,6 +15,7 @@ import "./helpers/roomResource";
 import "./helpers/visual";
 import "./helpers/consoleDashboard";
 import "./helpers/error";
+import "./core/structureCache";
 import "./core/utils";
 import "./core/utilsTask";
 

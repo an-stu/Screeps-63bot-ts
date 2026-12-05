@@ -37,6 +37,11 @@ declare const RESOURCE_CPU_UNLOCK: string;
  */
 interface Room {
     my: boolean;
+    level?: number;
+    /** 由 core/structureCache.ts 提供。 */
+    mass_stores?: any[];
+    getStructures(): any[];
+    update(type?: string): void;
     /** @types/screeps 3.x 未收录的后期 API。 */
     factory?: StructureFactory;
     labs?: StructureLab[];

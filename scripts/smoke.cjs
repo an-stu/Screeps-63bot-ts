@@ -48,6 +48,7 @@ const sandbox = {
         }
         throw new Error(`bundle 不应在冒烟测试中 require ${name}`);
     },
+    Room: class Room {},
     RoomVisual: class RoomVisual {
         constructor(name) { this.name = name; this.calls = 0; }
         text() { this.calls++; }
@@ -65,8 +66,35 @@ const sandbox = {
     // Screeps 运行时常量（冒烟测试用到的部分）
     BODYPART_COST: { move: 50, work: 100, carry: 50, attack: 80, ranged_attack: 150, heal: 250, claim: 600, tough: 10 },
     STRUCTURE_CONTAINER: "container",
+    RESOURCES_ALL: ["energy", "power", "ops", "U", "L", "K", "Z", "X", "O", "H", "G"],
     OK: 0,
     FIND_HOSTILE_CREEPS: 2,
+    STRUCTURE_SPAWN: "spawn",
+    STRUCTURE_EXTENSION: "extension",
+    STRUCTURE_ROAD: "road",
+    STRUCTURE_WALL: "constructedWall",
+    STRUCTURE_RAMPART: "rampart",
+    STRUCTURE_KEEPER_LAIR: "keeperLair",
+    STRUCTURE_PORTAL: "portal",
+    STRUCTURE_LINK: "link",
+    STRUCTURE_TOWER: "tower",
+    STRUCTURE_LAB: "lab",
+    STRUCTURE_CONTAINER: "container",
+    STRUCTURE_POWER_BANK: "powerBank",
+    STRUCTURE_OBSERVER: "observer",
+    STRUCTURE_POWER_SPAWN: "powerSpawn",
+    STRUCTURE_EXTRACTOR: "extractor",
+    STRUCTURE_NUKER: "nuker",
+    STRUCTURE_FACTORY: "factory",
+    STRUCTURE_INVADER_CORE: "invaderCore",
+    STRUCTURE_TERMINAL: "terminal",
+    STRUCTURE_STORAGE: "storage",
+    LOOK_MINERALS: "mineral",
+    LOOK_SOURCES: "source",
+    LOOK_DEPOSITS: "deposit",
+    LOOK_CONSTRUCTION_SITES: "constructionSite",
+    FIND_STRUCTURES: 5,
+    FIND_MINERALS: 6,
     FIND_CREEPS: 1,
     RESOURCE_ENERGY: "energy",
     RESOURCE_POWER: "power",
@@ -215,4 +243,22 @@ if (okRoom !== "dashboard rendered: W1N1") throw new Error("dash(room) 返回错
 if (typeof sandbox.global.dash.help !== "string") throw new Error("dash.help 缺失");
 if (!sandbox.global.ConsoleDashboard) throw new Error("global.ConsoleDashboard 未挂载");
 
-console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard ready");
+// 建筑缓存：Room.prototype 的 my/level/mass_stores/资源总量 getter
+const fakeRoom = Object.create(sandbox.Room.prototype);
+fakeRoom.name = "W1N1";
+fakeRoom.controller = { my: true, level: 7 };
+fakeRoom.storage = null;
+fakeRoom.terminal = null;
+fakeRoom.getStructures = () => [
+    { id: "a".repeat(24), structureType: "spawn" },
+    { id: "b".repeat(24), structureType: "extension" },
+];
+fakeRoom.lookForAtArea = () => [];
+fakeRoom.find = () => [];
+if (fakeRoom.my !== true) throw new Error("room.my 错误");
+if (fakeRoom.level !== 7) throw new Error("room.level 错误");
+if (!Array.isArray(fakeRoom.mass_stores) || fakeRoom.mass_stores.length !== 0) throw new Error("room.mass_stores 错误");
+if (fakeRoom[sandbox.RESOURCE_ENERGY] !== 0) throw new Error("room[RESOURCE] 错误");
+fakeRoom.update();
+
+console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache ready");

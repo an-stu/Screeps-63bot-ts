@@ -56,12 +56,13 @@ src/
 - [x] `helpers/roomResource.ts` ← `modules/helper_roomResource.js`；调色板/分类树拆到 `data/resourcePalette.ts`
 - [x] `helpers/visual.ts` ← `modules/helper_visual.js`（RoomVisual 按 tick 缓存）
 - [x] `helpers/consoleDashboard.ts` ← `modules/helper_consoleDashboard.js`（dash() 看板）
+- [x] `core/structureCache.ts` ← `modules/极致建筑缓存 v1.4.3.js`（Room 建筑缓存，去掉 @ts-nocheck）
 - [x] `mount.ts` ← `modules/main_mount.js`（global 部分，模块加载待补全）
 - [x] `main.ts` ← `modules/main.js`（目前仅占位，业务未接入）
 
 ### 待办（按依赖顺序）
 
-1. **core**：`超级移动优化hotfix 0.9.4.js`、`极致建筑缓存 v1.4.3.js`
+1. **core**：`超级移动优化hotfix 0.9.4.js`
 2. **helpers**：无（helper 层已完成）
 3. **prototypes**：`prototype_creep`、`prototype_powerCreep`、`prototype_room`、
    `prototype_roomPostiton`、`prototype_store`、`prototype_flag`
