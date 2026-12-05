@@ -1,0 +1,88 @@
+#!/usr/bin/env node
+/**
+ * 打包产物冒烟测试。
+ *
+ * 在 Node 里用最小 Screeps 沙箱加载 dist/main.js，验证：
+ *   1. 模块初始化（global 挂载）不抛错；
+ *   2. 入口导出 loop 且可连续执行；
+ *   3. 基础工具函数（Utils）行为正确。
+ *
+ * 这不是行为等价性验证（最终要与原版对拍），只是防止移植过程中
+ * 基础层被改坏。完整对拍见 docs/PORTING.md。
+ */
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const dist = path.join(__dirname, "..", "dist", "main.js");
+const code = fs.readFileSync(dist, "utf8");
+
+const Game = {
+    time: 1,
+    cpu: { limit: 20, tickLimit: 20, bucket: 10000, getUsed: () => 0, unlock: () => 0, unlocked: false, unlockedTime: undefined },
+    shard: { name: "shard3", ptr: false },
+    rooms: {},
+    creeps: {},
+    powerCreeps: {},
+    flags: {},
+    spawns: {},
+    structures: {},
+    constructionSites: {},
+    gcl: { level: 0, progress: 0, progressTotal: 1 },
+    resources: {},
+    market: {},
+    getObjectById: () => null,
+};
+const Memory = {};
+
+const sandbox = {
+    Game,
+    Memory,
+    console: { log: () => {}, logUnsafe: undefined },
+    _: require("lodash"),
+    require: (name) => {
+        throw new Error(`bundle 不应在冒烟测试中 require ${name}`);
+    },
+    module: { exports: {} },
+    exports: undefined,
+    setTimeout,
+    // Screeps 运行时常量（冒烟测试用到的部分）
+    BODYPART_COST: { move: 50, work: 100, carry: 50, attack: 80, ranged_attack: 150, heal: 250, claim: 600, tough: 10 },
+    STRUCTURE_CONTAINER: "container",
+    OK: 0,
+};
+sandbox.global = sandbox;
+
+sandbox.exports = sandbox.module.exports;
+vm.runInNewContext(code, sandbox, { filename: "dist/main.js" });
+
+const api = sandbox.module.exports;
+if (typeof api.loop !== "function") throw new Error("main.js 没有导出 loop");
+
+for (let tick = 1; tick <= 3; tick++) {
+    Game.time = tick;
+    api.loop();
+}
+
+const Utils = sandbox.global.Utils;
+if (!Utils) throw new Error("global.Utils 未挂载");
+if (Utils.getBodyEnergyNeed(["work", "carry", "move"]) !== 200) throw new Error("getBodyEnergyNeed 结果错误");
+const encoded = Utils.encodePosArray([{ x: 10, y: 49 }, { x: 0, y: 0 }]);
+const decoded = Utils.decodePosArray(encoded);
+if (decoded[0].x !== 10 || decoded[0].y !== 49 || decoded[1].x !== 0 || decoded[1].y !== 0) {
+    throw new Error("encode/decodePosArray 往返结果错误");
+}
+if (typeof sandbox.global.UtilsTask.taskData !== "function") throw new Error("global.UtilsTask 未挂载");
+if (typeof sandbox.global.HelperError.catchError !== "function") throw new Error("global.HelperError 未挂载");
+if (sandbox.global.RUNTIME_PROFILE.version !== "0.78.556") throw new Error("RUNTIME_PROFILE 未挂载");
+if (typeof sandbox.global.Logger.log !== "function") throw new Error("global.Logger 未挂载");
+sandbox.global.Logger.log("Core", "smoke log");
+const uf = new sandbox.global.UnionFind(4);
+uf.init();
+uf.union(0, 3);
+if (!uf.same(0, 3) || uf.same(0, 1)) throw new Error("UnionFind 行为错误");
+const roomArr = new sandbox.global.RoomArray();
+roomArr.init().set(1, 2, 7);
+if (roomArr.get(1, 2) !== 7) throw new Error("RoomArray 行为错误");
+
+console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/RUNTIME_PROFILE ready");

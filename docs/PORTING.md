@@ -1,0 +1,101 @@
+# TypeScript 移植进度
+
+目标：把 `Screeps-63bot/modules/`（83 个模块、约 4.8 万行 JS）逐模块移植到本工程，
+保持运行行为不变；每个函数写清注释、删掉过期注释、合并重复逻辑、
+硬编码集中成常量。
+
+## 架构决策
+
+- **单文件打包**：沿用 screeps-typescript-starter 的 rollup + CJS 输出，
+  所有模块内联进 `dist/main.js`，Screeps 侧只上传一个模块。
+  依据：旧代码 0 处循环 require、0 处懒加载、模块间通信全部走 `global.Xxx`，
+  打包不会改变初始化顺序与共享状态。
+- **唯一保留的运行时 require**：`algo_wasm_PriorityQueue`
+  （Screeps 二进制 wasm 模块，无法内联，按模块名 require）。
+- **全局命名空间**：旧代码通过 `global.Utils`、`global.ManagerRooms` 等通信，
+  TS 侧保持同样写法（类型声明在 `src/types/runtime.d.ts`），
+  保证移植期间调用点可以逐字保留，降低改坏风险。
+- **挂载顺序**：`src/mount.ts` 的 import 顺序 = 原 `main_mount.js` 的 require 顺序，
+  新模块必须按依赖顺序追加。
+- **硬编码**：房间名、特殊 shard 名单等集中到 `src/config/`，
+  业务代码只引用常量（见“常量约定”）。
+
+## 目录结构
+
+```
+src/
+├── main.ts               # 入口 loop
+├── mount.ts              # global 挂载与模块加载顺序
+├── config/               # 常量（房间名单、功能开关默认值等）
+├── types/                # 全局类型、Memory/Array 扩展声明
+├── core/                 # 算法与工具：utils、utilsTask、PriorityQueue、RoomArray、移动优化
+├── helpers/              # 日志、CPU 遥测、错误、可视化、看板、资源查询
+├── prototypes/           # Creep/Room/Store/Flag/PowerCreep/RoomPosition 原型扩展
+├── managers/             # rooms/creeps/flags/planner/autoPlanner/missions/crossShard
+├── stations/             # 单房内设施逻辑（source/carry/hive/lab...）
+├── strategies/           # 跨房战略（market/claim/outerHarvest...）
+├── war/                  # 战争与队伍（war_*、team*）
+└── data/                 # 纯数据（闲聊语料等）
+```
+
+## 进度
+
+### 已完成
+
+- [x] 类型地基：`types/runtime.d.ts`、`types/memory.d.ts`、`types/array.d.ts`、`types/common.ts`
+- [x] `core/arrayExtensions.ts` ← `modules/utils.js` 顶部原型扩展
+- [x] `core/utils.ts` ← `modules/utils.js`
+- [x] `core/utilsTask.ts` ← `modules/utils_task.js`
+- [x] `helpers/error.ts` ← `modules/helper_error.js`
+- [x] `helpers/consoleLogger.ts` ← `modules/helper_consoleLogger.js`
+- [x] `core/algorithm.ts` ← `modules/algo_algorithm.js`（UnionFind、二分图匹配）
+- [x] `core/roomArray.ts` ← `modules/class_RoomArray.js`
+- [x] `mount.ts` ← `modules/main_mount.js`（global 部分，模块加载待补全）
+- [x] `main.ts` ← `modules/main.js`（目前仅占位，业务未接入）
+
+### 待办（按依赖顺序）
+
+1. **core**：`algo_wasm_PriorityQueue.js`、`超级移动优化hotfix 0.9.4.js`、
+   `极致建筑缓存 v1.4.3.js`
+2. **helpers**：`helper_cpuUsed`、`helper_roomResource`、
+   `helper_visual`、`helper_consoleDashboard`、`helper_telemetrySegment`
+3. **prototypes**：`prototype_creep`、`prototype_powerCreep`、`prototype_room`、
+   `prototype_roomPostiton`、`prototype_store`、`prototype_flag`
+4. **managers**：`manager_rooms`、`manager_creeps`、`manager_flags`、`manager_planner`、
+   `manager_autoPlanner`、`manager_missions`、`manager_crossShard`
+5. **stations**：`station_defense`、`station_sources`、`station_minetral`、`station_hive`、
+   `station_carry`、`station_upgrade`、`station_work`、`station_tower`、`station_lab`、
+   `station_factory`、`station_observer`
+6. **war/team**：`war_damageCal`、`war_cache`、`war_teamCore`、`war_teamControl`、
+   `war_teamFlag`、`war_attackRoom`、`war_defenseCore`、`war_powerCreepOperator`、
+   `teamL2`、`team_raL1`
+7. **strategies**：`strategy_npcConvoy`、`strategy_lowLevel`、`strategy_highLevel`、
+   `strategy_minSizeRoom`、`strategy_factoryPowerCreep`、`strategy_resourceBalance`、
+   `strategy_outerHarvest`、`strategy_outerInvaderPlan`、`strategy_outerInvaderDefense`、
+   `strategy_scouter`、`strategy_marketPrice`、`strategy_market`、`strategy_claim`、
+   `strategy_tradeCrossShard`、`strategy_claimCrossShard`、`strategy_buildCrossShard`、
+   `strategy_crossShardHaul`、`strategy_crossShardSupply`、`strategy_cleanBuild`、
+   `strategy_blockRoom`、`strategy_pillage`、`strategy_deposits`、`strategy_powerBank`、
+   `strategy_GCLRoom`、`strategy_atkL2`、`strategy_defenserHighWay`、`strategy_raLCombat`、
+   `strategy_raL6`、`strategy_raL1Watch`、`strategy_raL1Siege`
+8. **闲聊**：`闲聊 v1.0`、`闲聊语料自定义`（纯数据，放 `src/data/`）
+9. **收尾**：恢复 `main.js` 的 init/exec/收尾逻辑，`mount.ts` 补全加载顺序
+
+## 验证方式
+
+```bash
+npx tsc --noEmit     # 类型检查
+npm run build        # 打包 dist/main.js
+npm run smoke        # 最小 Screeps 沙箱冒烟（scripts/smoke.cjs）
+```
+
+全部模块移植完成后，用 `Screeps-63bot/external/Screeps-Simulation` 做与原版的对拍。
+
+## 约定
+
+- **注释**：每个导出函数写 JSDoc，说明“为什么”而不是复述代码；迁移时删除
+  已过期的历史注释（例如描述旧 bug、旧实现差异的段落如果已不适用）。
+- **常量**：不再出现 `room.name === "W31N51"` 这类字面量；集中到
+  `src/config/rooms.ts` 的 `TEST_ROOMS` / 特殊房间表，业务代码只维护这一处。
+- **命名**：类/接口 PascalCase，函数与变量 camelCase，全局命名空间保持旧名
+  （`Utils`、`ManagerRooms`……）以降低迁移风险，后续可再统一。

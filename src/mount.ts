@@ -1,0 +1,74 @@
+/**
+ * 全局状态挂载（原 modules/main_mount.js）。
+ *
+ * 旧版本用 `require()` 的副作用按顺序加载模块，每个模块把自己挂到 global 上。
+ * TypeScript 版本用 import 的副作用复刻同样的顺序；新增模块必须按依赖顺序
+ * 追加到下面的 import 列表里。
+ */
+import "./core/algorithm";
+import "./core/roomArray";
+import "./helpers/consoleLogger";
+import "./helpers/error";
+import "./core/utils";
+import "./core/utilsTask";
+
+/** 开启省 CPU 模式的 shard：shard3 是 20 CPU 的成熟基地。 */
+const SAVE_CPU_SHARD = "shard3";
+
+global.isSaveCpu = Game.shard.name === SAVE_CPU_SHARD;
+// 任务派发节流开关（按 shard 持久化在各自的 Memory）：
+//   true  = 沿用 %3 / economyInterval / 9-tick 拾取缓存，省 CPU；
+//   false = 经济 pass 与拾取刷新每 tick 跑，消除接任务前的 multi-tick 空窗。
+// 仅 shard3 可开启；其他 shard 忽略旧 Memory 中的 true。
+global.taskDispatchThrottle = global.isSaveCpu && Memory.taskDispatchThrottle !== false;
+global.MIN_CPU = false;
+global.WHO_AM_I = "an_w";
+
+// 可选功能默认值：没有生存价值的功能默认关闭，可在 Memory.cpuFeatures 覆盖，
+// 例如 Memory.cpuFeatures.market = false。
+global.CPU_FEATURES = {
+    market: true,
+    autoPlanner: true,
+    visual: true,
+    observer: true,
+    outerHarvest: true,
+    scouter: true,
+    claim: true,
+    cleanBuild: true,
+    blockRoom: true,
+    pillage: true,
+    crossShard: true,
+    crossShardTrade: true,
+    claimCrossShard: true,
+    deposits: true,
+    powerBank: true,
+    npcConvoy: true,
+    GCLRoom: true,
+    combat: true,
+};
+
+global.CPU_OPT_IN_FEATURES = new Set([
+    "market", "autoPlanner", "visual", "crossShard", "crossShardTrade",
+    "claimCrossShard", "deposits", "powerBank", "npcConvoy", "GCLRoom", "combat",
+]);
+
+global.isCpuFeatureEnabled = (name: string): boolean => {
+    const value = (Memory.cpuFeatures || {})[name];
+    if (CPU_OPT_IN_FEATURES.has(name)) return value === true && CPU_FEATURES[name] !== false;
+    return value !== false && CPU_FEATURES[name] !== false;
+};
+
+// Creep 与 spawn 命名始终依赖当前 shard 标识，即使线上跨片功能被临时关闭。
+global.LOCAL_SHARD_NAME = Game.shard.name;
+
+/**
+ * 运行时自描述信息：用于线上版本核对（console / 看板 / codeHealth）。
+ * 注意：uploadedModules / restoredSnapshotModules 只反映发布时的模块数量，
+ * 移植到 TypeScript 单文件打包后这两个数值含义会变化，届时统一改这里。
+ */
+global.RUNTIME_PROFILE = {
+    version: "0.78.556",
+    uploadedModules: 81,
+    restoredSnapshotModules: 69,
+    intentionallyExcluded: [],
+};

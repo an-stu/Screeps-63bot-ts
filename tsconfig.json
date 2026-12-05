@@ -8,10 +8,12 @@
     "baseUrl": "src/",
     "sourceMap": true,
     "strict": true,
+    "types": ["screeps"],
     "experimentalDecorators": true,
     "noImplicitReturns": true,
     "allowSyntheticDefaultImports": true,
     "allowUnreachableCode": false
   },
+  "include": ["src"],
   "exclude": ["node_modules"]
 }

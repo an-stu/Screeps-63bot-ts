@@ -1,41 +1,19 @@
-import { ErrorMapper } from "utils/ErrorMapper";
+/**
+ * 入口模块（原 modules/main.js）。
+ *
+ * Screeps 会执行本模块并每 tick 调用导出的 loop()。
+ * 目前仅完成基础设施移植，业务逻辑会按 docs/PORTING.md 的顺序逐步接入。
+ */
+import "./mount";
 
-declare global {
-  /*
-    Example types, expand on these or remove them and add your own.
-    Note: Values, properties defined here do no fully *exist* by this type definition alone.
-          You must also give them an implementation if you would like to use them. (ex. actually setting a `role` property in a Creeps memory)
-
-    Types added in this `global` block are in an ambient, global context. This is needed because `main.ts` is a module file (uses import or export).
-    Interfaces matching on name from @types/screeps will be merged. This is how you can extend the 'built-in' interfaces from @types/screeps.
-  */
-  // Memory extension samples
-  interface Memory {
-    uuid: number;
-    log: any;
-  }
-
-  interface CreepMemory {
-    role: string;
-    room: string;
-    working: boolean;
-  }
-
+/**
+ * 每 tick 的主循环。
+ *
+ * TODO(移植中)：恢复 init / exec / 收尾（CPU 遥测、codeHealth、Memory.stats）。
+ */
+export function loop(): void {
+    HelperError.catchError(() => {
+        Memory.stats = Memory.stats || {};
+        Memory.stats.time = Game.time;
+    });
 }
-// Syntax for adding properties to `global` (ex "global.log")
-declare const global: {
-  log: any;
-}
-
-// When compiling TS to JS and bundling with rollup, the line numbers and file names in error messages change
-// This utility uses source maps to get the line numbers and file names of the original, TS source code
-export const loop = ErrorMapper.wrapLoop(() => {
-  console.log(`Current game tick is ${Game.time}`);
-
-  // Automatically delete memory of missing creeps
-  for (const name in Memory.creeps) {
-    if (!(name in Game.creeps)) {
-      delete Memory.creeps[name];
-    }
-  }
-});
