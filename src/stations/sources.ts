@@ -1,10 +1,11 @@
-import { sourcesPro as pro } from "./sources_shared";
+import { sourcesPro as pro, srcConst } from "./sources_shared";
 import { sourceMethods1 } from "./sources_pro1";
 import { sourceMethods2 } from "./sources_pro2";
 import { sourceMethods3 } from "./sources_pro3";
 import { sourceMethods4 } from "./sources_pro4";
 import { sourceMethods5 } from "./sources_pro5";
 import { sourceMethods6 } from "./sources_pro6";
+import { sourceMethods7 } from "./sources_pro7";
 
 /**
  * 外矿站（原 modules/station_sources.js，global.StationSources）。
@@ -1954,12 +1955,12 @@ const LARGE_OUTER_KEEPER_GROUPS = 5;
 const LARGE_HOME_KEEPER_GROUPS = 13;
 
 // ==== 片段方法与全局挂载（片段只提供方法表，跨片段调用统一走共享 pro 对象）====
-Object.assign(pro, sourceMethods1, sourceMethods2, sourceMethods3, sourceMethods4, sourceMethods5, sourceMethods6);
+Object.assign(pro, sourceMethods1, sourceMethods2, sourceMethods3, sourceMethods4, sourceMethods5, sourceMethods6, sourceMethods7);
 
 global.StationSources = pro;
 
 /** 供片段文件共享的模块级常量（它们不是 Screeps 全局）。 */
-export const srcConst: any = {
+Object.assign(srcConst, {
     HOME_MINING_PAUSE_ENERGY,
     KEEPER_SUCCESSION_MARGIN,
     KEEPER_TRAVEL_CAP,
@@ -2013,4 +2014,4 @@ export const srcConst: any = {
     OUTER_ROAD_WORK_TILE_COST,
     OUTER_TERMINAL_RESERVE,
     SOURCE_REGEN_TICKS,
-};
+});

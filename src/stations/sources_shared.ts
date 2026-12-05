@@ -6,3 +6,6 @@
  * 这里只放一个可变对象，真正的成员由 sources.ts 与各片段 Object.assign 上去。
  */
 export const sourcesPro: any = {};
+
+/** 片段共享的模块级常量（不是 Screeps 全局），由 sources.ts 初始化。 */
+export const srcConst: any = {};

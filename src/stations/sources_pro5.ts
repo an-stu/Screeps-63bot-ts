@@ -15,8 +15,7 @@
  * 本段方法都不使用 `this`；对象内互相调用一律走 `pro.xxx()`，站点/管理器走
  * StationSources / StationHive / StationMineral / StationWork / ManagerCreeps 等全局。
  */
-import { sourcesPro as pro } from "./sources_shared";
-import { srcConst } from "./sources";
+import { sourcesPro as pro, srcConst } from "./sources_shared";
 
 export const sourceMethods5: any = {
     /**

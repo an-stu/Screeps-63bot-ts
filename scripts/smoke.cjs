@@ -450,6 +450,8 @@ if (!Array.isArray(sandbox.global.LAB_REACTIONS_KEYS) || !sandbox.global.LAB_REA
 if (!sandbox.global.BOOST_RES || typeof sandbox.global.BOOST_RES !== "object") throw new Error("BOOST_RES 缺失");
 
 void 0;
+if (typeof sandbox.global.StationSources.update !== "function") throw new Error("StationSources.update 缺失");
+if (sandbox.global.StationSources.stationName !== "stationSources") throw new Error("StationSources.stationName 错误");
 if (typeof sandbox.global.StationDefense.checkSafeMode !== "function") throw new Error("StationDefense 缺失");
 if (sandbox.global.StationDefense.repairWallEnergyFloor !== 100000) throw new Error("repairWallEnergyFloor 错误");
 if (sandbox.global.StationDefense.inSafeZone({ name: "W1N1" }, { x: 1, y: 1 }) !== false) throw new Error("inSafeZone 非特殊房应为 false");

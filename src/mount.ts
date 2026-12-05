@@ -31,6 +31,7 @@ import "./managers/flags";
 import "./managers/planner";
 import "./managers/autoPlanner";
 import "./stations/defense";
+import "./stations/sources";
 import "./stations/work";
 import "./stations/tower";
 import "./stations/hive";

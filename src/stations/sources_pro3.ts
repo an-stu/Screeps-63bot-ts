@@ -14,8 +14,7 @@
  *
  * 本段方法都不使用 `this`；跨片段/同片段调用一律走 `pro.xxx()` 形式。
  */
-import { sourcesPro as pro } from "./sources_shared";
-import { srcConst } from "./sources";
+import { sourcesPro as pro, srcConst } from "./sources_shared";
 
 export const sourceMethods3: any = {
     /** FIND_HOSTILE_CREEPS 也含别人无武装的矿工/搬运；外矿只认活攻击部件。 */

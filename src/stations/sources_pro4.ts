@@ -13,8 +13,7 @@
  * OUTER_ROAD_STUCK_INVALIDATE。本文件按 `srcConst.常量名` 引用（未自行声明），
  * 整合时把它们补进 sources.ts 的 srcConst 即可。
  */
-import { sourcesPro as pro } from "./sources_shared";
-import { srcConst } from "./sources";
+import { sourcesPro as pro, srcConst } from "./sources_shared";
 
 export const sourceMethods4: any = {
     /**

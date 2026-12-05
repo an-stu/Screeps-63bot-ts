@@ -12,8 +12,7 @@
  * 注意：OUTER_ROAD_* 这类调参常量是原 JS 模块自己的模块级 const（不是 Screeps 环境全局），
  * 本文件按原名直接引用，整合时需要由常量表（sources.ts）导出或提升成全局声明。
  */
-import { sourcesPro as pro } from "./sources_shared";
-import { srcConst } from "./sources";
+import { sourcesPro as pro, srcConst } from "./sources_shared";
 
 export const sourceMethods2: any = {
     /** 路线经过其他矿点 container 工作格的格子算「穿越点」，本矿起点除外。 */

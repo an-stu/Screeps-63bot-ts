@@ -18,8 +18,7 @@
  *
  * 本段方法都不使用 `this`；跨片段/同片段调用一律走 `pro.xxx()` 形式。
  */
-import { sourcesPro as pro } from "./sources_shared";
-import { srcConst } from "./sources";
+import { sourcesPro as pro, srcConst } from "./sources_shared";
 
 export const sourceMethods6: any = {
     /** 外矿保留者（reserver）补员 —— 外矿产量总开关；目标侧条件与旗循环老入口一致，每 pass 最多排一只。 */

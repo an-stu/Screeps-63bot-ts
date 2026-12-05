@@ -14,8 +14,7 @@
  * 本段没有使用 `this`（都是普通方法，不挂在 creep prototype 上）；对其它 pro
  * 方法的引用一律保持 `pro.xxx()` 形式，整合时 shadow 到真实对象。
  */
-import { sourcesPro as pro } from "./sources_shared";
-import { srcConst } from "./sources";
+import { sourcesPro as pro, srcConst } from "./sources_shared";
 
 export const sourceMethods1: any = {
     /**
