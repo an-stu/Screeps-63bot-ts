@@ -41,3 +41,43 @@ export function getObserverAvoidRooms(): Set<string> {
 
 /** 默认的 power 烧制试点房（Memory.marketSettings.powerSpawnRoom 可覆盖，空串=关闭）。 */
 export const POWER_BURN_ROOM = "W32N56";
+
+/**
+ * 特殊防守房配置（原 station_defense.js 顶部）。
+ *
+ * 按 shard -> 房间名索引；只有列出的房间启用 safeZone / 核弹保护等特殊逻辑。
+ */
+export interface SpecialDefenseConfig {
+    /** rampart/墙的维护目标 hits。 */
+    minWallHits: number;
+    /** 修墙的能量地板（低于它不派修墙工）。 */
+    repairEnergyFloor: number;
+    /** 修墙工是否允许 boost。 */
+    repairWorkerBoost: boolean;
+    /** 警戒时平民必须待的区域。 */
+    safeZone: { minX: number; maxX: number; minY: number; maxY: number };
+}
+
+export const SPECIAL_DEFENSE: { [shard: string]: { [roomName: string]: SpecialDefenseConfig } } = {
+    shard2: {
+        W31N51: {
+            minWallHits: 29000000,
+            // 用户 2026-12-01：持续被打，修墙提速。storage 会随修复消耗下降，
+            // 不能再用 5 万当硬闸；同时允许 worker boost。
+            // 用户 2026-12-03：不再给 W31N51 特殊编制 —— 修墙/worker/upgrader
+            // 数量全部走普通公式（只保留 29M 维护目标、能量地板、safeZone 与 boost）。
+            repairEnergyFloor: 30000,
+            repairWorkerBoost: true,
+            // rampart/核心区：北侧 y=31 一排 rampart、东侧 (45,28)，
+            // 存储/终端/塔/控制器都在矩形内。入侵时 worker/carrier 等
+            // 不离开这个区域，worker 只修区内 rampart。
+            safeZone: { minX: 31, maxX: 45, minY: 28, maxY: 39 },
+        },
+    },
+};
+
+/** 取某房间的特殊防守配置（房间名或 Room 对象）。 */
+export function specialDefenseConfig(room: any): SpecialDefenseConfig | undefined {
+    const roomName = typeof room === "string" ? room : room && room.name;
+    return roomName && SPECIAL_DEFENSE[Game.shard.name] && SPECIAL_DEFENSE[Game.shard.name][roomName];
+}
