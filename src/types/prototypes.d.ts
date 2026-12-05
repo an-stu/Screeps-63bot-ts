@@ -206,6 +206,7 @@ interface Creep {
     coreBuster(): void;
     outerDefense(): void;
     registerStationSourcesDefenseOutRoom(): void;
+    harvestEnergyOuterCarryRoadBuilder(): void;
 
     /** 升级链（src/stations/upgrade.ts）。 */
     registerStationUpgrade(): void;

@@ -1466,3 +1466,288 @@ Creep.prototype.registerStationSourcesDefenseOutRoom = function (this: any): voi
         if (changed) source["defenseCreeps"] = alive;
     }
 };
+
+/**
+ * 外矿搬运修路爬：沿固定路线来回走，顺路铺/修路，到端点就把能量卸给 storage。
+ *
+ * 设计要点：
+ *  · 路线点集由 source → storage（direction 1 = 回主房，-1 = 进矿）；
+ *  · 端点不可见时不是「到达」，用保存的坐标继续行军，可见后消失则 pop 交还父任务；
+ *  · 空载且需要继续修 → 掉头回矿点容器补能（roadDir=-1 放行，避免每 tick 重建）；
+ *  · 纯 CARRY/MOVE 的历史爬无法修路，立即恢复普通送货任务；
+ *  · 路点被占（keeper 站容器格很常见）导致 moveTo 静默失效 → 沿路线跳 1~3 格；
+ *  · 行走中的爬不许把「脚下」当路点（否则整 tick 不发 moveTo，单格路死锁）；
+ *  · 只在缓存路线的当前/邻格铺路与修路，本格健康时向前扫 3 格救危急路（<25%）。
+ */
+Creep.prototype.harvestEnergyOuterCarryRoadBuilder = function (this: any): void {
+    const task = this.lastTask();
+    // 路线维修爬同样在矿房里干活 → 撤退政策一视同仁（任务里矿房叫 mineRoom）。
+    // 例外：已在矿房外、正在回主房（roadDir=1）的只是路过安全区，不能拦着它卸货。
+    // 旧任务可能没有 mineRoom（实测 carrier 只有 roomName，在矿房被打到 190 血也不撤）。
+    let retreatRoom = task && task.mineRoom;
+    if (!retreatRoom && task && this.room && this.memory.roomName
+        && this.room.name !== this.memory.roomName
+        && pro.outerRetreatCheck(this.room.name)) retreatRoom = this.room.name;
+    if (retreatRoom && pro.outerRetreatCheck(retreatRoom)
+        && !pro.outerCarrierReturningDuringRetreat(this, task)) {
+        return pro.outerRetreatMove(this, false);
+    }
+    let target: any = this.lastTaskObj();
+    // Migrate an active legacy edge-link task in place. Preserve its task stack,
+    // payload, and cached-path index; only restore the source-to-storage endpoint.
+    if ((target && target.structureType == STRUCTURE_LINK)
+        || (!target && task && task.roadDir !== -1 && task.roomName === this.memory?.roomName)) {
+        const home = this.mainRoom();
+        if (!home || !home.storage) return;
+        target = home.storage;
+        task.id = target.id;
+        task.roomName = target.pos.roomName;
+        task.x = target.pos.x;
+        task.y = target.pos.y;
+        task.roadDir = 1;
+        delete task.edgeLinkWait;
+    }
+    const data = task && task.mineRoom && Memory.rooms[task.mineRoom]
+        && Memory.rooms[task.mineRoom][pro.stationName]
+        && Memory.rooms[task.mineRoom][pro.stationName][task.stationId];
+    if (!target) {
+        // An out-of-view endpoint is not an arrival. Travel with the saved
+        // coordinates; if the endpoint is gone in sight, yield after popping
+        // so the parent cannot rebuild and execute this child in the same tick.
+        if (task.roomName && this.room.name !== task.roomName
+            && Number.isInteger(task.x) && Number.isInteger(task.y)
+            && task.x >= 0 && task.x < 50 && task.y >= 0 && task.y < 50) {
+            const dir = task.roadDir === -1 ? -1 : 1;
+            if (!data || !pro.moveOuterCarrierOnRoad(this, task, data, dir)) {
+                if (!pro.outerTransitHold(this, task.roomName)) {
+                    this.moveTo(new RoomPosition(task.x, task.y, task.roomName), { reusePath: 20 });
+                }
+            }
+        } else {
+            this.popTask();
+        }
+        return;
+    }
+    let complete = !data || pro.outerRoadComplete(data);
+    if (data && complete) {
+        const root = this.headTask?.();
+        if (root?.roadBootstrap) delete root.roadBootstrap;
+    }
+    const canBuild = this.getPartCnt(WORK) > 0 && this.getActiveBodyparts(WORK) > 0;
+    // 修路把能量修光时不能空手往主房走：掉头回该矿点容器补能，补到后再回程继续修。
+    // 只有已经在回矿方向的任务（roadDir=-1）才放行，避免每 tick 重建任务。
+    if (task.keepBuilding && data && this.store[RESOURCE_ENERGY] === 0 && task.roadDir != -1) {
+        const nextTarget = pro.getOuterMineTarget(data);
+        if (nextTarget) {
+            this.popTask();
+            const ops = { mineRoom: task.mineRoom, stationId: task.stationId, keepBuilding: true, roadDir: -1 };
+            if (nextTarget.pos) {
+                this.addTask(UtilsTask.task(nextTarget, "harvestEnergyOuterCarryRoadBuilder", undefined, ops));
+            } else {
+                this.addTask(UtilsTask.taskOutView(data.container, nextTarget.roomName,
+                    nextTarget.x, nextTarget.y, "harvestEnergyOuterCarryRoadBuilder", undefined, ops));
+            }
+            this.execLastTask();
+            return;
+        }
+    }
+    // Older deployments put every carrier (including pure CARRY/MOVE haulers)
+    // into the keepBuilding loop. They can never make progress there, so they
+    // kept returning to the source instead of delivering to Storage. Let such
+    // legacy haulers immediately resume the normal delivery task, still on the
+    // cached road (the builder task moves along it even without WORK parts).
+    if (task.keepBuilding && !canBuild && this.store[RESOURCE_ENERGY] > 0) {
+        this.popTask();
+        const dropHome = this.mainRoom();
+        const dropOff = pro.outerCarryDropOff(dropHome);
+        if (!dropOff) return;
+        this.addTask([
+            UtilsTask.task(dropHome.storage, "fillRes", undefined, { resType: RESOURCE_ENERGY }),
+            UtilsTask.task(dropOff, "harvestEnergyOuterCarryRoadBuilder", undefined, {
+                mineRoom: task.mineRoom, stationId: task.stationId, roadDir: 1,
+            }),
+        ]);
+        return this.execLastTask();
+    }
+    // Once the final road site has become a road, do not keep a WORK carrier
+    // shuttling empty-handed. Deliver its remaining load before returning to
+    // the source container, still walking the cached road.
+    if (task.keepBuilding && complete && this.store[RESOURCE_ENERGY] > 0) {
+        this.popTask();
+        const doneHome = this.mainRoom();
+        const doneDropOff = pro.outerCarryDropOff(doneHome);
+        if (!doneDropOff) return;
+        this.addTask([
+            UtilsTask.task(doneHome.storage, "fillRes", undefined, { resType: RESOURCE_ENERGY }),
+            UtilsTask.task(doneDropOff, "harvestEnergyOuterCarryRoadBuilder", undefined, {
+                mineRoom: task.mineRoom, stationId: task.stationId, roadDir: 1,
+            }),
+        ]);
+        return this.execLastTask();
+    }
+    // 到达端点：先把能量卸给 storage（道路没修完也要先送货），再决定掉头还是返回。
+    // 原判据多了 `|| store[RESOURCE_ENERGY] == 0`：空载时不论人在哪都会 popTask，
+    // 而全代码库没有任何地方给空任务栈的爬补任务 —— W33N55 实测 6 只空载 carrier
+    // 就这样趴在 storage 附近不动，看起来像堵车。只有拿不到矿区信息时才允许清任务。
+    const noRoute = !data;
+    if ((this.room.name === (target.pos?.roomName || task.roomName) && this.pos.isNearTo(target))
+        || (this.store[RESOURCE_ENERGY] == 0 && noRoute)) {
+        if (target && target.store && this.store[RESOURCE_ENERGY] > 0) this.transfer(target, RESOURCE_ENERGY);
+        // 空手到达矿区容器：先补能再生成回程任务。withdraw 的 store 更新可能在本
+        // tick 末才体现，所以用 refilled 记住本次成功。
+        let refilled = false;
+        if (data && data.container && target && target.id == data.container
+            && this.store[RESOURCE_ENERGY] <= 0 && target.store && target.store[RESOURCE_ENERGY] > 0) {
+            if (this.withdraw(target, RESOURCE_ENERGY) == OK) refilled = true;
+        }
+        this.popTask();
+        if (task.keepBuilding && (this.store[RESOURCE_ENERGY] > 0 || refilled) && data) {
+            // 确定完成后再退出：端点强制刷新完成度检查
+            complete = pro.outerRoadComplete(data, true);
+            if (!complete) {
+                const backHome = this.mainRoom();
+                const nextTarget = task.roadDir == 1 ? pro.getOuterMineTarget(data)
+                    : pro.outerCarryDropOff(backHome);
+                const ops = {
+                    mineRoom: task.mineRoom, stationId: task.stationId, keepBuilding: true,
+                    roadDir: task.roadDir == 1 ? -1 : 1,
+                };
+                if (nextTarget && nextTarget.pos) {
+                    this.addTask(UtilsTask.task(nextTarget, "harvestEnergyOuterCarryRoadBuilder", undefined, ops));
+                } else if (nextTarget) {
+                    // getOuterMineTarget 在看不到容器时返回的是 RoomPosition（没有 .pos），
+                    // 直接喂 UtilsTask.task 会抛「invalid target」并卡死修路爬，
+                    // 所以用 taskOutView 显式写坐标 + 容器 id。
+                    this.addTask(UtilsTask.taskOutView(data && data.container, nextTarget.roomName,
+                        nextTarget.x, nextTarget.y, "harvestEnergyOuterCarryRoadBuilder", undefined, ops));
+                }
+            }
+        }
+        // Transfer/withdraw are intents; store still reflects the old load.
+        // Execute the next task next tick instead of immediately reversing it.
+        return;
+    }
+    // 旧任务没有 roadDir 时曾使 pathIndex += undefined 变成 NaN。外矿路径由
+    // source 指向 storage，默认正向即可兼容历史任务并保持路线唯一。
+    const roadDir = task.roadDir == -1 ? -1 : 1;
+    task.roadDir = roadDir;
+    // 规划路径：固定路线修路，路点索引增量推进（O(1)，不每 tick 全路径扫描）
+    const roadPath = data && pro.getOuterRoadPath(data);
+    if (roadPath && roadPath.length) {
+        // Exit tiles are special: a creep may arrive on a cached border point
+        // while its task index still names that same point. Force one exact
+        // cached step immediately, otherwise it can repeatedly select the
+        // border as its own movement target and never enter the next tile.
+        const borderIndex = this.pos.isBorder() ? pro.nextRoadPathIndex(roadPath, this.pos) : undefined;
+        if (this.pos.isBorder() && borderIndex.dist == 0) {
+            const nextIndex = borderIndex.index + roadDir;
+            if (nextIndex >= 0 && nextIndex < roadPath.length) task.pathIndex = nextIndex;
+            const borderCode = pro.stepFromOuterRoadPoint(this, roadPath, borderIndex.index, roadDir);
+            if (borderCode != ERR_NO_PATH) return;
+        }
+        // A road builder must finish the nearest existing road site before
+        // continuing along the route. This prevents a single carrier from
+        // walking past several sites, spreading a tiny amount of progress
+        // across all of them, and then starving Storage indefinitely.
+        const pendingSite = canBuild && this.store[RESOURCE_ENERGY] > 0
+            ? pro.nearestOuterRoadSite(roadPath, this.pos) : undefined;
+        if (pendingSite) {
+            task.pathIndex = pendingSite.index;
+            if (!this.pos.inRangeTo(pendingSite.site, 3)) {
+                this.moveTo(pendingSite.site, { range: 3, reusePath: 10, visualizePathStyle: { stroke: "#fffa00" } });
+            } else {
+                this.build(pendingSite.site);
+            }
+            return;
+        }
+        let pathIndex = task.pathIndex;
+        if (pathIndex == undefined) pathIndex = roadDir == 1 ? 0 : roadPath.length - 1;
+        let wp = roadPath[Math.max(0, Math.min(pathIndex, roadPath.length - 1))];
+        const dist = wp.roomName == this.pos.roomName
+            ? Math.max(Math.abs(wp.x - this.pos.x), Math.abs(wp.y - this.pos.y)) : 999;
+        if (dist > 1) {
+            // 偏离路径（或路径刚重算）：重新定位到最近路点
+            pathIndex = pro.nextRoadPathIndex(roadPath, this.pos).index;
+        } else if (dist == 0) {
+            pathIndex += roadDir; // 到达当前路点，前进
+        } else if (pro.outerRoadPointOccupied(this, wp)) {
+            // 站在路点旁边、而路点被别的爬长期占着（keeper 站容器格是常态，容器格又
+            // 常是 path[0]）：旧代码 dist==1 时既不前进也不跳过，每 tick moveTo 到那一格
+            // 被引擎静默取消（报 OK 却一格没走），直到 outerRoadStuck 攒到 25 才脱困。
+            // 路点只是路由提示 ⇒ 沿路线跳一格（最多 3 格，防连环占位）。
+            const skip = pro.skipOccupiedRoadPoint(roadPath, pathIndex, roadDir, this, 3);
+            if (skip >= 0) pathIndex = skip;
+        }
+        pathIndex = Math.max(0, Math.min(pathIndex, roadPath.length - 1));
+        task.pathIndex = pathIndex;
+        wp = roadPath[pathIndex];
+        // 走路的爬不许被派到「自己脚下」当路点：moveToOuterRoadPoint 见到 range 0
+        // 会直接 return OK（那是给终点用的），一旦落在行进中段，这一 tick 一次
+        // moveTo 都不发 ⇒ 从交通系统消失，单格宽的路直接死锁（E57S29 实测 13+ tick）。
+        if (wp.roomName == this.pos.roomName && wp.x == this.pos.x && wp.y == this.pos.y) {
+            const ahead = pathIndex + roadDir;
+            if (ahead >= 0 && ahead < roadPath.length) {
+                pathIndex = ahead;
+                task.pathIndex = pathIndex;
+                wp = roadPath[pathIndex];
+            } else {
+                return this.moveTo(target, { reusePath: 5, visualizePathStyle: { stroke: "#fffa00" } });
+            }
+        }
+        // 只操作缓存路线的当前/相邻路点：被挤开或跨房转向时不能顺手在偏离路线的
+        // 格子铺路，否则会消耗全局 construction site 配额。
+        const onRoadPath = [pathIndex - 1, pathIndex, pathIndex + 1].some(i => {
+            const p = roadPath[i];
+            return p && p.roomName == this.pos.roomName && p.x == this.pos.x && p.y == this.pos.y;
+        });
+        if (canBuild && onRoadPath && !this.pos.isBorder()
+            && !pro.outerRoadContainerTile(this.room, this.pos.x, this.pos.y)) {
+            const structures = this.pos.lookFor(LOOK_STRUCTURES);
+            if (pro.outerRoadCanShareTile(structures)) {
+                const road: any = structures.find((e: any) => e.structureType == STRUCTURE_ROAD);
+                if (road) {
+                    if (road.hits < road.hitsMax / 10 * 9) {
+                        this.$repair(road);
+                    } else {
+                        // 危急优先（Overmind criticalThreshold = 0.25）：本格健康时向前扫
+                        // 3 个路点，有 hits < 25% 的路就隔格修（repair 合法 range 3），
+                        // 防止烂到消失后再花一整趟重建。只扫缓存路线上的格子。
+                        for (let i = pathIndex + 1; i <= pathIndex + 3; i++) {
+                            const wpAhead = roadPath[i];
+                            if (!wpAhead || wpAhead.roomName != this.room.name) break;
+                            // 容器格不需要路（用户 2026-11-29）：旧路不修，任其衰减。
+                            if (pro.outerRoadContainerTile(this.room, wpAhead.x, wpAhead.y)) continue;
+                            const roadAhead: any = this.room.lookForAt(LOOK_STRUCTURES, wpAhead.x, wpAhead.y)
+                                .filter((s: any) => s.structureType == STRUCTURE_ROAD).head();
+                            if (roadAhead && roadAhead.hits < roadAhead.hitsMax / 4) {
+                                this.$repair(roadAhead);
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    const cs: any = this.pos.lookFor(LOOK_CONSTRUCTION_SITES)
+                        .filter((e: any) => e.structureType == STRUCTURE_ROAD).head();
+                    if (cs) {
+                        this.$build(cs);
+                    } else if (this.ticksToLive > 300 && !pro.roadBlockedByBlueprint(this.pos)
+                        && !this.pos.lookFor(LOOK_CONSTRUCTION_SITES).length) {
+                        this.pos.createConstructionSite(STRUCTURE_ROAD);
+                    }
+                }
+            }
+        }
+        const code = pro.moveToOuterRoadPoint(this, task, wp);
+        if (code == ERR_NO_PATH || code == ERR_NO_BODYPART) {
+            // 走不通：本 tick 先退回原生 moveTo（照样走得动），只有连续失败才作废缓存
+            pro.invalidateOuterRoadPath(data);
+            this.moveTo(target, { visualizePathStyle: { stroke: "#fffa00" } });
+        } else {
+            pro.clearOuterRoadPathFail(data);
+        }
+        return;
+    }
+    // 还没有可用缓存时只移动，不临时铺一条随机路线；下一次路径计算会生成唯一的
+    // source → storage 路径后再开始建设。
+    this.moveTo(target, { visualizePathStyle: { stroke: "#fffa00" } });
+};
