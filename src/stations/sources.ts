@@ -1,0 +1,336 @@
+/**
+ * 外矿站（原 modules/station_sources.js，global.StationSources）——第 1 部分：常量表。
+ *
+ * 这个模块是外矿/主房矿点体系的核心（7294 行），按「常量 → 采集任务 → 外矿
+ * 调度 → update/exec」分多轮移植。本段先落全部调参常量（注释原样保留，它们是
+ * 现场调参依据），后续分片追加 Creep 任务与 pro 主流程，全部完成前不挂载。
+ */
+
+
+/**
+ * 外矿防守爬的轮换参数。
+ *
+ * REPLACE_TTL：最老的防守爬剩余寿命低于这个值时，派一只接替，保证防守不断档。
+ * 需要覆盖「生成时间（50 部件约 150 tick）+ boost 搬运（约 50~100 tick）+ 行军到外矿房（约 50 tick）」，
+ * 取 250 比较稳妥。
+ * TARGET_CNT：中间九房（Source Keeper / invader 房）的常驻防守爬数量。轮换时会有两只同时在场。
+ */
+const OUTER_DEFENSE_REPLACE_TTL = 250;
+const OUTER_DEFENSE_TARGET_CNT = 2;
+/**
+ * 防守爬生成耗时（tick）：50 部件 × 3。
+ * 接替兵的提前量至少要覆盖它 + 行军时间，见 outerDefenseReplaceLead。
+ */
+const OUTER_DEFENSE_SPAWN_TICKS = 150;
+/** 接替兵提前量的缓冲（tick），见 outerDefenseReplaceLead */
+const OUTER_DEFENSE_REPLACE_MARGIN = 10;
+/**
+ * 接替兵「重叠期」（tick）：新兵要比老兵**早这么多**站到岗位上。
+ *
+ * 只按「生成 + 行军」派兵，新兵恰好赶在老兵死的那一刻到 —— 余量为零，
+ * 出生队列排一下、或者路上比 1 格/tick 慢一点，就出现**防守空档**，
+ * 而空档期正是 keeper 打死我们矿工的时候。
+ *
+ * 留出重叠期就得到一条硬保证：新兵到位后老兵才死，该组**任何时刻都有防守爬**。
+ * 溢出期间同组两只 defenseGroup 会被分组逻辑摊到两组，等于两侧临时都有覆盖。
+ */
+const OUTER_DEFENSE_REPLACE_OVERLAP = 100;
+/** 拿不到路线缓存时的行军时间保守估计（tick） */
+const OUTER_DEFENSE_TRAVEL_FALLBACK = 150;
+/** keeper 撤离触发距离：敌对爬进入该半径且无防守爬接战就撤（Overmind flee 语义） */
+const OUTER_KEEPER_FLEE_RANGE = 6;
+/**
+ * 外矿撤退政策（用户 2026-11-26 / 2026-11-29）：
+ *  · 任何 Invader 在场 ⇒ 所有采运爬撤到矿区房外等待，defenser 留场清理；
+ *  · 有视野 ⇒ 直接按 Invader 数量判断，看到 0 立刻解除；
+ *  · 无视野 ⇒ 按最后一次看到时 Invader 的剩余寿命（ticksToLive）推算自然
+ *    死亡时间，超时自动解除；不打它们也会自然老死，不能无限停矿。
+ */
+const OUTER_INVADER_LIFE_FALLBACK = 1500;
+const OUTER_INVADER_EXPIRE_MARGIN = 30;
+const OUTER_INVADER_DUO_INTEL_TTL = 250;
+/**
+ * 矿区内撤退时优先沿缓存路回主房（例如 E48S29 → E48S30）。
+ *
+ * 旧逻辑按「离 hunter 最远的边界」选出口：E48S29 四个出口里北/西边界离
+ * 怪更远，但那条路会把爬从东侧矿区带回怪物群，反而越走越近。缓存路是
+ * 已知可走、且通向主房的路，只要前方这一段没有敌对爬就优先走它。
+ */
+const OUTER_RETREAT_ROUTE_LOOKAHEAD = 8;
+const OUTER_RETREAT_ROUTE_DANGER = 4;
+/** 外矿 container 异物巡检间隔（tick）：低频扫描，避免每 pass 扫全量容器。 */
+const OUTER_CONTAINER_CLEAN_INTERVAL = 1000;
+/**
+ * 无威胁的普通矿房，防守爬安静多少 tick 后退役（回收成能量）。
+ *
+ * 实测（2026-11-21 shard2 E52S29）：`outerInvaderSeen={n:0}`、`outerLairCount=0`，
+ * 却长期站着 2 只防守爬 —— 没有窝就没有岗位（outerDefensePosts 为空），
+ * 它们只会原地站到 ttl 耗尽，还白占编制与 CPU。300 tick ≈ 16 分钟安静期。
+ */
+const OUTER_DEFENDER_IDLE_RECYCLE = 300;
+/**
+ * 「我方矿工站位」的寻路代价：**只有源旁的容器/容器工地那一格**（keeper 站桩位）。
+ *
+ * 为什么要抬高：矿点旁的 container 在代价矩阵里是最低代价 1（为了让寻路复用已有路），
+ * 结果**外矿路线会特意从主房 keeper 的岗位上穿过去** —— 实测 W33N55 的路线压在
+ * (3,24) 上，而主房 keeper 正是站在那儿挖 (4,25) 的。两者互相挤占，影响正常挖矿。
+ *
+ * 取 40：比空地、沼泽和已修道路都高，鼓励远程路线绕开；仍是软代价，
+ * 必要时能穿过，绝不封死自己的必经起点。
+ *
+ * ⚠️ 只保护容器格本身（2026-11-18 用户定案）：原来的「矿点 3×3 整圈」会让路线
+ * 无谓绕路（E41S29 的 road 全被抬到 8）。keeper 的工位是容器格，其余邻格不必让。
+ */
+const OUTER_ROAD_WORK_TILE_COST = 8;
+const OUTER_ROAD_SOURCE_CONTAINER_COST = 40;
+/**
+ * 外矿路线的代价阶梯（用户 2026-12-02 定案）。
+ *
+ *   蓝图内的 road              **1**（最低，主房只认自己的路网）
+ *   蓝图外的 road / road 工地   **2**
+ *   空地                       **3**
+ *   沼泽                       **10**
+ *   主房 rampart               **2**（可走，与「可走建筑」同档）
+ *   源/升级容器工作格          40（软惩罚，keeper/upgrader 站桩位）
+ *   不可走建筑 / 墙            255
+ *
+ * 「road 比草地便宜」是复用已有路、不再铺平行线的**唯一机制**（E58S25/E58S26
+ * 实测：把路抬到草地之上就会让重算绕草地，再沿新线铺一条平行路）。
+ * 蓝图内 road 再低一档，效果是主房内部尽量收进规划路网；但偏离蓝图的格子
+ * 仍有 2 的路可走，不会被判成墙（W33N55 的永久缺口就是这么来的）。
+ */
+const OUTER_ROAD_PLAN_ROAD_COST = 1;
+const OUTER_ROAD_ROAD_COST = 2;
+const OUTER_ROAD_PLAIN_COST = 3;
+/** 沼泽底价：明显高于空地，避免为省几格去踩沼泽（用户 2026-12-02 定为 10）。 */
+const OUTER_ROAD_SWAMP_COST = 10;
+/**
+ * 主房的 rampart 一律可走，按「可走建筑」计 2（用户 2026-12-02）。
+ *
+ * rampart 不再按「规划建筑 = 墙」处理：主房墙体/墙环上的 rampart 是我们自己
+ * 的防护结构，路线必须能通过（原来蓝图里的 rampart 会被写成 255，把主房
+ * 内部切成一堆不可走的格子）。**容器不在这里特判**：容器是工位，统一按
+ * 源/升级容器工作格 40 处理（用户 2026-12-02 明确否掉「主房容器固定 2」）。
+ */
+const OUTER_ROAD_HOME_RAMPART_COST = 2;
+/**
+ * 巡逻时在每个 keeperLair 驻守点停留多久（tick）。
+ *
+ * lair 每 300 tick 出一只 keeper。4 个 lair 一圈 = 移动时间（W34N55 约 100 tick）+ 4×停留。
+ * 停留 90 tick 时一圈 ≈ 460 tick，对每个 lair 的 300 tick 周期覆盖 ~30%——剩下的靠 keeper 主动来找我们的 miner，defenser 巡逻路上会撞见（findClosestByRange 会截住它们。
+ *
+ * 想提高覆盖率就调大这个值（一圈变长），或提高 OUTER_DEFENSE_TARGET_CNT 让多只错开巡逻。
+ * 可用 Memory.marketSettings.outerDefensePatrolDwell 调。
+ */
+const OUTER_DEFENSE_PATROL_DWELL = 90;
+/**
+ * 每只外矿防守爬认领几个 keeperLair。
+ *
+ * 原来 1 只爬要在一圈里走完 4 个窝：W34N55 一圈约 103 格 + 4×90 停留 ≈ 463 tick，
+ * 而 lair 每 300 tick 出一只 keeper —— 某个窝最长要等 460 tick 才有人来，而外矿
+ * keeper 只有 17 部件（1700 血），被 source keeper 约 400/发打几下就没了。
+ *
+ * 改成对半分：组0 守西边两个窝（挨着源 (3,17)/(10,33)），组1 守东边两个窝
+ * （挨着源 (32,32) 和矿物 (42,16)），覆盖率从 ~19% 提到 ~45%。
+ */
+const OUTER_DEFENSE_LAIRS_PER_CREEP = 2;
+/**
+ * 只打离自己这组窝多近的敌人。
+ *
+ * 原来是 `findClosestByPath(FIND_HOSTILE_CREEPS)` 全房找最近的一只：defenser
+ * 会被另一头的 keeper 一路牵着走，自己该守的矿工反而没人管（W34N55 实测
+ * defenser 出现在 (16,3)/(24,32)/(33,2)，离它该守的窝很远）。
+ * 现在只在自己的窝附近接战，超出这个半径的交给另一只。
+ */
+const OUTER_DEFENSE_GUARD_RADIUS = 8;
+/**
+ * T3 强化的「invader 小队」防守爬在目标房**连续多少 tick** 没见过 Invader 爬之后
+ * 回主房回收（见 squadDefenderShouldRecycle 与 Creep.prototype.outerDefense 的触发点）。
+ *
+ * 150 的理由：invader 小队是 3~5 只一起游荡的，清完一波不会再零散刷；而 invaderCore
+ * 会持续刷（每 6/3/2/1 tick 一只），那种房里的 `invaders.length` 会一直刷新计数器，
+ * 永远不会触发回收 —— 这是想要的行为（core 在场就不该撤）。150 tick 也短于一只防守爬
+ * 的接替提前量，所以撤了以后补员来得及。
+ */
+const OUTER_DEFENSE_RECYCLE_QUIET = 150;
+/**
+ * 「友军遇袭」接战半径：敌人在任意己方爬这一距离内，就算威胁到我们的作业，
+ * 由**距它最近**的那只防守爬出手（见 outerDefense 的选敌注释）。
+ *
+ * 来源：invader 小队（1000 血 × 3~4 只）会游荡到窝区守卫半径之外、正卡在我们的
+ * 运输路线上（实测 W34N55 北缘 (11~16,3) 一队就贴着去 W35N55 的走廊），
+ * 原规则下防守爬在旁边 3 格也不理 —— 矿工/搬运被逐个咬死。
+ */
+const OUTER_DEFENSE_HELP_RADIUS = 8;
+/**
+ * 同一只防守爬能兼顾的目标散布半径：已接战的防守爬对这一距离内的其它敌人
+ * 仍然"负责"（range 3 对射下换目标只需一两 tick），不另派第二只；超过它
+ * 才由空闲的次近者接手。
+ */
+const OUTER_DEFENSE_ENGAGE_SPREAD = 10;
+/**
+ * 主房**自己的**矿点在 storage 高于这个能量时暂停补员（外矿链永不停）。
+ *
+ * 实测（10-04，13 个 L8 房）：storage 合计 8.8M（单房 288k~1501k），13 个房
+ * **全部 hive0**（spawn/extension 满），升级爬在 MIN_CPU 下被冻结 —— 挖出来的
+ * 能量只是往 storage 里堆；而 26 只主房 keeper 实测 0.137 CPU/次 ≈ **3.6 CPU/tick**，
+ * 是整个 bot 里单角色第三贵的开销（13 房 carrier 39 只里 23 只空转是另一笔）。
+ *
+ * 三个条件**同时**成立才暂停：storage 高于阈值、hive 不缺能、**没有工地**。
+ * storage 掉回阈值以下 / hive 缺能 / 出现工地 → 下一次评估立刻恢复补员。
+ * 只影响本房自己的矿点，外矿 keeper 是收入来源不受影响。
+ * `Memory.marketSettings.homeMiningPauseEnergy = 0` 可整个关掉这个节流。
+ */
+const HOME_MINING_PAUSE_ENERGY = 200000;
+/**
+ * 在两个窝之间来回跑时，每个窝待多久。
+ *
+ * lair 每 300 tick 出一只 keeper。让「两个窝各待 D + 两趟路上 T」≈ 300，
+ * 回到同一个窝时正好赶上它下一次出怪 —— 这就是「确保时间足够」。
+ * T 用两窝之间的切比雪夫距离估（外矿还没修路时约 1 格/tick）。
+ * W34N55 实测：西组两窝相距 21 格 → D=129；东组相距 16 格 → D=134。
+ */
+const OUTER_DEFENSE_LAIR_CYCLE = 300;
+const OUTER_DEFENSE_MIN_DWELL = 60;
+const OUTER_DEFENSE_MAX_DWELL = 240;
+/**
+ * 道路未完工时，至少保持几只带 WORK 的 carrier 在铺路。
+ *
+ * 别调太高：外矿路线是单格宽的单行道，去程（keeper）和回程（carrier）共用，
+ * 爬一多就互相堵死（W33N55 实测 13 只挤在 12×7 的范围里，19 tick 只挪 1~3 格）。
+ * 2 只是「修路能并行 + 不至于把路堵死」的折中，路修完后这里自然不再补。
+ */
+/** 每轮每个矿点最多立多少个外矿道路工地（避免一个 tick 里 createConstructionSite 刷爆 CPU） */
+const OUTER_ROAD_SITE_BATCH = 20;
+/** 两次铺路间隔（tick）。铺路是幂等的，只是别每 tick 都全路线扫一遍 */
+const OUTER_ROAD_SITE_REFRESH = 100;
+/**
+ * 单个房间同时保留多少工地就停手。Screeps 每房上限 100 个工地，而多个外矿路线
+ * 常常共用主房（W33N55 同时是 3 个矿点的主房），全速铺很容易撞上限，
+ * `createConstructionSite` 会返回 ERR_FULL。留出余量给容器等其他工地。
+ */
+const OUTER_ROAD_SITE_ROOM_LIMIT = 85;
+/**
+ * 外矿路「掉到满血的这个比例以下」就算未完成，要派修路爬补回来。
+ *
+ * 原判据只看**有没有** road：有路 = 完成 → 不派修路爬 → 路面一直衰减到 0 消失，
+ * 那时这一格才是"没有 road"，爬得走空地/沼泽，而且重建一格要 5000 进度
+ * （≈5000 能量）。崩到 50% 就修回来的话：修 2500 血只花 250 能量
+ * （REPAIR_COST=0.1：1 能量 = 10 血），比从 0 重建便宜一个数量级，
+ * 而且用户永远看不到"这里没有路"的空窗（用户 10-04 报的 W34N55 (34,29) 就是
+ * 一条刚刚从 0 重建起来的路，hits 4800 而两侧老路面只有 2100~2600）。
+ *
+ * 取 50% 是因为它给了 ~2500 tick 的余量（路衰减 1 血/tick）：修路爬排队、
+ * 赶路、施工都来得及，也不会让修路爬长期占着 spawn。
+ */
+const OUTER_ROAD_KEEP_HITS = 0.5;
+/**
+ * 缓存路线「还走不走得通」的复检间隔（tick）。
+ *
+ * 主房里随时会盖起新建筑（实测 nuker 一盖好，缓存路线当场被堵死），而路线缓存
+ * 原本要等 1000 tick 才重算 —— 期间所有外矿爬全卡在那一段。
+ * 每 50 tick 复检一次：3 个矿点 × ~76 个路点 ≈ 4.6 次 lookForAt/tick，开销可接受。
+ */
+const OUTER_ROAD_VALIDATE_INTERVAL = 50;
+/**
+ * 路线缓存本身的有效期（tick）—— 超过就重算。
+ */
+const OUTER_ROAD_PATH_TTL = 1000;
+/**
+ * 外矿路点上连续卡住多久就改用移动优化器（而不是裸 creep.move）。
+ * 单格宽单行道上一有互堵，裸 move 会被引擎静默取消；交给 BetterMove 的
+ * 交通逻辑（对穿/让路）才解得开。见 moveToOuterRoadPoint 的说明。
+ */
+const OUTER_ROAD_STUCK_FALLBACK = 3;
+/** 卡到这么久才认定路线真的不可达、去重算（原来也是 10，但它同时会删整条缓存） */
+const OUTER_ROAD_STUCK_INVALIDATE = 25;
+/**
+ * 沿缓存外矿路线走不通时，容忍多少 tick 才认定「路线真被堵死」并作废重算。
+ *
+ * 这份缓存是**同一个矿点所有爬共用的一份**（keeper、carrier、修路爬都读它）。
+ * 原来一遇到 ERR_NO_PATH / ERR_NO_BODYPART 就 delete roadPathStr：任何一只爬
+ * 在某一 tick 被 keeper 挡了一下、踩到工地或沼泽，整条路线就对所有爬一起消失。
+ * 而重建路线的唯一入口 ensureOuterRoadPath 挂在 trySpawnOuterHarCarrier 里，
+ * 那个函数开头就被 spawnFailure 挡住 —— 主房 spawn 忙时根本进不去。于是路线
+ * 长时间缺失，路点就一直铺不下去（W34N55 实测：3 个矿点 roadPathStr 全空，
+ * 路停在 34 条 / 约需 90 条）。
+ *
+ * 现在单次失败只回退到原生 moveTo（照样走得动），连续失败超过这个 tick 数才作废。
+ */
+const OUTER_ROAD_FAIL_TOLERANCE = 100;
+/**
+ * 矿区干涸时，搬运爬最多在容器边等多少个 tick 再带着「不满半仓」的货回主房。
+ *
+ * 外矿 keeper 死后（或矿点没在采）容器里可能只剩几十能量，如果「取到就走」，
+ * carrier 会在主房和矿区之间来回搬碎货（实测一只一直往返挂机，store 10/1700）。
+ * 等够这个数就说明真的没得等了，带走总比空转强。
+ */
+const OUTER_CARRY_DRY_WAIT = 60;
+/**
+ * 矿区还在出货时，搬运爬最多在容器边等多少个 tick **装满**再回主房。
+ *
+ * 原来只要求「半仓」就出发，于是「容器里当时有 1300」就变成「这一趟只运 1300」
+ * —— 一趟的固定成本（来回 ~150 tick + 主房卸货）完全一样，少运的 400 能量是
+ * 纯损失。矿区单源产出 13.3~20/tick，而搬运爬的均摊运力只有 5~11/tick，
+ * 所以**多等一会永远划算**；这个上限只用来兜住「keeper 还活着但一直不出货」
+ * （被打跑 / 卡住 / 容器被拆）的情况，到点就带着手上的货走，绝不楔死。
+ *
+ * 取值 150 > 从空仓装满 1700 所需的 85~128 tick，正常情况都能等满。
+ */
+const OUTER_CARRY_FILL_WAIT = 150;
+/**
+ * terminal 里留给市场的能量储备（`carryEnergyAuto` 的 terminalReserve 同值）：
+ * 低于这个数的 terminal 能量不算「可支配」，不能被外矿补员当成资本。
+ */
+const OUTER_TERMINAL_RESERVE = 50000;
+/**
+ * 一只满编外矿搬运爬的 spawn 成本：33 CARRY × 50 + 17 MOVE × 50 = 2500。
+ *
+ * 用途见 outerCarrierBacklogQuota —— 外矿堆着的货「够喂饱几只搬运爬」是按这个
+ * 数折算的：一只一趟能运 1650，所以存货超过 2500 就意味着出这一只立刻回本。
+ * 体型见 getOuterHarCarrierBodyConfig，两者必须一起改。
+ */
+const OUTER_CARRIER_COST = 2500;
+/**
+ * 一只普通外矿搬运爬**一趟大约能运多少能量**：满编 50 部件 = 1,650（33 CARRY）。
+ *
+ * 配额（outerCarrierBacklogQuota）要按它折算「这批存货需要几只车」——
+ * 用 `OUTER_CARRIER_COST`（造车价 2,500）当分母是单位错配：那是**成本**，
+ * 不是**运力**，会把「4,000 货」算成 1 只（实际要 4 只），车队被封死在 1。
+ */
+const OUTER_CARRIER_TRIP = 1650;
+
+/**
+ * 外矿车换代缓冲（Overmind Overlord.ts 的 `prespawn` 项）。
+ *
+ * 换代判定 = `ttl > 生成时间(3×body) + 行军(pathTime) + PRESPAWN`。PRESPAWN
+ * 覆盖「接替请求发出时 spawn 正忙」的排队等待——守卫车换代已有实测校准机制
+ * （defSpawnQueueWait，封顶 600），搬运车先给固定 100：略早出发好过断档。
+ */
+const OUTER_CARRIER_PRESPAWN = 100;
+
+/**
+ * 装货前的最低回程 TTL 余量（用户 2026-11-29）。
+ *
+ * 回程时间取实测 `pathTime`（keeper 走完整条路的时间；缺失时退回路线长度）。
+ * `ttl < pathTime + 这个余量` 的外矿车不再从容器装货：能量留在容器里给下一只
+ * 车，空车自然老死也不带走一车能量 —— 现场 E52S29 (5,27) 路面上 845 能量的
+ * tombstone 就是满载车半路老死留下的。
+ */
+const OUTER_CARRIER_LOAD_RETURN_MARGIN = 50;
+
+/**
+ * 外矿搬运爬改绑冷��（tick）。用户 2026-11-17："远的车多近的少、反复横跳浪费
+ * 时间"——空车每 tick 按容器瞬时存量决定改绑，会在两矿点之间来回掉头。改绑后
+ * 至少稳定服务这么久才允许再次改绑：远矿点往返约 2×pathTime≈200 tick，400 约
+ * 两趟，足以让分配稳定下来。
+ */
+const OUTER_REBIND_COOLDOWN = 400;
+
+/**
+ * 源的平均产能 = energyCapacity / ENERGY_REGEN_TIME。
+ * 普通已占领/保留矿为 3000 / 300 = 10/tick；未保留矿为 5/tick。
+ * `ticksToRegeneration` 只是 300→0 的倒计时，**不是**分母。
+ */
+const SOURCE_REGEN_TICKS = 300;
+
