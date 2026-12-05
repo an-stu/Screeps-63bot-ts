@@ -472,7 +472,7 @@ export const sourceMethods4: any = {
     },
     /** 矿区目标（修路端点）：容器优先，否则源点。 */
     getOuterMineTarget(data: any) {
-        let container = Game.getObjectById(data.container);
+        let container: any = Game.getObjectById(data.container);
         return container ? container : new RoomPosition(data.x, data.y, data.roomName);
     },
     /**
@@ -745,7 +745,7 @@ export const sourceMethods4: any = {
                     needCarry = (container ? (container.store[RESOURCE_ENERGY] || 0) : 0) > ((link && link2 && (link.store.isFull() && link2.store.isFull())) ? 0 : 800)
                 }
             }
-            let centerLink = rm[StationCarry.stationName] && Game.getObjectById(rm[StationCarry.stationName][STRUCTURE_LINK]);
+            let centerLink: any = rm[StationCarry.stationName] && Game.getObjectById(rm[StationCarry.stationName][STRUCTURE_LINK]);
             if (needCarry && centerLink && !centerLink.store.isEmpty() && !room.used[centerLink.id]) {
                 if (room.storage) tasks.push([
                     UtilsTask.task(room.storage, "fillRes", "registerStationSourcesCarryInRoom", {resType: RESOURCE_ENERGY}),
