@@ -92,7 +92,7 @@ const sandbox = {
     DISMANTLE_POWER: 50, ATTACK_POWER: 30, RANGED_ATTACK_POWER: 10,
     HEAL_POWER: 12, RANGED_HEAL_POWER: 4, BUILD_POWER: 5,
     UPGRADE_CONTROLLER_POWER: 1, REPAIR_POWER: 100,
-    BOOSTS: {}, OBSTACLE_OBJECT_TYPES: [],
+    BOOSTS: {}, OBSTACLE_OBJECT_TYPES: [], COMMODITIES: {},
     POWER_INFO: { 4: { ops: 100 }, 1: { ops: 0 }, 2: { ops: 100 }, 3: { ops: 10 } },
     PWR_GENERATE_OPS: 1,
     PWR_OPERATE_SPAWN: 2,
@@ -437,5 +437,9 @@ if (sandbox.global.StationMineral.energyTooLowToMine({}) !== false) throw new Er
 void 0;
 if (typeof sandbox.global.StationCarry.generatorFillPowerSpawnTask !== "function") throw new Error("StationCarry 缺失");
 if (sandbox.global.STORE_OUT !== 2) throw new Error("STORE_* 常量错误");
+
+void 0;
+if (typeof sandbox.global.StationFactory.exec !== "function") throw new Error("StationFactory 缺失");
+if (!sandbox.global.HIGH_LEVEL_COMMODITIES || typeof sandbox.global.HIGH_LEVEL_COMMODITIES !== "object") throw new Error("HIGH_LEVEL_COMMODITIES 缺失");
 
 console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition/PowerCreep/Creep/Managers/Missions/CrossShard/Planner/AutoPlanner/Stations/Hive/Observer ready");

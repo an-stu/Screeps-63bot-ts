@@ -74,6 +74,12 @@ declare namespace WebAssembly {
 declare var Logger: any;
 declare var Utils: any;
 declare var minPlaneCnt: number;
+declare var HIGH_LEVEL_COMMODITIES: { [level: number]: { [res: string]: any } };
+declare var FACTORY_RES_MAX_NEED: { [res: string]: number };
+declare var BALANCE_POWER_FACTORY_LIST: { [level: number]: any[] };
+declare var BALANCE_POWER_FACTORY_MAP: { [level: number]: { [res: string]: number } };
+declare var BASE_DEPOSITS: string[];
+declare var LEVEL0_DEPOSITS: string[];
 declare var ROLE_PRIORITY: { [role: string]: number };
 declare var ROLE_PRIORITY_ALLOWED: (role: string) => boolean;
 declare var SPECIAL_ROOM: Set<string>;
