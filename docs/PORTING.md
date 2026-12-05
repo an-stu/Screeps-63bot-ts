@@ -145,6 +145,7 @@ npm run smoke        # 最小 Screeps 沙箱冒烟（scripts/smoke.cjs）
 
 - [x] `strategy_scouter` → `strategies/scouter.ts`
 - [x] `strategy_factoryPowerCreep` → `strategies/factoryPowerCreep.ts`
+- [x] `war_damageCal` → `strategies/warDamageCal.ts`
 - [ ] 其余策略模块（约 28 个）
 
 ### 大文件并行移植约定
@@ -153,3 +154,5 @@ npm run smoke        # 最小 Screeps 沙箱冒烟（scripts/smoke.cjs）
 `src/stations/sources_proN.ts`（导出 `sourceMethodsN` 对象，内部用
 `const pro = (global as any).StationSources` 自引用），主代理负责整合：
 按顺序 `Object.assign(pro, sourceMethodsN)`、补声明、tsc/smoke、提交。
+共享常量通过 `sources.ts` 导出的 `srcConst` 对象访问（自动收录全部模块级常量）。
+并发上限：同时最多 2 个活跃子代理（宿主限制）。
