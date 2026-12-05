@@ -11,6 +11,7 @@ import "./core/roomArray";
 import "./helpers/consoleLogger";
 import "./helpers/cpuUsed";
 import "./helpers/telemetrySegment";
+import "./helpers/roomResource";
 import "./helpers/error";
 import "./core/utils";
 import "./core/utilsTask";

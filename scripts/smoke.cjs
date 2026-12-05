@@ -59,6 +59,49 @@ const sandbox = {
     BODYPART_COST: { move: 50, work: 100, carry: 50, attack: 80, ranged_attack: 150, heal: 250, claim: 600, tough: 10 },
     STRUCTURE_CONTAINER: "container",
     OK: 0,
+    RESOURCE_ENERGY: "energy",
+    RESOURCE_POWER: "power",
+    RESOURCE_OPS: "ops",
+    RESOURCE_BATTERY: "battery",
+    RESOURCE_UTRIUM_BAR: "utrium_bar",
+    RESOURCE_LEMERGIUM_BAR: "lemergium_bar",
+    RESOURCE_KEANIUM_BAR: "keanium_bar",
+    RESOURCE_ZYNTHIUM_BAR: "zynthium_bar",
+    RESOURCE_PURIFIER: "purifier",
+    RESOURCE_OXIDANT: "oxidant",
+    RESOURCE_REDUCTANT: "reductant",
+    RESOURCE_GHODIUM_MELT: "ghodium_melt",
+    RESOURCE_COMPOSITE: "composite",
+    RESOURCE_CRYSTAL: "crystal",
+    RESOURCE_LIQUID: "liquid",
+    RESOURCE_DEVICE: "device",
+    RESOURCE_CIRCUIT: "circuit",
+    RESOURCE_MICROCHIP: "microchip",
+    RESOURCE_TRANSISTOR: "transistor",
+    RESOURCE_SWITCH: "switch",
+    RESOURCE_WIRE: "wire",
+    RESOURCE_SILICON: "silicon",
+    RESOURCE_MACHINE: "machine",
+    RESOURCE_HYDRAULICS: "hydraulics",
+    RESOURCE_FRAME: "frame",
+    RESOURCE_FIXTURES: "fixtures",
+    RESOURCE_TUBE: "tube",
+    RESOURCE_ALLOY: "alloy",
+    RESOURCE_METAL: "metal",
+    RESOURCE_ESSENCE: "essence",
+    RESOURCE_EMANATION: "emanation",
+    RESOURCE_SPIRIT: "spirit",
+    RESOURCE_EXTRACT: "extract",
+    RESOURCE_CONCENTRATE: "concentrate",
+    RESOURCE_CONDENSATE: "condensate",
+    RESOURCE_MIST: "mist",
+    RESOURCE_ORGANISM: "organism",
+    RESOURCE_ORGANOID: "organoid",
+    RESOURCE_MUSCLE: "muscle",
+    RESOURCE_TISSUE: "tissue",
+    RESOURCE_PHLEGM: "phlegm",
+    RESOURCE_CELL: "cell",
+    RESOURCE_BIOMASS: "biomass",
 };
 sandbox.global = sandbox;
 
@@ -124,4 +167,19 @@ sandbox.global.HelperTelemetrySegment.exec();
 const segText = sandbox.RawMemory.segments[90];
 if (typeof segText !== "string" || JSON.parse(segText).v !== 1) throw new Error("遥测段未写入");
 
-console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry ready");
+// 资源看板：放一个带 storage 的自有房，验证总表与颜色表
+Game.rooms.W1N1 = {
+    name: "W1N1", my: true,
+    controller: { my: true },
+    storage: { store: { energy: 1000, U: 50, getFreeCapacity: () => 500, getCapacity: () => 500000 } },
+    terminal: undefined,
+    factory: undefined,
+    labs: [],
+};
+if (sandbox.global.RES_COLOR_MAP.energy !== "rgb(255,242,0)") throw new Error("RES_COLOR_MAP 未挂载");
+const resText = sandbox.global.HelperRoomResource.showAllRes();
+if (typeof resText !== "string" || !resText.startsWith("Game.cpu.used:")) throw new Error("showAllRes 返回值错误");
+const roomResText = sandbox.global.HelperRoomResource.showRoomRes();
+if (typeof roomResText !== "string") throw new Error("showRoomRes 返回值错误");
+
+console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource ready");
