@@ -680,3 +680,101 @@ Creep.prototype.harvestMineralOuterCarry = function (this: any): void {
         return;
     }
 };
+
+/**
+ * 修外矿矿物容器（自循环，不写死任务栈）。
+ *
+ * 容器 5000 进度，build 是 1 能量换 1 进度，而爬身上只有几百容量，所以必须来回运。
+ * 每 tick 看状态自己补一步：能量空了就插一条回主房 storage 取能量的 carryRes，
+ * 那条任务取完自己 pop 掉，下一 tick 又回到本任务继续修。
+ * 容器建成后（data["container"] 由 StationMineral.update 写上）回收，不留闲爬。
+ */
+Creep.prototype.buildOuterMineralContainer = function (this: any): void {
+    const task = this.headTask();
+    if (task && pro.outerRetreatCheck(task.roomName)) return pro.outerRetreatMove(this, false);
+    const rm = Memory.rooms[task.roomName];
+    const data = rm && rm[StationMineral.stationName];
+    const container: any = data && Game.getObjectById(data["container"]);
+    if (!data || container) {
+        return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
+    }
+    const site: any = (data["containerSite"] && Game.getObjectById(data["containerSite"]))
+        || Game.getObjectById(task.id);
+    if (!site) {
+        return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
+    }
+    if (this.store[RESOURCE_ENERGY] == 0) {
+        const home = Game.rooms[task.homeRoom];
+        const storage = home && home.storage;
+        // 主房也没能量就原地等，别空跑去取
+        if (!storage || storage.store[RESOURCE_ENERGY] == 0) return;
+        this.addTask(UtilsTask.task(storage, "carryRes", undefined, { resType: RESOURCE_ENERGY }));
+        return this.execLastTask();
+    }
+    if (!this.pos.inRangeTo(site, 3)) {
+        this.moveTo(site, { range: 3, visualizePathStyle: { stroke: "#fffa00" } });
+        return;
+    }
+    this.build(site);
+};
+
+// 同房间同一 tick 的 keeper 可能都没看到工地。把「空房」结果只保留到当前 tick，
+// 避免每只爬都重新读取/扫描空列表；下一 tick 必定重查，不在 Memory 留负缓存。
+let keeperEmptyConstructionRoomsTick = -1;
+let keeperEmptyConstructionRooms: any = Object.create(null);
+
+function getKeeperConstructionSites(room: any): any[] | undefined {
+    if (keeperEmptyConstructionRoomsTick !== Game.time) {
+        keeperEmptyConstructionRoomsTick = Game.time;
+        keeperEmptyConstructionRooms = Object.create(null);
+    }
+    if (keeperEmptyConstructionRooms[room.name]) return undefined;
+    const sites = room.constructionSite;
+    if (!sites || sites.length == 0) {
+        keeperEmptyConstructionRooms[room.name] = true;
+        return undefined;
+    }
+    return sites;
+}
+
+// 每房每 tick「tile → 最早列表序号工地」索引。旧实现在没有邻接工地时
+// keeperCsId 恒 undefined，导致每 tick 对全房工地 .find(isNearTo)；改为 O(9)
+// 邻格查表。必须保留 .find 语义：多个邻接工地取列表序号最早者（同格多个工地也
+// 取最早），房间边缘外无工地、不得越界。
+let keeperSiteIndexTick = -1;
+let keeperSiteIndexRooms: any = Object.create(null);
+
+function getKeeperSiteTileIndex(room: any): any {
+    if (keeperSiteIndexTick !== Game.time) {
+        keeperSiteIndexTick = Game.time;
+        keeperSiteIndexRooms = Object.create(null);
+    }
+    if (room.name in keeperSiteIndexRooms) return keeperSiteIndexRooms[room.name];
+    const sites = getKeeperConstructionSites(room);
+    if (!sites) return (keeperSiteIndexRooms[room.name] = null);
+    const index: any = Object.create(null);
+    for (let i = 0; i < sites.length; i++) {
+        const p = sites[i].pos;
+        const key = p.x * 50 + p.y;
+        if (index[key] === undefined) index[key] = i;
+    }
+    return (keeperSiteIndexRooms[room.name] = { sites, index });
+}
+
+/** 取 8 邻格内最早的工地（没有则 undefined）。 */
+function keeperNearestSite(room: any, pos: any): any {
+    const entry = getKeeperSiteTileIndex(room);
+    if (!entry) return undefined;
+    let best: number | undefined;
+    for (let dx = -1; dx <= 1; dx++) {
+        const x = pos.x + dx;
+        if (x < 0 || x > 49) continue;
+        for (let dy = -1; dy <= 1; dy++) {
+            const y = pos.y + dy;
+            if (y < 0 || y > 49) continue;
+            const i = entry.index[x * 50 + y];
+            if (i !== undefined && (best === undefined || i < best)) best = i;
+        }
+    }
+    return best === undefined ? undefined : entry.sites[best];
+}
