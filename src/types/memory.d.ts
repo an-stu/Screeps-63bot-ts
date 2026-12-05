@@ -1,3 +1,8 @@
+/** creep 记忆：旧代码按需写入 role/tasks/roomName 等键。 */
+interface CreepMemory {
+    [key: string]: any;
+}
+
 /** 房间记忆：旧代码按需写入 structMap/stationUpgrade 等键。 */
 interface RoomMemory {
     [key: string]: any;

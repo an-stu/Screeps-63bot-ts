@@ -13,6 +13,7 @@ import "./helpers/cpuUsed";
 import "./helpers/telemetrySegment";
 import "./helpers/roomResource";
 import "./helpers/visual";
+import "./helpers/consoleDashboard";
 import "./helpers/error";
 import "./core/utils";
 import "./core/utilsTask";

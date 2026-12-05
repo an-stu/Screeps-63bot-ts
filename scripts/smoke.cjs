@@ -66,6 +66,8 @@ const sandbox = {
     BODYPART_COST: { move: 50, work: 100, carry: 50, attack: 80, ranged_attack: 150, heal: 250, claim: 600, tough: 10 },
     STRUCTURE_CONTAINER: "container",
     OK: 0,
+    FIND_HOSTILE_CREEPS: 2,
+    FIND_CREEPS: 1,
     RESOURCE_ENERGY: "energy",
     RESOURCE_POWER: "power",
     RESOURCE_OPS: "ops",
@@ -177,8 +179,10 @@ if (typeof segText !== "string" || JSON.parse(segText).v !== 1) throw new Error(
 // 资源看板：放一个带 storage 的自有房，验证总表与颜色表
 Game.rooms.W1N1 = {
     name: "W1N1", my: true,
-    controller: { my: true },
-    storage: { store: { energy: 1000, U: 50, getFreeCapacity: () => 500, getCapacity: () => 500000 } },
+    controller: { my: true, level: 5, progress: 100, progressTotal: 1000 },
+    energyAvailable: 100, energyCapacityAvailable: 300,
+    find: () => [],
+    storage: { store: { energy: 1000, U: 50, getFreeCapacity: () => 500, getCapacity: () => 500000, getUsedCapacity: () => 1050 } },
     terminal: undefined,
     factory: undefined,
     labs: [],
@@ -203,4 +207,12 @@ visualApi.showText("W1N1", "hi", { x: 10, y: 10 }, "cyan", 0.5);
 visualApi.showLine({ x: 1, y: 1, roomName: "W1N1" }, { x: 2, y: 2, roomName: "W1N1" }, "red");
 Game.time = 12;
 
-console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual ready");
+// 看板：总览与单房详情都应渲染成功，dash 带 help 属性
+const okOverview = sandbox.global.dash();
+if (okOverview !== "dashboard rendered") throw new Error("dash() 返回错误: " + okOverview);
+const okRoom = sandbox.global.dash("W1N1");
+if (okRoom !== "dashboard rendered: W1N1") throw new Error("dash(room) 返回错误: " + okRoom);
+if (typeof sandbox.global.dash.help !== "string") throw new Error("dash.help 缺失");
+if (!sandbox.global.ConsoleDashboard) throw new Error("global.ConsoleDashboard 未挂载");
+
+console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard ready");
