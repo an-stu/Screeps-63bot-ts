@@ -88,3 +88,22 @@ interface Room {
     randomPosition(): RoomPosition;
     findUnWalkAbleStructures(): Structure[];
 }
+
+/** RoomPosition 扩展（src/prototypes/roomPosition.ts）。 */
+interface RoomPosition {
+    nearPos(range?: number): RoomPosition[];
+    borderNextPos(): RoomPosition;
+    getBorderDirect(): number;
+    isBorder(): boolean;
+    walkable(withCreep?: boolean, rampartOwnerUserName?: string | null): boolean;
+    isTerrainWall(): boolean;
+    walkableAroundCnt(withCreep?: boolean): number;
+    getRoomCoordinate(): { x: number; y: number };
+    isCrossRoomNearTo(other: any): boolean;
+    crossRoomGetRangeTo(other: any): number;
+    crossRoomSubPos(other: any): { x: number; y: number };
+    getDirectPos(direction: number): RoomPosition;
+    $createFlag?: any;
+    coverRampart(): StructureRampart | undefined;
+    hashCode(): number;
+}

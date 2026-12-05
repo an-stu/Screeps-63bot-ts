@@ -75,6 +75,8 @@ const sandbox = {
     BODYPART_COST: { move: 50, work: 100, carry: 50, attack: 80, ranged_attack: 150, heal: 250, claim: 600, tough: 10 },
     STRUCTURE_CONTAINER: "container",
     ERR_TIRED: -6,
+    TOP: 1, TOP_RIGHT: 2, RIGHT: 3, BOTTOM_RIGHT: 4,
+    BOTTOM: 5, BOTTOM_LEFT: 6, LEFT: 7, TOP_LEFT: 8,
     CONTROLLER_STRUCTURES: { 7: { extension: 28 }, 8: { extension: 28 } },
     RESOURCES_ALL: ["energy", "power", "ops", "U", "L", "K", "Z", "X", "O", "H", "G"],
     OK: 0,
@@ -152,6 +154,9 @@ const sandbox = {
 };
 sandbox.global = sandbox;
 
+sandbox.Room.Terrain = class Terrain {
+    get() { return 0; }
+};
 sandbox.exports = sandbox.module.exports;
 vm.runInNewContext(code, sandbox, { filename: "dist/main.js" });
 
@@ -300,4 +305,17 @@ if (fakeRoom.isDownGrade()) throw new Error("room.isDownGrade 错误");
 if (!fakeRoom.randomPosition()) throw new Error("room.randomPosition 错误");
 if (fakeRoom.getEnergyAvailable() !== 100) throw new Error("room.getEnergyAvailable 错误");
 
-console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes ready");
+// RoomPosition 扩展
+const RP = sandbox.RoomPosition;
+if (!new RP(0, 20, "E3S3").isBorder()) throw new Error("isBorder 错误");
+if (new RP(20, 20, "E3S3").isBorder()) throw new Error("isBorder 误判");
+const nextPos = new RP(49, 0, "E1N1").getDirectPos(sandbox.TOP_RIGHT);
+if (nextPos.roomName !== "E2N2" || nextPos.x !== 0 || nextPos.y !== 49) throw new Error("getDirectPos 跨房错误: " + JSON.stringify(nextPos));
+if (new RP(1, 35, "W5N8").crossRoomGetRangeTo(new RP(48, 35, "W6N8")) !== 3) throw new Error("crossRoomGetRangeTo 错误");
+if (new RP(25, 25, "W1N1").nearPos(1).length !== 8) throw new Error("nearPos 错误");
+const h1 = new RP(10, 10, "E5N5").hashCode();
+const h2 = new RP(10, 10, "E5N6").hashCode();
+if (h1 === h2) throw new Error("RoomPosition.hashCode 房间维度未参与");
+if (new RP(1, 1, "W1N1").isTerrainWall()) throw new Error("isTerrainWall 错误");
+
+console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition ready");
