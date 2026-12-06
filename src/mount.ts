@@ -89,7 +89,7 @@ import "./strategies/raLCombat";
 import "./strategies/teamRaL1";
 import "./strategies/raL6";
 import "./strategies/raL1Watch";
-// TODO(未移植): ./strategies/raL1Siege
+import "./strategies/raL1Siege";
 // TODO(未移植): 闲聊 v1.0 / 闲聊语料自定义（控制台闲聊，非运行必需）
 
 global.isSaveCpu = Game.shard.name === SAVE_CPU_SHARD;
