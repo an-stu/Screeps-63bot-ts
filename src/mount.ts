@@ -55,6 +55,7 @@ import "./strategies/cleanBuild";
 import "./strategies/pillage";
 import "./strategies/defenserHighWay";
 import "./strategies/atkL2";
+import "./strategies/warCache";
 
 
 global.isSaveCpu = Game.shard.name === SAVE_CPU_SHARD;
