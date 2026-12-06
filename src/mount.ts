@@ -69,6 +69,7 @@ import "./strategies/warAttackRoom";
 import "./strategies/deposits";
 import "./strategies/tradeCrossShard";
 import "./strategies/claim";
+import "./strategies/npcConvoy";
 import "./strategies/outerHarvest";
 import "./strategies/raL6";
 import "./strategies/marketPrice";
