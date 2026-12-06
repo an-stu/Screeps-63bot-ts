@@ -5,77 +5,92 @@
  * TypeScript 版本用 import 的副作用复刻同样的顺序；新增模块必须按依赖顺序
  * 追加到下面的 import 列表里。
  */
+import { SAVE_CPU_SHARD } from "./config/constants";
 import "./core/priorityQueue";
 import "./core/algorithm";
 import "./core/roomArray";
 import "./helpers/consoleLogger";
 import "./helpers/cpuUsed";
-import "./helpers/telemetrySegment";
 import "./helpers/roomResource";
+import "./helpers/error";
 import "./helpers/visual";
 import "./helpers/consoleDashboard";
-import { SAVE_CPU_SHARD } from "./config/constants";
-import "./helpers/error";
-import "./core/structureCache";
+import "./helpers/telemetrySegment";
 import "./core/utils";
 import "./core/utilsTask";
 import "./core/betterMove";
+import "./core/structureCache";
+// 原型扩展：顺序与原 main_mount.js 一致（creep → powerCreep → room → roomPosition → store → flag）。
+// BetterMove 必须排在它们之前，它包装了 Creep.prototype.moveTo/move/harvest/attack。
+import "./prototypes/creep";
+import "./prototypes/powerCreep";
+import "./prototypes/room";
+import "./prototypes/roomPosition";
 import "./prototypes/store";
 import "./prototypes/flag";
-import "./prototypes/room";
-import "./prototypes/creep";
-import "./prototypes/roomPosition";
-import "./prototypes/powerCreep";
+// 管理器
 import "./managers/rooms";
 import "./managers/creeps";
 import "./managers/flags";
 import "./managers/planner";
 import "./managers/autoPlanner";
-import "./stations/defense";
-import "./stations/sources";
-import "./stations/work";
-import "./stations/tower";
-import "./stations/hive";
-import "./stations/observer";
-import "./stations/mineral";
-import "./stations/carry";
-import "./stations/factory";
-import "./stations/lab";
-import "./stations/upgrade";
 import "./managers/missions";
 import "./managers/crossShard";
-// 策略层（按原 main_mount.js 的加载顺序，后续模块继续往下追加）
-import "./strategies/scouter";
-import "./strategies/factoryPowerCreep";
+// 战争策略（先于 station 层，与原版一致）
 import "./strategies/warDamageCal";
-import "./strategies/warTeamControl";
-import "./strategies/raLCombat";
-import "./strategies/blockRoom";
-import "./strategies/warDefenseCore";
-import "./strategies/cleanBuild";
-import "./strategies/pillage";
-import "./strategies/defenserHighWay";
-import "./strategies/atkL2";
 import "./strategies/warCache";
 import "./strategies/warTeamCore";
+import "./strategies/warTeamControl";
 import "./strategies/warTeamFlag";
+import "./strategies/warAttackRoom";
+import "./strategies/warDefenseCore";
 import "./strategies/warPowerCreepOperator";
 import "./strategies/teamL2";
-import "./strategies/minSizeRoom";
+// station 层
+import "./stations/defense";
+import "./stations/sources";
+import "./stations/mineral";
+import "./stations/hive";
+import "./stations/carry";
+import "./stations/upgrade";
+import "./stations/work";
+import "./stations/tower";
+import "./stations/lab";
+import "./stations/factory";
+import "./stations/observer";
+// 经济/外交策略（顺序照抄原 main_mount.js）
+import "./strategies/npcConvoy";
 import "./strategies/lowLevel";
 import "./strategies/highLevel";
-import "./strategies/powerBank";
-import "./strategies/warAttackRoom";
-import "./strategies/deposits";
-import "./strategies/tradeCrossShard";
-import "./strategies/claim";
-import "./strategies/gclRoom";
-import "./strategies/npcConvoy";
+import "./strategies/minSizeRoom";
+import "./strategies/factoryPowerCreep";
+// TODO(未移植): ./strategies/resourceBalance
 import "./strategies/outerHarvest";
-import "./strategies/raL6";
+// TODO(未移植): ./strategies/outerInvaderPlan
+// TODO(未移植): ./strategies/outerInvaderDefense
+import "./strategies/scouter";
 import "./strategies/marketPrice";
+// TODO(未移植): ./strategies/market
+import "./strategies/claim";
+import "./strategies/tradeCrossShard";
+// TODO(未移植): ./strategies/claimCrossShard
+// TODO(未移植): ./strategies/buildCrossShard
+// TODO(未移植): ./strategies/crossShardHaul
+// TODO(未移植): ./strategies/crossShardSupply
+import "./strategies/cleanBuild";
+import "./strategies/blockRoom";
+import "./strategies/pillage";
+import "./strategies/deposits";
+import "./strategies/powerBank";
+import "./strategies/gclRoom";
+import "./strategies/atkL2";
+import "./strategies/defenserHighWay";
+import "./strategies/raLCombat";
 import "./strategies/teamRaL1";
-
+import "./strategies/raL6";
+// TODO(未移植): ./strategies/raL1Watch
+// TODO(未移植): ./strategies/raL1Siege
+// TODO(未移植): 闲聊 v1.0 / 闲聊语料自定义（控制台闲聊，非运行必需）
 
 global.isSaveCpu = Game.shard.name === SAVE_CPU_SHARD;
 // 任务派发节流开关（按 shard 持久化在各自的 Memory）：
