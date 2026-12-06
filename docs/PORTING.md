@@ -211,3 +211,14 @@ npm run smoke        # 最小 Screeps 沙箱冒烟（scripts/smoke.cjs）
 - creep 任务链正常：`harvestEnergy` / `fillHive` / `upgrade`；
 - **控制器从 RCL1 升到 RCL2**（`stats.RCL` 从 183% 归零后重新累积），说明采集→孵化→送能→升级整条经济链在 TS 版上闭合；
 - 存活 creep 10 只，CPU ≈ 0.7/tick，bucket 10000。
+
+### 待做：与原版的行为对拍（同一房间、两个分支）
+
+私服上同一个用户/房间可以切换 active branch，因此可以做「同一房间、连续 tick 段」的对拍：
+1. 当前 `ts` 分支跑 N tick，记录 `creeps` 数量/角色/任务名、`stats.RCL`、spawn 能量、CPU；
+2. `POST /api/user/set-active-branch {branch:"main", activeName:"activeWorld"}` 切回 JS 版，
+   同样跑 N tick 记录同一组指标；
+3. 逐项比对（允许 spawn 时序抖动，看趋势与任务分布）。
+
+注意：切换分支会共用同一份 `Memory`，对拍前应先备份/清空 `Memory`（`POST /api/user/memory`，
+或用 console 执行 `Memory = {}`），否则两边会互相污染。

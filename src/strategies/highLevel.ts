@@ -669,5 +669,311 @@ const pro: any = {
             if (!freeCarries.length) return;
         }
     },
-    // <<<APPEND>>>
+    /**
+     * carrier 编制与孵化（最多 7 只）。
+     *
+     * 编制按 RCL 分档：RCL<8 按「矿点 + keeper」折半动态算（2~3，缺能 +1，无升级 link +1），
+     * RCL8 压到 2（link 少 4 个 +1，hive 真被抽干且运力打满才临时 +2）。这是 2026-10-04
+     * 实测 36 只 carrier 里 23 只无任务、每只 ~0.1 CPU/tick 之后收紧的结果。
+     */
+    trySpawnCarrier(room: any): void {
+        if (global.StationDefense && StationDefense.nukeEvacActive && StationDefense.nukeEvacActive(room)) return;
+        room.memory.carryBusy = room.memory.carryBusy || []
+        if (!room.memory.carryBusy.length) room.memory.carryBusy = []
+        const avgBusy = room.memory.carryBusy.sum() / room.memory.carryBusy.length
+        // 主房能量循环保护：storage 有能量但 spawn/extension 严重缺电时，无条件补 carrier
+        //（每 100 tick 至少补一只），否则主房永远起不来。
+        const capacity = room.energyCapacityAvailable || 0;
+        const available = room.getEnergyAvailable();
+        const deficit = Math.max(0, capacity - available);
+        const storageEnergy = room.storage ? (room.storage.store[RESOURCE_ENERGY] || 0) : 0;
+        const starved = storageEnergy > deficit && storageEnergy > 50000 && deficit > capacity * 0.3;
+        // 只把真有搬运能力的爬算进编制：hive 被抽干时 calcBodyPart 可能产出连 CARRY 都
+        // 没有的「carrier」，实测 W33N55 三只 0 CARRY 的假 carrier 占满编制，真搬运不再
+        // 补员 ⇒ hive 永远填不上、2600 能量的防守爬与 2500 的外矿搬运永远付不起。
+        const carrierList: any[] = room.creeps("carrier", false)
+            .filter((e: any) => !e.body || e.body.some((p: any) => p.type == CARRY));
+        const carrierCnt = carrierList.length;
+        const workerCnt = room.creeps("worker", false).length;
+        // keeper 先跑时，昂贵体型失败会把 spawnFailure 锁住整个 tick；carrier 分支按
+        // 当前真实可用能量重算，避免便宜的 bootstrap carrier 被挡住。
+        const spawnCarrierNow = (body: any): void => {
+            // 退化体型保护：要造的是搬运爬，body 里连一个 CARRY 都没有时造出来只会占编制。
+            if (!body || !body.some((p: any) => p === CARRY)) return;
+            if (Utils.getBodyEnergyNeed(body) > pro.spawnTickBudget(room)) return;
+            room.spawnFailure = false;
+            // 不要清 room.currentEnergyAvailable：它是本 tick 的孵化预算缓存，而
+            // room.energyAvailable 在同一 tick 内不会反映刚花掉的能量（2026-11-05 W26N58
+            // 实测孵完 2,200 的 worker 后读回仍是 2,300）。清成 undefined 会让下一次
+            // trySpawn 用满格旧值重算体型，白占 pass 还把 spawnFailure 置真。
+            StationHive.trySpawn(room, room.name, body, "carrier", []);
+        };
+        // 目标 carrier 数量：高等级房保留 7 只上限；低等级房按矿点 + keeper 动态计算。
+        let carrierTarget = 7;
+        if (room.level < 8) {
+            const sourceCnt = room.source ? room.source.length : 2;
+            const keeperCnt = room.creeps("harvestEnergyKeeper", false).length;
+            // 动态目标：基础按「矿点 + keeper」折半（E53S21: 2+2 → 2），hive 缺口时 +1。
+            // 不主动 recycle 超编 carrier，让多余的爬自然老死。
+            carrierTarget = Math.max(2, Math.min(3, Math.ceil((sourceCnt + keeperCnt) / 2)));
+            if (StationHive.HiveNeedToFill(room)) carrierTarget = Math.min(3, carrierTarget + 1);
+            // 没有升级 link 的房（RCL4~5）编制 +1：控制器容器只能靠 carrier 一趟趟送，
+            // 实测 2026-10-23 W26N58 只剩 1 只 carrier 时控制器容器恒 0、进度冻结 40+ tick。
+            const upgLink: any = room.memory[StationUpgrade.stationName]
+                && Game.getObjectById(room.memory[StationUpgrade.stationName][STRUCTURE_LINK]);
+            if (!upgLink) carrierTarget = Math.min(4, carrierTarget + 1);
+        }
+        else {
+            // RCL8 大多通过 link 转运（用户 2026-10-26「允许收到 2，但注意房间运营不要出问题」）。
+            carrierTarget = 2;
+            if (room.link.length < 4) carrierTarget += 1;
+            // hive 缺能才加编，而且要真缺（缺口 > 容量 30%）并且现有搬运基本都在忙，才 +2。
+            // 旧写法只看 HiveNeedToFill 就 +2，形成「加编 → 老死 → 再加编」的棘轮
+            //（2026-10-26 实测 44 只搬运里 17 只空闲且空手）。
+            if (StationHive.HiveNeedToFill(room)) {
+                const cap = room.energyCapacityAvailable || 0;
+                const hiveDeficit = Math.max(0, cap - room.getEnergyAvailable());
+                const busyCnt = carrierList.filter((e: any) => !e.spawning && !e.isFree()).length;
+                if (hiveDeficit > cap * 0.3 && busyCnt >= carrierCnt - 1) carrierTarget += 2;
+            }
+        }
+        // 极端自救：只有 worker 与 carrier 同时为零才立即评估。有存量能量 → 当前预算内
+        // 最大的 carrier；没有存量 → 当前预算内最大的 worker（去挖矿）。
+        if (workerCnt == 0 && carrierCnt == 0
+            && StationHive.HiveNeedToFill(room)
+            && room.energyAvailable >= 200) {
+            // 可用存量 = terminal 全部 + storage 超过 2000 的部分 + container/link。
+            // storage 只有几百能量时 carrier 取不出来，应改生 worker 挖矿。
+            const terminalEnergy = room.terminal ? (room.terminal.store[RESOURCE_ENERGY] || 0) : 0;
+            const storageUsable = room.storage ? Math.max(0, (room.storage.store[RESOURCE_ENERGY] || 0) - 2000) : 0;
+            const containerEnergy = room.container.reduce((a: number, c: any) => a + (c.store[RESOURCE_ENERGY] || 0), 0);
+            const linkEnergy = room.link.reduce((a: number, l: any) => a + (l.store[RESOURCE_ENERGY] || 0), 0);
+            const haulableEnergy = terminalEnergy + storageUsable + containerEnergy + linkEnergy;
+            const noEnergyProducer = room.creeps("harvestEnergyKeeper", false).length == 0;
+            if (haulableEnergy > 0) {
+                spawnCarrierNow(StationCarry.getCarrierBodyConfig(room));
+            } else if (noEnergyProducer && room.energyAvailable >= 200) {
+                const workerBody = StationWork.getMiddleLevelWorkerBodyConfig(room);
+                const harData = _.values(room.memory[StationSources.stationName] || {}).find((d: any) => d && d.id);
+                const bootTasks = harData ? StationSources.generatorReleaseAbleHarTask(harData) : [];
+                if (Utils.getBodyEnergyNeed(workerBody) <= pro.spawnTickBudget(room)) {
+                    room.spawnFailure = false;
+                    // 同 spawnCarrierNow：只解粘滞标记，不动孵化预算缓存。
+                    StationHive.trySpawn(room, room.name, workerBody, "worker", bootTasks);
+                }
+            }
+            if (room.memory.carryBusy.length > 130) room.memory.carryBusy = room.memory.carryBusy.slice(-100)
+            room.memory.carryBusy.push(0)
+            return;
+        }
+        // 「够满配 carrier」的门槛按本房容量折算，不能写死 2,500 —— 那是 RCL8（12,900）的
+        // 量级，对 cap ≤ 2,500 的 RCL5/6 房永不可达（2026-11-01 W26N58：目标 4 只、在职 2 只，
+        // 手上 49k storage + 48k terminal 却补不出第 3 只）。折算后 RCL8 仍是 2,500。
+        const carrierBodyMinEnergy = Math.min(2500, (room.energyCapacityAvailable || 0) * 0.6);
+        // 正常补员不再生产 750 应急小 carrier：hive 临时低能量时等满配。hive 缺口 + 能量
+        // 已够满配时不看 avgBusy 门槛（空 hive 时均值常年 <0.85，单 carrier 永远等不到第二只）。
+        if (carrierCnt < carrierTarget && (global.taskDispatchThrottle === false || (Game.time + room.hashCode()) % 25 == 0)
+            && StationHive.HiveNeedToFill(room) && room.energyAvailable >= carrierBodyMinEnergy) {
+            spawnCarrierNow(StationCarry.getCarrierBodyConfig(room));
+            if (room.memory.carryBusy.length > 130) room.memory.carryBusy = room.memory.carryBusy.slice(-100)
+            room.memory.carryBusy.push(0)
+            return;
+        }
+        if (starved && carrierCnt < carrierTarget && (global.taskDispatchThrottle === false || (Game.time + room.hashCode()) % 100 == 0)) {
+            spawnCarrierNow(StationCarry.getCarrierBodyConfig(room))
+            if (room.memory.carryBusy.length > 130) room.memory.carryBusy = room.memory.carryBusy.slice(-100)
+            room.memory.carryBusy.push(0)
+            return;
+        }
+        // 「运力打满」这条判据在只剩 1 只时必须自动放行，否则唯一的常规补员路径永久不可达
+        //（carryBusy 阈值是 0.85×在册只数，n=1 的样本只有 0/1，均值实测 0.692 < 0.85；
+        //  2026-11-04 E53S21 实地：carrier 只剩 1 只，一直等 %25 相位凑上才补出第 2 只）。
+        // 接班覆盖：按满配车体的孵化时间前置（body×3）+ 3 tick 余量；覆盖数排除即将老死的
+        // 车（它们来不及接班），孵化中的新车算覆盖，所以每只老车在窗口内只补一只。
+        const fullCarrierBody = StationCarry.getCarrierBodyConfig(room);
+        const carrierReplaceLead = fullCarrierBody.length * 3 + CARRIER_REPLACE_PRESPAWN;
+        const aliveCarrierCnt = carrierList.filter((e: any) => e.spawning || !e.ticksToLive
+            || e.ticksToLive > carrierReplaceLead).length;
+        const haulerSaturated = carrierCnt <= 1 || avgBusy > aliveCarrierCnt * 0.85;
+        // 用覆盖数（而非含将死的 carrierCnt）对标 carrierTarget ⇒ 老车还没死接替车就开始孵；
+        // 仍需 haulerSaturated（用户 2026-11-29：利用率不能丢）。
+        if ((carrierCnt <= 0 && (room.storage.store[RESOURCE_ENERGY] > 3000 || room.creeps("harvestEnergyKeeper", false).length > 0)) || (
+            aliveCarrierCnt < carrierTarget &&
+            !(StationHive.HiveNeedToFill(room) && room.energyAvailable < carrierBodyMinEnergy) &&
+            haulerSaturated)) {
+            spawnCarrierNow(StationCarry.getCarrierBodyConfig(room))
+        }
+        if (room.memory.carryBusy.length > 130) room.memory.carryBusy = room.memory.carryBusy.slice(-100)
+        room.memory.carryBusy.push(room.creeps("carrier").filter((e: any) => !e.isFree()).reduce((a: number) => a + 1, 0))
+    },
+    /**
+     * 本房是否有「可供 worker 消耗」的能量（见 WORKER_ENERGY_FLOOR）。
+     *
+     * 有 keeper 在挖 = 有收入 = 花掉的会被补回来；否则要求 storage 达到阈值。
+     */
+    workerHasEnergyToSpend(room: any): boolean {
+        if (!room) return false;
+        // 有收入（本房还活着挖矿的 keeper）→ worker 干得了活，不算「用不了」
+        if (room.creeps("harvestEnergyKeeper", false).length) return true;
+        const floor = Number(Memory.marketSettings && Memory.marketSettings.workerEnergyFloor)
+            || WORKER_ENERGY_FLOOR;
+        return !!(room.storage && (room.storage.store[RESOURCE_ENERGY] || 0) >= floor);
+    },
+
+    /**
+     * 本房是否「有余力做可选的能量消耗」（只看本房 storage）。
+     *
+     * 与 StationHive.isEnergyAbundant 是两个层次：那个是账号级（带滞回，决定整个号
+     * 宽不宽裕），这个是本房级。只判账号级会漏掉「账号宽裕但本房已见底」的情况。
+     */
+    roomEnergyAbundant(room: any): boolean {
+        if (!room || !room.storage) return false;
+        // 开闸线默认 15 万 = 修墙储备 10 万 + 5 万恢复带：非试点房的烧制只在修墙预算之上
+        // 的真余量里运行，否则就是 E41S23 那种「把 storage 钉在 10 万闸门正下方」的循环。
+        // Memory.marketSettings.powerSpawnOpenEnergy 显式覆盖优先。
+        const open = Number(Memory.marketSettings && Memory.marketSettings.powerSpawnOpenEnergy)
+            || (global.StationDefense && StationDefense.repairWallEnergyFloor
+                ? StationDefense.repairWallEnergyFloor + 50000 : POWER_SPAWN_ENERGY_OPEN);
+        return (room.storage.store[RESOURCE_ENERGY] || 0) >= open;
+    },
+
+    /**
+     * 非试点房烧 power：唯一权威开关是 Memory.marketSettings.powerSpawnOtherRooms。
+     *
+     * 2026-10-23 实测这个每房每 tick 都跑的旧实现完全无视开关：设 false 后 13 个 RCL8 房
+     * 仍在各烧 1/tick（GPL +13/tick、能量 -650/tick，2.6 小时掉 77 万）。试点房由
+     * station_carry.tryProcessPower 负责（带配速与批量滞回），这里跳过，避免一 tick 烧两遍。
+     */
+    processPowerSpawn(room: any): void {
+        const ms = Memory.marketSettings || {};
+        const target = ms.powerSpawnRoom === undefined ? DEFAULT_POWER_SPAWN_ROOM : ms.powerSpawnRoom;
+        if (target && room.name == target) return;
+        if (ms.powerSpawnOtherRooms === false) return;
+        // 50 energy/tick 换 ops 的优先级低于保能量，两道闸都要过：
+        //   1. 账号级充裕（StationHive.isEnergyAbundant，自带滞回）
+        //   2. 本房有余力（roomEnergyAbundant）
+        // 旧实现只有第 1 道，于是「账号充裕」就能让一个 storage 见底的房一直烧。
+        if (!StationHive.isEnergyAbundant()) return;
+        if (!pro.roomEnergyAbundant(room)) return;
+        if (room.powerSpawn) {
+            if (room.powerSpawn.store[RESOURCE_ENERGY] >= 50 && room.powerSpawn.store[RESOURCE_POWER] >= 1) {
+                room.powerSpawn.processPower()
+            }
+        }
+    },
+
+    /**
+     * 本房在 interval 内独占的槽位（0..interval-1）。
+     *
+     * 用己方房间列表的序号取模，让同一 tick 跑经济 pass 的房数稳定在 房间总数/interval
+     *（13/7 ≈ 2），而不是随机 hashCode 撞车后一次跑 3~4 个。拿不到列表时退回 hashCode。
+     */
+    economySlot(room: any, interval: any): number {
+        const rooms = (global.ManagerRooms && ManagerRooms.getNormalRoom)
+            ? ManagerRooms.getNormalRoom() : null;
+        const idx = rooms ? rooms.indexOf(room) : -1;
+        return idx >= 0 ? idx % interval : room.hashCode() % interval;
+    },
+
+    /** 经济 pass 的周期（tick）：只在 shard3 节流，bucket 中压带从 7 放宽到 14。 */
+    economyInterval(): number {
+        if (Game.shard?.name !== "shard3") return 1;
+        if (MIN_CPU) return 10;
+        if (typeof taskDispatchThrottle !== "undefined" && !taskDispatchThrottle) return 1;
+        return Game.cpu.bucket < 5000 ? 14 : 7;
+    },
+
+    /**
+     * 全灭房的外部救援：本房一只爬都没有、hive 又付不起最小体型（<200）时，
+     * 让隔壁还活着的房孵一只小搬运爬过来，把本房 storage 的能量填进 spawn/extension。
+     *
+     * 2026-11-26 E51S29 实测（RCL6）：worker/carrier/keeper 全 0、hive 14/1850、
+     * storage 9,456。三条自救路径同时关死，而 storage 里明明有能量却没人能搬 ⇒ 永久躺着。
+     * 触发条件都取「已无路可走」的极端值，正常房一次都不会进。
+     */
+    trySpawnExtinctionRescue(room: any): void {
+        if (!room || !room.my || !room.spawn || !room.spawn.length) return;
+        if (room.energyAvailable >= 200) return;
+        if (!pro.isEconomyExtinct(pro.roomEconomyCounts(room))) return;
+        const stored = (room.storage ? (room.storage.store[RESOURCE_ENERGY] || 0) : 0)
+            + (room.terminal ? (room.terminal.store[RESOURCE_ENERGY] || 0) : 0);
+        if (stored < 2000) return;
+        const donor = StationHive.getClosestSpawnRoom(room.name, 7, 4, 15,
+            { requireSelfSustaining: true, excludeSelf: true });
+        if (!donor || donor.name == room.name) return;
+        // 只派最小搬运：够把 storage 的能量一车车送进 hive，不占出兵房太多能量。
+        const body = [CARRY, CARRY, MOVE];
+        if (Utils.getBodyEnergyNeed(body) > donor.energyAvailable) return;
+        const tasks = room.storage
+            ? [UtilsTask.task(room.storage, "carryRes", undefined, { resType: RESOURCE_ENERGY })]
+            : [];
+        StationHive.deferSpawn("rescue", () => {
+            if (pro.spawnTickBudget(room) >= 200 || !pro.isEconomyExtinct(pro.roomEconomyCounts(room))) return;
+            StationHive.trySpawn(donor, room.name, body, "carrier", tasks);
+        });
+    },
+
+    /** 有 storage 房的主 pass：烧 power 与 link 每 tick 跑，其余经济动作按经济槽错峰。 */
+    exec(room: any): void {
+        if (!MIN_CPU) pro.processPowerSpawn(room) // 每 tick 都要处理
+        // link 发送每 tick 执行（0.78.190）：原来与经济 pass 共用 %7 门槛，4 个源 link
+        // 轮转一圈要 28 tick，跟不上 OPERATE_SOURCE 的 40/tick 产出 ⇒ 容器 2000 满、
+        // keeper 往地上倒。transformLink 本身很便宜，link cooldown 由引擎控制节奏。
+        if (!MIN_CPU && global.StationCarry) {
+            HelperError.catchError(() => StationCarry.transformLink(room), room.name + ":transformLink");
+        }
+        // 任务分配与孵化规划容忍短延迟：把这个昂贵的经济 pass 摊到各房，能在 20 CPU 的
+        // 限额下压住普通 tick，又不耽误塔防。中压带（bucket<5000）由 economyInterval
+        // 加密到 14（经济 pass 是每 tick 最大的单个可变成本，1~3 CPU/房）。
+        const economyInterval = pro.economyInterval();
+        // 经济 pass 按房间序号错峰，而不是随机 hashCode：旧写法 13 个房的哈希会泊松聚集，
+        // 某些 tick 同时跑 3~4 个房（实测窗口均值 18.5 却有 37~52% 的 tick 超限）。
+        if (Game.time % economyInterval != pro.economySlot(room, economyInterval)) return;
+        if (global.ManagerAutoPlanner && isCpuFeatureEnabled("autoPlanner")) ManagerAutoPlanner.tryAutoBuildHighLevel(room);
+        else if (global.ManagerAutoPlanner && room.memory.structMap?.[STRUCTURE_ROAD]
+            && Game.time >= (room.memory.nextBlueprintRoadCheck || 0)) {
+            // autoPlanner 整体是 opt-in（shard2 当前未开启），但内部蓝图路属于主房维护：
+            // 道路衰减消失后没人补 site，E56S29 就断过。这里只补 road blueprint。
+            room.memory.nextBlueprintRoadCheck = Game.time + 25 + (room.hashCode() & 7);
+            ManagerAutoPlanner.tryCreateRoads(room, room.memory.structMap);
+        } else if (global.ManagerAutoPlanner && room.memory.autoBuildLabs === true) ManagerAutoPlanner.tryAutoBuildPinnedLabs(room);
+
+        // 能量生产者最优先：先补 keeper（缺矿点/死光时），否则 carrier/worker 会先把空
+        // hive 的 spawn 能量吃光，keeper 永远 spawn 失败（E53S21）。
+        StationSources.trySpawnHarKeeper(room);
+        // 全灭房自救：放在 keeper 之后，因为 keeper 一旦付得起就该由本房自己解决。
+        HelperError.catchError(() => pro.trySpawnExtinctionRescue(room), "extinctRescue:" + room.name);
+        if (global.StrategyOuterHarvest && isCpuFeatureEnabled("outerHarvest")) {
+            // 低频巡检外矿容器异物，派在役空 carrier 清走（1000 tick/房）。
+            HelperError.catchError(() => StationSources.cleanDirtyOuterContainers(room), "outerClean:" + room.name);
+        }
+        // worker 优先 carrier 的事件
+        pro.workerManager(room); // 包括了生爬逻辑
+        pro.carrierManager(room);
+        // 等搬运工搬完剩下的才让 worker 帮忙
+        pro.workerManagerAfterCarrier(room);
+
+        pro.trySpawnCarrier(room); // 一定要在 carrierManager 后面
+        // 主房 worker/carrier/keeper 先占 spawn，之后才轮到外矿，避免单 spawn 房被外矿
+        // 抢走补员拖垮主房经济（旧顺序外矿最先，是 E53S21 崩盘根因之一）。
+        // 顺序（用户 2026-11-29）：本房 keeper/carrier → 外矿 defenser（outer pass 内的
+        // defense pre-pass）→ upgrader → 本房 mineral。改这里的顺序前先跑
+        // test/spawn-priority-order.test.cjs。
+        if (global.StrategyOuterHarvest && isCpuFeatureEnabled("outerHarvest") && !room.flags(FLAG_STOP_REMOTE).length) {
+            HelperError.catchError(() => StrategyOuterHarvest.exec(room), room.name);
+        }
+        // 「hive 见底就别为 upgrader 抽能量」（90fca62）—— 但门槛必须按本房容量折算。
+        // 写死的 2,500 对 cap ≤ 2,500 的 RCL5/6 房恒真，于是每次 pass 都跳过 spawnUpgrader
+        //（2026-11-01 W26N58 实测 RCL6 控制器进度 348,023 连续 200+ tick 不动）。
+        // 改成本房容量的 20% 后 RCL8（2,580→2,500）与历轮行为一致，小房拿到真实窗口。
+        const hiveStarvingEnergy = Math.min(2500, room.energyCapacityAvailable * 0.2);
+        if (!(StationHive.HiveNeedToFill(room) && room.energyAvailable < hiveStarvingEnergy)) StationUpgrade.spawnUpgrader(room);
+        if (room.memory[StationMineral.stationName]?.container && room.mineral?.mineralAmount > 0) {
+            StationHive.deferSpawn("mineral", () => StationMineral.trySpawnHarKeeper(room));
+        }
+    },
 };
+
+global.StrategyHighLevel = pro;
+
+export { pro as strategyHighLevel };
