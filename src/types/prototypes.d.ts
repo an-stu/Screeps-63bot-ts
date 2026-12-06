@@ -190,6 +190,16 @@ interface Creep {
     registerStationHiveCarryInRoom(): void;
     fillHive(): void;
 
+    /** GCL 房（src/strategies/gclRoom.ts）。 */
+    RegisterGCLCenterCarrier(): void;
+    GCLCenterCarrier(): void;
+    RegisterGCLClaim(): void;
+    GCLClaim(): void;
+    RegisterGCLUpgraderNoStorage(): void;
+    GCLUpgraderNoStorage(): void;
+    RegisterGCLCarrier(): void;
+    GCLCarrier(): void;
+
     /** 跨片贸易（src/strategies/tradeCrossShard.ts）。 */
     moveCrossShardByRoomName(): void;
     tradeCarryFull(): void;

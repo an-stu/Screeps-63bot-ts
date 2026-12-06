@@ -511,6 +511,8 @@ if (typeof sandbox.global.BetterMove.getAvoidRoomsMap !== "function") throw new 
 if (typeof sandbox.global.BetterMove.deletePathInRoom !== "function") throw new Error("BetterMove.deletePathInRoom 缺失");
 if (typeof sandbox.global.teamL2.exec !== "function") throw new Error("teamL2 缺失");
 if (typeof sandbox.global.teamL2.R1Team !== "function") throw new Error("teamL2.R1Team 缺失");
+if (typeof sandbox.global.StrategyGCLRoom.exec !== "function") throw new Error("StrategyGCLRoom 缺失");
+if (typeof sandbox.global.StrategyGCLRoom.getUpgraderCntNeed !== "function") throw new Error("StrategyGCLRoom.getUpgraderCntNeed 缺失");
 if (typeof sandbox.global.StrategyNpcConvoy.exec !== "function") throw new Error("StrategyNpcConvoy 缺失");
 if (typeof sandbox.global.missionFunc.npcConvoySalvageReady !== "function") throw new Error("missionFunc.npcConvoySalvageReady 缺失");
 if (typeof sandbox.global.StrategyClaim.exec !== "function") throw new Error("StrategyClaim 缺失");
