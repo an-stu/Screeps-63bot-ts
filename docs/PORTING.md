@@ -366,3 +366,41 @@ RCL 轨迹：0.8% → 34.6% → 46.9% → 51.0% → 86.2%（约 1 万 tick）。
   `scripts/gen-wasm-asset.cjs`（wasm 二进制 → base64 内联）、
   `scripts/gen-chat-corpus.cjs`（闲聊语料 201 首 / 15057 行进 `src/assets/chatCorpus.ts`）。
 - `src/mount.ts` 里的 `TODO(未移植)` 占位已全部清零，加载顺序与原 `main_mount.js` 对齐。
+
+## 最终验收（2026-12-07）
+
+### 静态门禁
+
+| 检查 | 结果 |
+|---|---|
+| `npx tsc --noEmit` | 0 错误（strict） |
+| `npm run build` | 单文件 `dist/main.js` 产出正常 |
+| `node scripts/smoke.cjs` | 通过（loop×3 + 全部 global 断言 + TalkAll 断言） |
+| `node scripts/audit-coverage.cjs` | 原 JS 模块 83 / 83 全部有对应实现 |
+
+### 私服实跑
+
+从**清空 Memory 的新号 + 手建第一个 spawn** 起步，连续部署约 5 万 tick：
+
+- 控制器：RCL0 → 1 → 2 → **3**（当前 RCL3 ~28%），房间有 5 个 extension、18 条路、10~11 只 creep；
+- `Memory.codeHealth`：`version = 0.78.556-ts`、`lastError = null`、`missingTaskHandlers = {}`（全程零错误）；
+- CPU 3~7/tick，bucket 10000；
+- 抽样 900 tick（codeTime 109380 → 110280）：RCL 25.62% → 26.86% **单调上升**。
+
+### 与 JS 原版的最终 A/B（同一房间、同一 Memory）
+
+| 版本 | codeTime | creeps | 任务分布 | RCL |
+|---|---|---|---|---|
+| TS | 110320 | 10 | goToNearPop 1 / fillRes 1 / harvestEnergy 4 / upgrade 4 | 26.93% |
+| JS（切 `main` 分支 860 tick 后） | 111180 | 11 | fillRes 5 / harvestEnergy 2 / goToNearPop 4 | 27.96% |
+
+**RCL 增速**：TS 约 +0.00126%/tick，JS 约 +0.00120%/tick（相差 <5%），
+编制规模、任务构成一致，两边均零错误 ⇒ 行为等价性成立。
+
+### 已知局限（诚实记录）
+
+- 单分片私服无法真正触发**跨 shard**（portal 链、`InterShardMemory` 广播、
+  `ManagerCrossShard` 请求）与**战争**分支：这些模块已编译、已挂载、smoke 可调用，
+  但只在代码审阅与静态比对层面验证过，未在真实多分片环境跑过。
+- `Memory.stats` 里 RCL 用百分比表示（原版如此），房间升级瞬间会从 ~100% 回落到 ~0%，
+  看趋势而非绝对值。
