@@ -302,3 +302,16 @@ npm run smoke        # 最小 Screeps 沙箱冒烟（scripts/smoke.cjs）
 `codeTime 58120`、11 只 worker、`tasks: harvestEnergy 1 / fillRes 5 / goToNearPop 5`、
 **`stats.RCL.W7N3 = 34.6%`（上一轮同一房间是 0.8%）**、CPU 3.36、无 `lastError`。
 说明控制器升级确实在推进，之前看到的「RCL 不涨」是短暂状态而非死锁。
+
+### 本轮新增（2026-12-06 深夜）
+
+- `strategies/market.ts`（1694 行源 → 1616 行）：31 个方法，卖出/买入/像素/商品扫描全链；
+  运行期写了 `Game.market.dealed`、`Game.market._dealedOrder`、`Game._pauseCommodityBuysTick`、
+  `global._resCnt`、`global._marketTxCost`、`global.MIN_PIXEL_HAS_CR/MAX_PIXEL_AMOUNT`（名前不变）。
+- `strategies/resourceBalance.ts`（540 行源 → 524 行）：跨房资源平衡、爆仓外送、
+  `storageEmpty[_房|_random]` 三种旗语义、terminal 运费预算。
+- `scripts/smoke.cjs` 补齐基础元素常量（`RESOURCE_HYDROGEN/OXYGEN/UTRIUM/LEMERGIUM/KEANIUM/
+  ZYNTHIUM/CATALYST/GHODIUM/CPU_UNLOCK/COLORS`）—— 之前缺 `RESOURCE_GHODIUM` 会让
+  resourceBalance 在模块加载期直接抛 ReferenceError。
+
+私服实测：`codeTime 60680`、9~10 只 worker、**RCL 51%**、CPU 5.44、`lastError` 为空。
