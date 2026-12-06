@@ -522,6 +522,8 @@ if (typeof sandbox.global.BetterMove.getAvoidRoomsMap !== "function") throw new 
 if (typeof sandbox.global.BetterMove.deletePathInRoom !== "function") throw new Error("BetterMove.deletePathInRoom 缺失");
 if (typeof sandbox.global.teamL2.exec !== "function") throw new Error("teamL2 缺失");
 if (typeof sandbox.global.teamL2.R1Team !== "function") throw new Error("teamL2.R1Team 缺失");
+if (typeof sandbox.global.StrategyMarket.exec !== "function") throw new Error("StrategyMarket 缺失");
+if (typeof sandbox.global.StrategyMarket.autoBuyPixel !== "function") throw new Error("StrategyMarket.autoBuyPixel 缺失");
 if (typeof sandbox.global.StrategyResourceBalance.exec !== "function") throw new Error("StrategyResourceBalance 缺失");
 if (typeof sandbox.global.StrategyResourceBalance.roomRequireCal !== "function") throw new Error("StrategyResourceBalance.roomRequireCal 缺失");
 if (typeof sandbox.global.StrategyGCLRoom.exec !== "function") throw new Error("StrategyGCLRoom 缺失");

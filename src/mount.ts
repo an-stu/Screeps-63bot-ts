@@ -70,7 +70,7 @@ import "./strategies/outerHarvest";
 // TODO(未移植): ./strategies/outerInvaderDefense
 import "./strategies/scouter";
 import "./strategies/marketPrice";
-// TODO(未移植): ./strategies/market
+import "./strategies/market";
 import "./strategies/claim";
 import "./strategies/tradeCrossShard";
 // TODO(未移植): ./strategies/claimCrossShard
