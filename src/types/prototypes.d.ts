@@ -190,6 +190,10 @@ interface Creep {
     registerStationHiveCarryInRoom(): void;
     fillHive(): void;
 
+    /** 过道防御（src/strategies/defenserHighWay.ts）。 */
+    registerDefenseHighWay(): void;
+    defenseHighWay(): void;
+
     /** 掠夺链（src/strategies/pillage.ts）。 */
     registerPillage(): void;
     pillage(): void;
