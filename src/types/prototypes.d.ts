@@ -190,6 +190,13 @@ interface Creep {
     registerStationHiveCarryInRoom(): void;
     fillHive(): void;
 
+    /** raL1 攻城队（src/strategies/teamRaL1.ts）。 */
+    registerRaL1(): void;
+    raL1(): void;
+    registerCrossShardGarrison(): void;
+    crossShardGarrison(): void;
+    crossShardGarrisonScout(): void;
+
     /** 战争小队基础（src/strategies/warTeamCore.ts）。 */
     doNothing(): void;
     registerFlag1t(): void;

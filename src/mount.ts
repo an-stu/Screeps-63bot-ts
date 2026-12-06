@@ -63,6 +63,7 @@ import "./strategies/minSizeRoom";
 import "./strategies/outerHarvest";
 import "./strategies/raL6";
 import "./strategies/marketPrice";
+import "./strategies/teamRaL1";
 
 
 global.isSaveCpu = Game.shard.name === SAVE_CPU_SHARD;
