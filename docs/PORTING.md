@@ -315,3 +315,18 @@ npm run smoke        # 最小 Screeps 沙箱冒烟（scripts/smoke.cjs）
   resourceBalance 在模块加载期直接抛 ReferenceError。
 
 私服实测：`codeTime 60680`、9~10 只 worker、**RCL 51%**、CPU 5.44、`lastError` 为空。
+
+### 本轮新增（2026-12-07 凌晨）
+
+- `strategies/outerInvaderPlan.ts`（755 行，纯函数配队求解）：29 个 `oip*` 函数 +
+  `OuterInvaderPlan` 9 个入口（profile/choose/isTestedRangerPair/isTestedHybridPair/cost/
+  plainSpeed/fitMelee/boostedKiter/supportsMeleeBudget）。
+- `strategies/crossShardSupply.ts`（489 行）：目标片快照发布 / 派单对账 / 本地平衡，
+  `Memory.crossShardSupply`、`Memory.crossShardHauls` 字段与 `crossShardHaul` 对齐。
+
+私服实测：`codeTime 63560`、11 只 worker、**RCL 86.2%**、CPU 3.73、无 `lastError`。
+RCL 轨迹：0.8% → 34.6% → 46.9% → 51.0% → 86.2%（约 1 万 tick）。
+
+剩余未移植（6）：`outerInvaderDefense`(在跑)、`crossShardHaul`(在跑)、
+`claimCrossShard`(220)、`buildCrossShard`(785)、`raL1Watch`(337)、`raL1Siege`(283)、
+闲聊（控制台用数据表，非运行必需）。
