@@ -330,3 +330,21 @@ RCL 轨迹：0.8% → 34.6% → 46.9% → 51.0% → 86.2%（约 1 万 tick）。
 剩余未移植（6）：`outerInvaderDefense`(在跑)、`crossShardHaul`(在跑)、
 `claimCrossShard`(220)、`buildCrossShard`(785)、`raL1Watch`(337)、`raL1Siege`(283)、
 闲聊（控制台用数据表，非运行必需）。
+
+### 里程碑：私服房间升到 RCL3（2026-12-07）
+
+从清空 Memory 的新号 + 手建第一个 spawn 开始，TS 版在私服把 W7N3 从 RCL0 带到 **RCL3**：
+
+| 时间点 | 控制器 | 说明 |
+|---|---|---|
+| 清空后 | RCL0 → 1 | 首个 spawn 建立、开始采集 |
+| codeTime ~53k | RCL2，0.8% | 经济链闭环 |
+| ~58k | RCL2，34.6% | 出现稳定 upgrader |
+| ~60k | RCL2，51% | market/resourceBalance 上线 |
+| ~63k | RCL2，86.2% | 接近升级 |
+| ~67k | **RCL3，14.2%** | 已升级；房间有 5 个 extension、18 条路、11 只 creep |
+
+由此确认：采集 → 孵化 → 填充 → 升级 → 建造 → 地面铺设整条链路在 TS 版上**真实可运行**，
+且期间除早期几个已修问题外无运行期错误。
+
+本轮新增：`strategies/outerInvaderDefense.ts`（676 行）、`strategies/crossShardHaul.ts`（653 行）。
