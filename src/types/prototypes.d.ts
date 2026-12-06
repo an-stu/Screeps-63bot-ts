@@ -190,6 +190,14 @@ interface Creep {
     registerStationHiveCarryInRoom(): void;
     fillHive(): void;
 
+    /** powerCreep 作战（src/strategies/warPowerCreepOperator.ts）。 */
+    registerHealerPowerCreep(): void;
+    healerPowerCreep(): void;
+    registerOpsCarrier(): void;
+    opsCarrier(): void;
+    registerDisableController(): void;
+    disableController(): void;
+
     /** 过道防御（src/strategies/defenserHighWay.ts）。 */
     registerDefenseHighWay(): void;
     defenseHighWay(): void;
@@ -270,6 +278,12 @@ interface Creep {
 
 /** PowerCreep 技能入口（src/prototypes/powerCreep.ts）。 */
 interface PowerCreep {
+    /** 作战 PC（src/strategies/warPowerCreepOperator.ts）。 */
+    renewFlagRoom(): void;
+    getRoomFullOps(): void;
+    registerPowerCreepAttacker(): void;
+    powerCreepAttacker(): void;
+
     addTask(tasks: any | any[]): this;
     isFree(): boolean;
     storeEmpty(): boolean;

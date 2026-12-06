@@ -500,6 +500,7 @@ if (sandbox.global.StationUpgrade.upgraderCoverageCount({ creeps: () => [] }) !=
 
 void 0;
 if (typeof sandbox.global.StrategyScouter.exec !== "function") throw new Error("StrategyScouter 缺失");
+if (typeof sandbox.global.WarPowerCreepOperator.exec !== "function") throw new Error("WarPowerCreepOperator 缺失");
 if (typeof sandbox.global.WarTeamFlag.exec !== "function") throw new Error("WarTeamFlag 缺失");
 if (sandbox.global.FLAG_TTL !== 3000) throw new Error("FLAG_TTL 错误");
 if (typeof sandbox.global.WarCache.getMoveAbleCostMatrix !== "function") throw new Error("WarCache 缺失");
