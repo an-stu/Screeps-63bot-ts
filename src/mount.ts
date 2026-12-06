@@ -61,6 +61,7 @@ import "./strategies/warTeamFlag";
 import "./strategies/warPowerCreepOperator";
 import "./strategies/minSizeRoom";
 import "./strategies/lowLevel";
+import "./strategies/warAttackRoom";
 import "./strategies/outerHarvest";
 import "./strategies/raL6";
 import "./strategies/marketPrice";

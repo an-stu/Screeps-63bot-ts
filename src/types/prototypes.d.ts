@@ -190,6 +190,9 @@ interface Creep {
     registerStationHiveCarryInRoom(): void;
     fillHive(): void;
 
+    /** 打房专队（src/strategies/warAttackRoom.ts）。 */
+    attackRoom(): void;
+
     /** 低等级房运营（src/strategies/lowLevel.ts）。 */
     lowLevelDefense(): void;
 
