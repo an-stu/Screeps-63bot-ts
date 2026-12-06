@@ -168,3 +168,26 @@ npm run smoke        # 最小 Screeps 沙箱冒烟（scripts/smoke.cjs）
 按顺序 `Object.assign(pro, sourceMethodsN)`、补声明、tsc/smoke、提交。
 共享常量通过 `sources.ts` 导出的 `srcConst` 对象访问（自动收录全部模块级常量）。
 并发上限：同时最多 2 个活跃子代理（宿主限制）。
+
+## vlab 私服联调记录（2026-12-06）
+
+私服部署方式（用户已授权）：
+- `ssh vlab` 的 `LocalForward 21025 127.0.0.1:21025`，本机 `http://127.0.0.1:21025` 即私服；
+- 账号 `an_w`（凭据取自 `screeps.sample.json` 的 `pserver` 段，不入库）；
+- 代码走 `screeps.json`（已在 `.gitignore`）→ `npm run push-pserver` → 分支 **ts**，用
+  `POST /api/user/set-active-branch {branch:"ts",activeName:"activeWorld"}` 激活；
+  原 JS bot 仍在 `main` 分支，随时可切回。
+- 私服运行在 vlab 的 systemd `screeps-server.service`，日志 `~/screeps-server/logs/`。
+
+已发现并修掉的问题：
+1. **wasm 优先队列必须内联**：原 JS 版把 `algo_wasm_priorityqueue` 作为独立模块部署，
+   单文件打包在新分支上没有该模块，运行时 `require` 让主循环每 tick 抛
+   `Error: Unknown module 'algo_wasm_priorityqueue'`。改为 base64 内联
+   （`src/assets/priorityQueueWasm.ts`，由 `scripts/gen-wasm-asset.cjs` 生成，
+   `npm run build` 自动重生成）。
+2. 主循环入口函数不能叫 `main`：`global.main = pro` 会覆盖同名全局，rollup 产物里
+   `main()` 变成对象 ⇒ `TypeError: main is not a function`。已改名为 `mainLoop`。
+
+当前线上状态（`Memory.codeHealth`）：`version = 0.78.556-ts`、CPU ~0.7/tick、
+`lastError = ReferenceError: StrategyLowLevel is not defined` —— 说明**主循环已在私服跑通**，
+剩下的是尚未移植的策略模块（17 个 global 未定义）。
