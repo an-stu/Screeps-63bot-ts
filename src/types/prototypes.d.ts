@@ -190,6 +190,15 @@ interface Creep {
     registerStationHiveCarryInRoom(): void;
     fillHive(): void;
 
+    /** 最小房运营（src/strategies/minSizeRoom.ts）。 */
+    registerMinRoom(): void;
+    minRoom(): void;
+    minRoomRecycleCreep(): void;
+    minRoomUpgrade(): void;
+    minRoomHarvest(): void;
+    minRoomAutoBuild(): any;
+    minRoomAutoPick(): any;
+
     /** powerCreep 作战（src/strategies/warPowerCreepOperator.ts）。 */
     registerHealerPowerCreep(): void;
     healerPowerCreep(): void;

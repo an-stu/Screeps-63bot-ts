@@ -58,6 +58,7 @@ import "./strategies/atkL2";
 import "./strategies/warCache";
 import "./strategies/warTeamFlag";
 import "./strategies/warPowerCreepOperator";
+import "./strategies/minSizeRoom";
 
 
 global.isSaveCpu = Game.shard.name === SAVE_CPU_SHARD;
