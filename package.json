@@ -19,7 +19,8 @@
     "watch-season": "rollup -cw --environment DEST:season",
     "watch-sim": "rollup -cw --environment DEST:sim",
     "smoke": "node scripts/smoke.cjs",
-    "gen:wasm": "node scripts/gen-wasm-asset.cjs"
+    "gen:wasm": "node scripts/gen-wasm-asset.cjs",
+    "gen:chat": "node scripts/gen-chat-corpus.cjs"
   },
   "repository": {
     "type": "git",

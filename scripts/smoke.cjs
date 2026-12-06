@@ -524,6 +524,7 @@ if (typeof sandbox.global.teamL2.exec !== "function") throw new Error("teamL2 �
 if (typeof sandbox.global.teamL2.R1Team !== "function") throw new Error("teamL2.R1Team 缺失");
 if (typeof sandbox.global.StrategyCrossShardHaul.exec !== "function") throw new Error("StrategyCrossShardHaul 缺失");
 if (typeof sandbox.global.StrategyCrossShardSupply.exec !== "function") throw new Error("StrategyCrossShardSupply 缺失");
+if (typeof sandbox.global.TalkAll !== "function") throw new Error("TalkAll 缺失（原版 2026-10-16 事故断言）");
 if (typeof sandbox.global.StrategyBuildCrossShard.exec !== "function") throw new Error("StrategyBuildCrossShard 缺失");
 if (typeof sandbox.global.missionFunc.spawnCrossShardBuilder !== "function") throw new Error("missionFunc.spawnCrossShardBuilder 缺失");
 if (typeof sandbox.global.RaL1Siege.tick !== "function") throw new Error("RaL1Siege 缺失");

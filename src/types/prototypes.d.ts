@@ -212,6 +212,9 @@ interface Creep {
     /** 外围 Invader 侦察爬（src/strategies/outerInvaderDefense.ts）。 */
     outerInvaderScout(): any;
 
+    /** 闲聊“唱歌”（src/strategies/chat.ts）。 */
+    randomSay(chance: number): void;
+
     /** 跨片援建（src/strategies/buildCrossShard.ts）。 */
     buildCrossShardRoom(): void;
 

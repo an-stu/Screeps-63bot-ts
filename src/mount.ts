@@ -90,7 +90,7 @@ import "./strategies/teamRaL1";
 import "./strategies/raL6";
 import "./strategies/raL1Watch";
 import "./strategies/raL1Siege";
-// TODO(未移植): 闲聊 v1.0 / 闲聊语料自定义（控制台闲聊，非运行必需）
+import "./strategies/chat";
 
 global.isSaveCpu = Game.shard.name === SAVE_CPU_SHARD;
 // 任务派发节流开关（按 shard 持久化在各自的 Memory）：
