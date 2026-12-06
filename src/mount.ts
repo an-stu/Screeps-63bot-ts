@@ -68,6 +68,7 @@ import "./strategies/powerBank";
 import "./strategies/warAttackRoom";
 import "./strategies/deposits";
 import "./strategies/tradeCrossShard";
+import "./strategies/claim";
 import "./strategies/outerHarvest";
 import "./strategies/raL6";
 import "./strategies/marketPrice";
