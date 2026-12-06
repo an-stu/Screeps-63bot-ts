@@ -500,6 +500,9 @@ if (sandbox.global.StationUpgrade.upgraderCoverageCount({ creeps: () => [] }) !=
 
 void 0;
 if (typeof sandbox.global.StrategyScouter.exec !== "function") throw new Error("StrategyScouter 缺失");
+if (typeof sandbox.global.ManageTeam.execCalTarget !== "function") throw new Error("ManageTeam 缺失");
+if (typeof sandbox.global.SpawnTeam.exec !== "function") throw new Error("SpawnTeam 缺失");
+if (!sandbox.global.warMap || !sandbox.global.warMap.roomCost) throw new Error("warMap 缺失");
 if (typeof sandbox.global.RaL6Keeper.isPosted !== "function") throw new Error("RaL6Keeper 缺失");
 if (typeof sandbox.global.StrategyOuterHarvest.hasStopRemoteFlag !== "function") throw new Error("StrategyOuterHarvest.hasStopRemoteFlag 缺失");
 if (typeof sandbox.global.StrategyOuterHarvest.outerDefendersFull !== "function") throw new Error("StrategyOuterHarvest.outerDefendersFull 缺失");

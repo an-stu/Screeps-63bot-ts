@@ -52,7 +52,9 @@ const warMap: any = {
 };
 global.warMap = warMap;
 
+/** 队形/寻路/攻击的动作库：同时供 ManageTeam 与外部（global.WarTeamCore.action）调用。 */
 const action: any = {
+    /** 打开后每 tick 画寻路与方阵连线（HelperVisual），线上排查用。 */
     debugShow: true,
 
     /** 按爬的即时伤害从高到低排序；伤害相同时按 id 字典序，保证排序稳定。 */
@@ -888,21 +890,21 @@ const SpawnTeam: any = {
 
     /** 该旗是否还带 spawnList（外部判断队列是否有效用）。 */
     hasSpawnList(flag: any): boolean {
-        const memory = this.getQueueMemory(flag);
+        const memory = SpawnTeam.getQueueMemory(flag);
         return !!(memory && Array.isArray(memory.spawnList));
     },
 
     /** 消费一次孵化请求：保证 carrier 够用后只派队首一只。 */
     exec(flag: any): any {
         if (!flag) return Logger.log("WarTeam", "flag can not exit");
-        const memory = this.getQueueMemory(flag);
+        const memory = SpawnTeam.getQueueMemory(flag);
         if (!memory || !Array.isArray(memory.spawnList)) {
             Logger.warning("WarTeam", "Removing invalid spawnTeam flag", flag.name);
-            this.removeQueue(flag);
+            SpawnTeam.removeQueue(flag);
             return;
         }
         if (!memory.spawnList.length) {
-            this.removeQueue(flag);
+            SpawnTeam.removeQueue(flag);
             return;
         }
         // 队列是短命的：一旦被 spawn 占满挡住就永远留着，会把一个战斗旗变成每 tick 的固定 CPU 开销。
@@ -910,7 +912,7 @@ const SpawnTeam: any = {
         if (!Number.isFinite(memory.createdAt)
             || Game.time - memory.createdAt > SPAWN_TEAM_TTL) {
             Logger.warning("WarTeam", "Removing expired spawnTeam flag", flag.name);
-            this.removeQueue(flag);
+            SpawnTeam.removeQueue(flag);
             return;
         }
         const room = Game.rooms[flag.pos.roomName];

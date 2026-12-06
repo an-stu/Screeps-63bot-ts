@@ -56,6 +56,7 @@ import "./strategies/pillage";
 import "./strategies/defenserHighWay";
 import "./strategies/atkL2";
 import "./strategies/warCache";
+import "./strategies/warTeamCore";
 import "./strategies/warTeamFlag";
 import "./strategies/warPowerCreepOperator";
 import "./strategies/minSizeRoom";
