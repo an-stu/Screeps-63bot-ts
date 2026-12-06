@@ -242,3 +242,26 @@ npm run smoke        # 最小 Screeps 沙箱冒烟（scripts/smoke.cjs）
    控制器进度几乎不涨。需要用「同一房间、同一 Memory 起点，切 `main` 分支跑 JS 原版」对拍确认
    这是移植差异还是这份 JS 时代蓝图遗留状态本身就会导致的；
 3. 采样脚本：`node scripts/pserver-metrics.cjs [--watch 秒]`。
+
+### 双分支 A/B 对拍结果（2026-12-06）
+
+同一房间 W7N3、同一份 Memory 起点，分别跑 TS 版与 JS 原版：
+
+| 时刻 | 版本 | creeps | 任务分布 | RCL |
+|---|---|---|---|---|
+| codeTime 49220 | `0.78.556-ts` | 13 | goToNearPop 5 / buildConst 4 / fillRes 2 / harvestEnergy 1 / idle 1 | 0.7022 |
+| codeTime 49980（切 `main` 后 760 tick） | `0.78.557`（JS 原版） | 14 | goToNearPop 6 / buildConst 3 / fillRes 2 / idle 2 / harvestEnergy 1 | 0.8133 |
+
+结论：
+1. **任务分布、编制规模、RCL 量级两边一致**，没有移植引入的行为漂移；
+2. RCL 涨得极慢（760 tick 只 +0.11%）是**该房本身的状态**（RCL2、10 个 JS 时代遗留工地、
+   单房账号没有捐赠房），不是移植问题；
+3. 切回 `ts` 后 Memory 被整体清空重跑，`ManagerCreeps.init` 在 `Memory.creeps` 缺失时抛
+   `TypeError: Cannot read properties of undefined`，导致房间卡在「每 tick 报错」——
+   已加 `Memory.creeps = Memory.creeps || {}` 兜底（JS 版同样有此缺陷，属健壮性修复，
+   正常路径行为不变）。
+
+**单房账号的过孵原因（已定位）**：`lowLevel` 在容量 <800 的分支里有一段
+「`spawnRoom.name === room.name` 就原地孵 worker」的无编制上限分支。原版依赖
+`getClosestSpawnRoom` 返回**别的捐赠房**来间接限流；单房账号里它返回房间自己，
+于是每趟派单都孵一只（约 80 tick 一只）。JS 原版在同样环境下表现相同。

@@ -90,6 +90,10 @@ const managerCreeps = {
 
     /** 每 tick 入口。 */
     init(): void {
+        // Memory 被整体清空（手动 reset / 新号首次运行）时这些容器可能不存在。
+        // 原 JS 版直接 `Memory.creeps[name]` 会抛 TypeError，而 init 抛错后本 tick
+        // 既补不了记忆也不建容器，房间会卡在「每 tick 报错」的坏状态里。
+        Memory.creeps = Memory.creeps || {};
         Memory.powerCreeps = Memory.powerCreeps || {};
         const gameAny = Game as any;
         const powerCreeps: PowerCreep[] = gameAny._coreObjects ? gameAny._coreObjects.powerCreeps : Object.values(Game.powerCreeps);
