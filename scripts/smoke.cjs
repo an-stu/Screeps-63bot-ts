@@ -30,7 +30,7 @@ const Game = {
     constructionSites: {},
     gcl: { level: 0, progress: 0, progressTotal: 1 },
     resources: {},
-    market: {},
+    market: { getHistory: () => [], orders: {}, myOrders: () => [], credits: 0, calcTransactionAmount: () => 0, deal: () => 0 },
     map: { visual: { text: () => {}, line: () => {}, circle: () => {} } },
     getObjectById: () => null,
 };
@@ -500,6 +500,8 @@ if (sandbox.global.StationUpgrade.upgraderCoverageCount({ creeps: () => [] }) !=
 
 void 0;
 if (typeof sandbox.global.StrategyScouter.exec !== "function") throw new Error("StrategyScouter 缺失");
+if (typeof sandbox.global.StrategyMarketPrice.getSellPrice !== "function") throw new Error("StrategyMarketPrice 缺失");
+if (sandbox.global.StrategyMarketPrice.getResTypeHistory("energy") !== 0.5) throw new Error("shard3 能量兜底价应为 0.5");
 if (typeof sandbox.global.ManageTeam.execCalTarget !== "function") throw new Error("ManageTeam 缺失");
 if (typeof sandbox.global.SpawnTeam.exec !== "function") throw new Error("SpawnTeam 缺失");
 if (!sandbox.global.warMap || !sandbox.global.warMap.roomCost) throw new Error("warMap 缺失");
