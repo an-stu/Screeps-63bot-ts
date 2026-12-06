@@ -190,6 +190,11 @@ interface Creep {
     registerStationHiveCarryInRoom(): void;
     fillHive(): void;
 
+    /** 跨片贸易（src/strategies/tradeCrossShard.ts）。 */
+    moveCrossShardByRoomName(): void;
+    tradeCarryFull(): void;
+    tradeResourceCrossShard(): void;
+
     /** deposit 采集（src/strategies/deposits.ts）。 */
     registerHarvestDepositCarrier(): void;
     registerHarvestDeposit(): void;

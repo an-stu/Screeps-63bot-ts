@@ -511,6 +511,8 @@ if (typeof sandbox.global.BetterMove.getAvoidRoomsMap !== "function") throw new 
 if (typeof sandbox.global.BetterMove.deletePathInRoom !== "function") throw new Error("BetterMove.deletePathInRoom 缺失");
 if (typeof sandbox.global.teamL2.exec !== "function") throw new Error("teamL2 缺失");
 if (typeof sandbox.global.teamL2.R1Team !== "function") throw new Error("teamL2.R1Team 缺失");
+if (typeof sandbox.global.StrategyTradeCrossShard.exec !== "function") throw new Error("StrategyTradeCrossShard 缺失");
+if (!sandbox.global.tradePathData || !sandbox.global.tradePathData["s2-s1-p1"]) throw new Error("tradePathData 缺失");
 if (typeof sandbox.global.StrategyDeposits.exec !== "function") throw new Error("StrategyDeposits 缺失");
 if (typeof sandbox.global.StrategyDeposits.cleanFlag !== "function") throw new Error("StrategyDeposits.cleanFlag 缺失");
 if (typeof sandbox.global.WarAttackRoom.exec !== "function") throw new Error("WarAttackRoom 缺失");
