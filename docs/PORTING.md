@@ -148,6 +148,11 @@ npm run smoke        # 最小 Screeps 沙箱冒烟（scripts/smoke.cjs）
 - [x] `war_damageCal` → `strategies/warDamageCal.ts`
 - [x] `war_teamControl` → `strategies/warTeamControl.ts`
 - [x] `strategy_raLCombat` → `strategies/raLCombat.ts`
+- [x] `strategy_blockRoom` → `strategies/blockRoom.ts`
+- [x] `war_defenseCore` → `strategies/warDefenseCore.ts`
+- [x] `strategy_cleanBuild` → `strategies/cleanBuild.ts`
+- [x] `strategy_pillage` → `strategies/pillage.ts`
+- [x] `strategy_defenserHighWay` → `strategies/defenserHighWay.ts`
 - [ ] 其余策略模块（约 28 个）
 
 ### 大文件并行移植约定
