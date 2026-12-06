@@ -59,6 +59,7 @@ import "./strategies/warCache";
 import "./strategies/warTeamFlag";
 import "./strategies/warPowerCreepOperator";
 import "./strategies/minSizeRoom";
+import "./strategies/outerHarvest";
 
 
 global.isSaveCpu = Game.shard.name === SAVE_CPU_SHARD;
