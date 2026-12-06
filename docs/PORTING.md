@@ -281,3 +281,24 @@ npm run smoke        # 最小 Screeps 沙箱冒烟（scripts/smoke.cjs）
 
 私服状态：`version 0.78.556-ts`、13 creeps、`lastErrorTick` 停在 3 万 tick 前（已过陈化），
 `missingTaskHandlers` 为空。
+
+### 加载顺序对齐原版（2026-12-06 晚）
+
+`src/mount.ts` 的 import 顺序已逐项对齐 `modules/main_mount.js`，关键顺序：
+
+1. 底层：priorityQueue → algorithm → roomArray → 各类 helper → utils → utilsTask
+2. **BetterMove → structureCache → 原型扩展**（creep → powerCreep → room → roomPosition → store → flag）：
+   BetterMove 必须先加载，它包装了 `Creep.prototype.moveTo/move/harvest/attack`；
+3. 管理器：rooms → creeps → flags → planner → autoPlanner → missions → crossShard
+4. 战争策略 → station 层（defense → sources → mineral → hive → carry → upgrade → work → tower → lab → factory → observer）
+5. 经济策略：npcConvoy → lowLevel → highLevel → minSizeRoom → factoryPowerCreep → outerHarvest → scouter
+   → marketPrice → claim → tradeCrossShard → cleanBuild → blockRoom → pillage → deposits → powerBank
+   → gclRoom → atkL2 → defenserHighWay → raLCombat → teamRaL1 → raL6
+
+未移植的模块在列表里以 `// TODO(未移植)` 占位，保证补上时按原位置插入而不是追加到末尾。
+
+### 私服最新观测（加载顺序对齐后）
+
+`codeTime 58120`、11 只 worker、`tasks: harvestEnergy 1 / fillRes 5 / goToNearPop 5`、
+**`stats.RCL.W7N3 = 34.6%`（上一轮同一房间是 0.8%）**、CPU 3.36、无 `lastError`。
+说明控制器升级确实在推进，之前看到的「RCL 不涨」是短暂状态而非死锁。
