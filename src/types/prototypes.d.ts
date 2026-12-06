@@ -190,6 +190,10 @@ interface Creep {
     registerStationHiveCarryInRoom(): void;
     fillHive(): void;
 
+    /** 掠夺链（src/strategies/pillage.ts）。 */
+    registerPillage(): void;
+    pillage(): void;
+
     /** 堵房链（src/strategies/blockRoom.ts）。 */
     registerBlockRoom(): void;
     registerBlockRoom2(): void;
