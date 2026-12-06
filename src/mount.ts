@@ -64,6 +64,7 @@ import "./strategies/teamL2";
 import "./strategies/minSizeRoom";
 import "./strategies/lowLevel";
 import "./strategies/highLevel";
+import "./strategies/powerBank";
 import "./strategies/warAttackRoom";
 import "./strategies/deposits";
 import "./strategies/outerHarvest";

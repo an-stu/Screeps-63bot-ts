@@ -515,6 +515,8 @@ if (typeof sandbox.global.StrategyDeposits.exec !== "function") throw new Error(
 if (typeof sandbox.global.StrategyDeposits.cleanFlag !== "function") throw new Error("StrategyDeposits.cleanFlag 缺失");
 if (typeof sandbox.global.WarAttackRoom.exec !== "function") throw new Error("WarAttackRoom 缺失");
 if (typeof sandbox.global.atkRoom2Path !== "object") throw new Error("atkRoom2Path 缺失");
+if (typeof sandbox.global.StrategyPowerBank.exec !== "function") throw new Error("StrategyPowerBank 缺失");
+if (typeof sandbox.global.StrategyPowerBank.execSpawnTeams !== "function") throw new Error("StrategyPowerBank.execSpawnTeams 缺失");
 if (typeof sandbox.global.StrategyHighLevel.exec !== "function") throw new Error("StrategyHighLevel 缺失");
 if (typeof sandbox.global.StrategyHighLevel.workerManager !== "function") throw new Error("StrategyHighLevel.workerManager 缺失");
 if (typeof sandbox.global.StrategyLowLevel.exec !== "function") throw new Error("StrategyLowLevel 缺失");

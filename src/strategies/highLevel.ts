@@ -656,7 +656,7 @@ const pro: any = {
         if (StorageCarryEnergyTasks.length) {
             if (!freeCarries.length) return;
 
-            // 填核弹人
+            // 填核弹（nuker）
             let task = StationCarry.generatorFillNukerTask(room);
             if (freeCarries.length && task.length)
                 freeCarries.pop().addTask(task);
