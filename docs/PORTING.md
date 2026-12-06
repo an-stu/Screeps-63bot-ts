@@ -265,3 +265,19 @@ npm run smoke        # 最小 Screeps 沙箱冒烟（scripts/smoke.cjs）
 「`spawnRoom.name === room.name` 就原地孵 worker」的无编制上限分支。原版依赖
 `getClosestSpawnRoom` 返回**别的捐赠房**来间接限流；单房账号里它返回房间自己，
 于是每趟派单都孵一只（约 80 tick 一只）。JS 原版在同样环境下表现相同。
+
+### 策略层进度（2026-12-06 晚）
+
+本轮新增：`strategy_tradeCrossShard`（跨片倒卖：库存广播 / portal 链 / 装载方向）、
+`strategy_claim`（占房状态机：SCOUTING→PLANNING→BUILDING_SPAWN→CLEANING→COMPLETE，
+他人的 storage/terminal 按存量与 RCL 豁免，中立墙/路不拆）。
+
+进行中（子代理）：`strategy_market`(1694)、`strategy_npcConvoy`(1041)。
+
+仍未移植（6）：`strategy_GCLRoom`(560)、`strategy_resourceBalance`(540)、
+`strategy_claimCrossShard`(220)、`strategy_buildCrossShard`(785)、
+`strategy_crossShardHaul`(653)、`strategy_crossShardSupply`(489)、
+`strategy_outerInvaderPlan`(755)、`strategy_outerInvaderDefense`(676)。
+
+私服状态：`version 0.78.556-ts`、13 creeps、`lastErrorTick` 停在 3 万 tick 前（已过陈化），
+`missingTaskHandlers` 为空。
