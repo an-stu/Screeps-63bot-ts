@@ -36,11 +36,31 @@ const Game = {
 };
 const Memory = {};
 
+let smokeContext = null;
+
 const sandbox = {
     Game,
     Memory,
     console: { log: () => {}, logUnsafe: undefined },
-    _: require("lodash"),
+    // lodash 在宿主 realm 里创建数组，拿不到包里给沙箱 Array.prototype 装的扩展方法
+    // （head/last/...）。这里把返回的数组重新挂到沙箱 Array.prototype 上，模拟游戏内行为。
+    _: (() => {
+        const lodash = require("lodash");
+        const rehome = (v) => {
+            // 原型必须懒取：扩展方法要等包跑起来之后才装到沙箱 Array.prototype 上。
+            if (Array.isArray(v) && smokeContext) {
+                Object.setPrototypeOf(v, vm.runInContext("Array.prototype", smokeContext));
+            }
+            return v;
+        };
+        return new Proxy(lodash, {
+            get(target, key) {
+                const value = target[key];
+                if (typeof value !== "function") return value;
+                return (...args) => rehome(value.apply(target, args));
+            },
+        });
+    })(),
     require: (name) => {
         // 唯一的运行时 require：wasm 二进制模块（部署时作为独立模块上传）。
         if (name === "algo_wasm_priorityqueue") {
@@ -92,7 +112,21 @@ const sandbox = {
     DISMANTLE_POWER: 50, ATTACK_POWER: 30, RANGED_ATTACK_POWER: 10,
     HEAL_POWER: 12, RANGED_HEAL_POWER: 4, BUILD_POWER: 5,
     UPGRADE_CONTROLLER_POWER: 1, REPAIR_POWER: 100,
-    BOOSTS: {}, OBSTACLE_OBJECT_TYPES: [], COMMODITIES: {},
+    // BOOSTS 的真实结构：BOOSTS[部位][化合物][动作] = 倍率。给沙箱一份最小可用子集，
+    // 让 BOOST_RES 这类在模块顶层就建表的代码能算出来（否则 smoke 里全是 undefined）。
+    BOOSTS: {
+        attack: { UH: { attack: 2 }, UH2O: { attack: 3 }, XUH2O: { attack: 4 } },
+        heal: { LO: { heal: 2 }, LHO2: { heal: 3 }, XLHO2: { heal: 4 } },
+        move: { ZO: { fatigue: 2 }, ZHO2: { fatigue: 3 }, XZHO2: { fatigue: 4 } },
+        tough: { GO: { damage: 2 }, GHO2: { damage: 3 }, XGHO2: { damage: 4 } },
+        work: { UO: { harvest: 3 }, UHO2: { harvest: 5 }, XUHO2: { harvest: 7 },
+            LH: { build: 3 }, LH2O: { build: 4 }, XLH2O: { build: 5 },
+            ZH: { dismantle: 2 }, ZH2O: { dismantle: 3 }, XZH2O: { dismantle: 4 },
+            GH: { upgradeController: 2 }, GH2O: { upgradeController: 3 }, XGH2O: { upgradeController: 4 } },
+        carry: { KH: { capacity: 2 }, KH2O: { capacity: 3 }, XKH2O: { capacity: 4 } },
+        ranged_attack: { KO: { rangedAttack: 2 }, KHO2: { rangedAttack: 3 }, XKHO2: { rangedAttack: 4 } },
+    },
+    OBSTACLE_OBJECT_TYPES: [], COMMODITIES: {},
     REACTIONS: {},
     REACTION_TIME: {},
     POWER_INFO: { 4: { ops: 100 }, 1: { ops: 0 }, 2: { ops: 100 }, 3: { ops: 10 } },
@@ -190,7 +224,8 @@ sandbox.Room.Terrain = class Terrain {
     get() { return 0; }
 };
 sandbox.exports = sandbox.module.exports;
-vm.runInNewContext(code, sandbox, { filename: "dist/main.js" });
+smokeContext = vm.createContext(sandbox);
+vm.runInContext(code, sandbox, { filename: "dist/main.js" });
 
 const api = sandbox.module.exports;
 if (typeof api.loop !== "function") throw new Error("main.js 没有导出 loop");
@@ -465,6 +500,7 @@ if (sandbox.global.StationUpgrade.upgraderCoverageCount({ creeps: () => [] }) !=
 
 void 0;
 if (typeof sandbox.global.StrategyScouter.exec !== "function") throw new Error("StrategyScouter 缺失");
+if (typeof sandbox.global.StrategyAtkl2.execSpawn !== "function") throw new Error("StrategyAtkl2 缺失");
 if (typeof sandbox.global.StrategyDefenserHighWay.exec !== "function") throw new Error("StrategyDefenserHighWay 缺失");
 if (typeof sandbox.global.StrategyPillage.exec !== "function") throw new Error("StrategyPillage 缺失");
 if (typeof sandbox.global.StrategyCleanBuild.exec !== "function") throw new Error("StrategyCleanBuild 缺失");
