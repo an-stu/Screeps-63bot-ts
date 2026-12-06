@@ -76,7 +76,7 @@ import "./strategies/tradeCrossShard";
 // TODO(未移植): ./strategies/claimCrossShard
 // TODO(未移植): ./strategies/buildCrossShard
 // TODO(未移植): ./strategies/crossShardHaul
-// TODO(未移植): ./strategies/crossShardSupply
+import "./strategies/crossShardSupply";
 import "./strategies/cleanBuild";
 import "./strategies/blockRoom";
 import "./strategies/pillage";
