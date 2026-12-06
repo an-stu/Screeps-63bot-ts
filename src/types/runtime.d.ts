@@ -41,6 +41,8 @@ declare const RESOURCE_CPU_UNLOCK: string;
 interface Room {
     /** 本 tick 待满足的强化需求（strategies/raL6、station_lab 共用）。 */
     _boost_need?: any[];
+    /** carrierManager 算好、workerManagerAfterCarrier 复用的补塔任务。 */
+    _fillTowerTasks?: any[];
     my: boolean;
     level?: number;
     /** 由 core/structureCache.ts 提供。 */
