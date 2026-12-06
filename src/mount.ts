@@ -51,6 +51,7 @@ import "./strategies/warTeamControl";
 import "./strategies/raLCombat";
 import "./strategies/blockRoom";
 import "./strategies/warDefenseCore";
+import "./strategies/cleanBuild";
 
 
 global.isSaveCpu = Game.shard.name === SAVE_CPU_SHARD;
