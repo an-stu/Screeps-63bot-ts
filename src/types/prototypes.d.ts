@@ -205,6 +205,12 @@ interface Creep {
     tradeCarryFull(): void;
     tradeResourceCrossShard(): void;
 
+    /** 跨片搬运（src/strategies/crossShardHaul.ts）。 */
+    crossShardHaulRestock(): void;
+    crossShardHaulDeliver(): void;
+    crossShardHaulReturn(): void;
+    crossShardHaulRetire(): void;
+
     /** deposit 采集（src/strategies/deposits.ts）。 */
     registerHarvestDepositCarrier(): void;
     registerHarvestDeposit(): void;
