@@ -19,6 +19,7 @@ import "./helpers/error";
 import "./core/structureCache";
 import "./core/utils";
 import "./core/utilsTask";
+import "./core/betterMove";
 import "./prototypes/store";
 import "./prototypes/flag";
 import "./prototypes/room";
