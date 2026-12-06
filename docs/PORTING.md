@@ -348,3 +348,21 @@ RCL 轨迹：0.8% → 34.6% → 46.9% → 51.0% → 86.2%（约 1 万 tick）。
 且期间除早期几个已修问题外无运行期错误。
 
 本轮新增：`strategies/outerInvaderDefense.ts`（676 行）、`strategies/crossShardHaul.ts`（653 行）。
+
+## 移植完成度审计（2026-12-07）
+
+`npm run audit`（`scripts/audit-coverage.cjs`）逐个核对原仓库 `modules/*.js`：
+
+```
+原 JS 模块 83 个，TS 源文件 101 个
+全部模块均有对应实现 ✓
+```
+
+- 83 个 JS 模块全部有对应 TS 实现（含 `main`/`main_mount`、6 个原型、9 个 station、
+  7 个 manager、7 个 war、29 个 strategy/team、2 个闲聊数据模块）。
+- 唯一刻意不移植：`algo_wasm_PriorityQueue.case-conflict.js` —— 原 `main_mount.js`
+  从未 require 它，属备用副本（死代码）。
+- 两个「数据/资产」用生成脚本而不是手抄：
+  `scripts/gen-wasm-asset.cjs`（wasm 二进制 → base64 内联）、
+  `scripts/gen-chat-corpus.cjs`（闲聊语料 201 首 / 15057 行进 `src/assets/chatCorpus.ts`）。
+- `src/mount.ts` 里的 `TODO(未移植)` 占位已全部清零，加载顺序与原 `main_mount.js` 对齐。
