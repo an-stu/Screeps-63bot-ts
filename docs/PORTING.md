@@ -153,6 +153,9 @@ npm run smoke        # 最小 Screeps 沙箱冒烟（scripts/smoke.cjs）
 - [x] `strategy_cleanBuild` → `strategies/cleanBuild.ts`
 - [x] `strategy_pillage` → `strategies/pillage.ts`
 - [x] `strategy_defenserHighWay` → `strategies/defenserHighWay.ts`
+- [x] `strategy_atkL2` → `strategies/atkL2.ts`
+- [x] `war_cache` → `strategies/warCache.ts`
+- [x] `war_teamFlag` → `strategies/warTeamFlag.ts`
 - [ ] 其余策略模块（约 28 个）
 
 ### 大文件并行移植约定
