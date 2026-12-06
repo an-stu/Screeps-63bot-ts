@@ -73,7 +73,7 @@ import "./strategies/marketPrice";
 import "./strategies/market";
 import "./strategies/claim";
 import "./strategies/tradeCrossShard";
-// TODO(未移植): ./strategies/claimCrossShard
+import "./strategies/claimCrossShard";
 // TODO(未移植): ./strategies/buildCrossShard
 import "./strategies/crossShardHaul";
 import "./strategies/crossShardSupply";
@@ -88,7 +88,7 @@ import "./strategies/defenserHighWay";
 import "./strategies/raLCombat";
 import "./strategies/teamRaL1";
 import "./strategies/raL6";
-// TODO(未移植): ./strategies/raL1Watch
+import "./strategies/raL1Watch";
 // TODO(未移植): ./strategies/raL1Siege
 // TODO(未移植): 闲聊 v1.0 / 闲聊语料自定义（控制台闲聊，非运行必需）
 

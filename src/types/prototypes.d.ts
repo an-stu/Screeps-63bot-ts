@@ -205,6 +205,10 @@ interface Creep {
     tradeCarryFull(): void;
     tradeResourceCrossShard(): void;
 
+    /** raL1 视野哨（src/strategies/raL1Watch.ts）。 */
+    raL1Watch(): any;
+    registerRaL1Watch(): void;
+
     /** 外围 Invader 侦察爬（src/strategies/outerInvaderDefense.ts）。 */
     outerInvaderScout(): any;
 
