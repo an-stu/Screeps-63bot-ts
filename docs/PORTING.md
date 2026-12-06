@@ -198,8 +198,16 @@ npm run smoke        # 最小 Screeps 沙箱冒烟（scripts/smoke.cjs）
 
 1. ~~`Unknown module 'algo_wasm_priorityqueue'`~~ → wasm 内联（已修）
 2. ~~`ReferenceError: StrategyLowLevel is not defined`~~ → `strategies/lowLevel.ts`（已修）
-3. `ReferenceError: BetterMove is not defined` → `core/betterMove.ts`（进行中，1783 行）
+3. ~~`ReferenceError: BetterMove is not defined`~~ → `core/betterMove.ts`（已修，1783 行）
 4. 待续：`StrategyHighLevel` / `StrategyMarket` / `StrategyDeposits` / `StrategyPowerBank` /
    `StrategyGCLRoom` / `StrategyResourceBalance` / `StrategyClaim(CrossShard)` /
    `StrategyBuildCrossShard` / `StrategyCrossShardHaul` / `StrategyCrossShardSupply` /
    `StrategyTradeCrossShard` / `StrategyNpcConvoy` / `OuterInvaderPlan` / `OuterInvaderDefense` / `teamL2`
+
+### 私服功能验证（2026-12-06 晚）
+
+`Memory.codeHealth` 连续 1000+ tick 无新错误（`lastErrorTick` 不再前进），实测：
+- 房间 W7N3：`stationSources` 登记了两个矿点、`stationUpgrade` 记录 8 只升级爬；
+- creep 任务链正常：`harvestEnergy` / `fillHive` / `upgrade`；
+- **控制器从 RCL1 升到 RCL2**（`stats.RCL` 从 183% 归零后重新累积），说明采集→孵化→送能→升级整条经济链在 TS 版上闭合；
+- 存活 creep 10 只，CPU ≈ 0.7/tick，bucket 10000。
