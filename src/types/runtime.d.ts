@@ -39,6 +39,8 @@ declare const RESOURCE_CPU_UNLOCK: string;
  * （官方 API 没有 room.my，旧代码大量使用）。
  */
 interface Room {
+    /** 本 tick 待满足的强化需求（strategies/raL6、station_lab 共用）。 */
+    _boost_need?: any[];
     my: boolean;
     level?: number;
     /** 由 core/structureCache.ts 提供。 */

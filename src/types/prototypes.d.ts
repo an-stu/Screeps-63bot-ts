@@ -190,6 +190,9 @@ interface Creep {
     registerStationHiveCarryInRoom(): void;
     fillHive(): void;
 
+    /** raL6 跨片守点（src/strategies/raL6.ts）。 */
+    raL6Keeper(): void;
+
     /** 最小房运营（src/strategies/minSizeRoom.ts）。 */
     registerMinRoom(): void;
     minRoom(): void;
