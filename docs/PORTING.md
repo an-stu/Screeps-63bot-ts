@@ -222,3 +222,23 @@ npm run smoke        # 最小 Screeps 沙箱冒烟（scripts/smoke.cjs）
 
 注意：切换分支会共用同一份 `Memory`，对拍前应先备份/清空 `Memory`（`POST /api/user/memory`，
 或用 console 执行 `Memory = {}`），否则两边会互相污染。
+
+### TS 版在私服的首份“行为快照”（对拍基线，2026-12-06）
+
+房间 W7N3（RCL2，1 spawn，2 矿点，10 个蓝图工地），连续 500 tick 采样：
+
+| 指标 | 观测值 |
+|---|---|
+| codeTime 推进 | 正常（每 tick 前进） |
+| creeps | 13~14，全部 `worker`，体型 `cmmw`（2W1C1M / 200 能量） |
+| 任务分布 | `buildConst` 1~5、`goToNearPop` 3~5、`harvestEnergy` 1~3、`fillRes` 1、`idle` 1~5 |
+| controller | level 2，progress 316，progressTotal **0** |
+| spawn | 能量长期 209 左右（一直被 200 能量的小 worker 吃） |
+| CPU | ~3.1/tick，bucket 10000，无新错误（errTick 停在 43954） |
+
+结论与疑点：
+1. 链路通、无异常；
+2. **过孵**：RCL2 房间 13 只 worker 且 `idle` 常态 1~5，spawn 能量被小 worker 持续吃空，
+   控制器进度几乎不涨。需要用「同一房间、同一 Memory 起点，切 `main` 分支跑 JS 原版」对拍确认
+   这是移植差异还是这份 JS 时代蓝图遗留状态本身就会导致的；
+3. 采样脚本：`node scripts/pserver-metrics.cjs [--watch 秒]`。
