@@ -509,6 +509,8 @@ void 0;
 if (typeof sandbox.global.StrategyScouter.exec !== "function") throw new Error("StrategyScouter 缺失");
 if (typeof sandbox.global.BetterMove.getAvoidRoomsMap !== "function") throw new Error("BetterMove 缺失");
 if (typeof sandbox.global.BetterMove.deletePathInRoom !== "function") throw new Error("BetterMove.deletePathInRoom 缺失");
+if (typeof sandbox.global.StrategyDeposits.exec !== "function") throw new Error("StrategyDeposits 缺失");
+if (typeof sandbox.global.StrategyDeposits.cleanFlag !== "function") throw new Error("StrategyDeposits.cleanFlag 缺失");
 if (typeof sandbox.global.WarAttackRoom.exec !== "function") throw new Error("WarAttackRoom 缺失");
 if (typeof sandbox.global.atkRoom2Path !== "object") throw new Error("atkRoom2Path 缺失");
 if (typeof sandbox.global.StrategyLowLevel.exec !== "function") throw new Error("StrategyLowLevel 缺失");

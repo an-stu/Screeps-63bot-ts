@@ -190,6 +190,13 @@ interface Creep {
     registerStationHiveCarryInRoom(): void;
     fillHive(): void;
 
+    /** deposit 采集（src/strategies/deposits.ts）。 */
+    registerHarvestDepositCarrier(): void;
+    registerHarvestDeposit(): void;
+    concatDeposit(): void;
+    harvestDeposit(): void;
+    carryDeposit(): void;
+
     /** 打房专队（src/strategies/warAttackRoom.ts）。 */
     attackRoom(): void;
 
