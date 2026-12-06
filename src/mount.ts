@@ -56,6 +56,7 @@ import "./strategies/pillage";
 import "./strategies/defenserHighWay";
 import "./strategies/atkL2";
 import "./strategies/warCache";
+import "./strategies/warTeamFlag";
 
 
 global.isSaveCpu = Game.shard.name === SAVE_CPU_SHARD;
