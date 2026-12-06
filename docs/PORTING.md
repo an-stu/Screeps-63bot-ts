@@ -191,3 +191,15 @@ npm run smoke        # 最小 Screeps 沙箱冒烟（scripts/smoke.cjs）
 当前线上状态（`Memory.codeHealth`）：`version = 0.78.556-ts`、CPU ~0.7/tick、
 `lastError = ReferenceError: StrategyLowLevel is not defined` —— 说明**主循环已在私服跑通**，
 剩下的是尚未移植的策略模块（17 个 global 未定义）。
+
+### 私服联调中的报错顺序（用于逐项收敛）
+
+按 vlab `Memory.codeHealth.lastError` 的实际顺序记录，每修一个就前进一格：
+
+1. ~~`Unknown module 'algo_wasm_priorityqueue'`~~ → wasm 内联（已修）
+2. ~~`ReferenceError: StrategyLowLevel is not defined`~~ → `strategies/lowLevel.ts`（已修）
+3. `ReferenceError: BetterMove is not defined` → `core/betterMove.ts`（进行中，1783 行）
+4. 待续：`StrategyHighLevel` / `StrategyMarket` / `StrategyDeposits` / `StrategyPowerBank` /
+   `StrategyGCLRoom` / `StrategyResourceBalance` / `StrategyClaim(CrossShard)` /
+   `StrategyBuildCrossShard` / `StrategyCrossShardHaul` / `StrategyCrossShardSupply` /
+   `StrategyTradeCrossShard` / `StrategyNpcConvoy` / `OuterInvaderPlan` / `OuterInvaderDefense` / `teamL2`
