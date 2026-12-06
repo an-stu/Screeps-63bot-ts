@@ -60,6 +60,7 @@ import "./strategies/warCache";
 import "./strategies/warTeamCore";
 import "./strategies/warTeamFlag";
 import "./strategies/warPowerCreepOperator";
+import "./strategies/teamL2";
 import "./strategies/minSizeRoom";
 import "./strategies/lowLevel";
 import "./strategies/warAttackRoom";
