@@ -524,6 +524,7 @@ if (typeof sandbox.global.teamL2.exec !== "function") throw new Error("teamL2 �
 if (typeof sandbox.global.teamL2.R1Team !== "function") throw new Error("teamL2.R1Team 缺失");
 if (typeof sandbox.global.StrategyCrossShardHaul.exec !== "function") throw new Error("StrategyCrossShardHaul 缺失");
 if (typeof sandbox.global.StrategyCrossShardSupply.exec !== "function") throw new Error("StrategyCrossShardSupply 缺失");
+if (typeof sandbox.global.OuterInvaderDefense.run !== "function") throw new Error("OuterInvaderDefense 缺失");
 if (typeof sandbox.global.OuterInvaderPlan.choose !== "function") throw new Error("OuterInvaderPlan 缺失");
 if (typeof sandbox.global.OuterInvaderPlan.isTestedRangerPair !== "function") throw new Error("OuterInvaderPlan.isTestedRangerPair 缺失");
 if (typeof sandbox.global.StrategyMarket.exec !== "function") throw new Error("StrategyMarket 缺失");

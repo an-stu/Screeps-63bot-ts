@@ -205,6 +205,9 @@ interface Creep {
     tradeCarryFull(): void;
     tradeResourceCrossShard(): void;
 
+    /** 外围 Invader 侦察爬（src/strategies/outerInvaderDefense.ts）。 */
+    outerInvaderScout(): any;
+
     /** 跨片搬运（src/strategies/crossShardHaul.ts）。 */
     crossShardHaulRestock(): void;
     crossShardHaulDeliver(): void;

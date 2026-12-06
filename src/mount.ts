@@ -67,7 +67,7 @@ import "./strategies/factoryPowerCreep";
 import "./strategies/resourceBalance";
 import "./strategies/outerHarvest";
 import "./strategies/outerInvaderPlan";
-// TODO(未移植): ./strategies/outerInvaderDefense
+import "./strategies/outerInvaderDefense";
 import "./strategies/scouter";
 import "./strategies/marketPrice";
 import "./strategies/market";
