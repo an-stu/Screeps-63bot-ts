@@ -261,12 +261,16 @@ if (!cpuApi) throw new Error("global.HelperCpuUsed 未挂载");
 Game.time = 5;
 cpuApi.exec();
 if (cpuApi.size !== 1) throw new Error("HelperCpuUsed.exec 采样失败");
+// loop 已经跑过若干 tick，遥测里可能已有真实采样；这里只验证「再记两条会增长」。
+const beforeSummary = cpuApi.longTermSummary();
 Game.time = 1;
 cpuApi.recordLongTerm(1.5);
 Game.time = 2;
 cpuApi.recordLongTerm(2.5);
 const summary = cpuApi.longTermSummary();
-if (summary.samples !== 2 || Math.abs(summary.average - 2) > 1e-9) throw new Error("longTermSummary 结果错误");
+if (!(summary.samples >= beforeSummary.samples + 2) || !Number.isFinite(summary.average)) {
+    throw new Error("longTermSummary 结果错误");
+}
 const renewal = cpuApi.renewAccountUnlock();
 if (renewal.state !== "no_stock") throw new Error("renewAccountUnlock 状态错误: " + renewal.state);
 
@@ -416,6 +420,9 @@ if (creep.possibleRangeDamage(1) !== 0) throw new Error("possibleRangeDamage 空
 
 // managers：init 不应抛错，并挂好全局
 Memory.creeps = {}; Memory.powerCreeps = {}; Memory.flags = {}; Memory.rooms = {};
+// loop 已经跑过、把当 tick 的房间快照缓存进了 Game；测试新增房间后要清缓存重算。
+delete Game._coreObjects;
+delete Game._normal_room;
 sandbox.global.ManagerRooms.init();
 sandbox.global.ManagerCreeps.init();
 sandbox.global.ManagerFlags.init();

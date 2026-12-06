@@ -118,7 +118,7 @@ global.LOCAL_SHARD_NAME = Game.shard.name;
  * 移植到 TypeScript 单文件打包后这两个数值含义会变化，届时统一改这里。
  */
 global.RUNTIME_PROFILE = {
-    version: "0.78.556",
+    version: "0.78.556-ts",
     uploadedModules: 81,
     restoredSnapshotModules: 69,
     intentionallyExcluded: [],
