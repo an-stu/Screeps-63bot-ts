@@ -175,6 +175,17 @@ const sandbox = {
     FIND_MINERALS: 6,
     FIND_CREEPS: 1,
     RESOURCE_ENERGY: "energy",
+    // 基础元素（compounds 依赖这些 id，缺一个就会在模块加载期抛 ReferenceError）
+    RESOURCE_HYDROGEN: "H",
+    RESOURCE_OXYGEN: "O",
+    RESOURCE_UTRIUM: "U",
+    RESOURCE_LEMERGIUM: "L",
+    RESOURCE_KEANIUM: "K",
+    RESOURCE_ZYNTHIUM: "Z",
+    RESOURCE_CATALYST: "X",
+    RESOURCE_GHODIUM: "G",
+    RESOURCE_CPU_UNLOCK: "cpu_unlock",
+    RESOURCE_COLORS: "color",
     RESOURCE_POWER: "power",
     RESOURCE_OPS: "ops",
     RESOURCE_BATTERY: "battery",
@@ -511,6 +522,8 @@ if (typeof sandbox.global.BetterMove.getAvoidRoomsMap !== "function") throw new 
 if (typeof sandbox.global.BetterMove.deletePathInRoom !== "function") throw new Error("BetterMove.deletePathInRoom 缺失");
 if (typeof sandbox.global.teamL2.exec !== "function") throw new Error("teamL2 缺失");
 if (typeof sandbox.global.teamL2.R1Team !== "function") throw new Error("teamL2.R1Team 缺失");
+if (typeof sandbox.global.StrategyResourceBalance.exec !== "function") throw new Error("StrategyResourceBalance 缺失");
+if (typeof sandbox.global.StrategyResourceBalance.roomRequireCal !== "function") throw new Error("StrategyResourceBalance.roomRequireCal 缺失");
 if (typeof sandbox.global.StrategyGCLRoom.exec !== "function") throw new Error("StrategyGCLRoom 缺失");
 if (typeof sandbox.global.StrategyGCLRoom.getUpgraderCntNeed !== "function") throw new Error("StrategyGCLRoom.getUpgraderCntNeed 缺失");
 if (typeof sandbox.global.StrategyNpcConvoy.exec !== "function") throw new Error("StrategyNpcConvoy 缺失");

@@ -64,7 +64,7 @@ import "./strategies/lowLevel";
 import "./strategies/highLevel";
 import "./strategies/minSizeRoom";
 import "./strategies/factoryPowerCreep";
-// TODO(未移植): ./strategies/resourceBalance
+import "./strategies/resourceBalance";
 import "./strategies/outerHarvest";
 // TODO(未移植): ./strategies/outerInvaderPlan
 // TODO(未移植): ./strategies/outerInvaderDefense
