@@ -101,8 +101,8 @@ global.taskDispatchThrottle = global.isSaveCpu && Memory.taskDispatchThrottle !=
 global.MIN_CPU = false;
 global.WHO_AM_I = "an_w";
 
-// 可选功能默认值：没有生存价值的功能默认关闭，可在 Memory.cpuFeatures 覆盖，
-// 例如 Memory.cpuFeatures.market = false。
+// 功能开关默认值：**全部默认打开**，需要关闭时在 Memory 里显式置 false，
+// 例如 Memory.cpuFeatures.market = false（用户 2026-12-07 指示）。
 global.CPU_FEATURES = {
     market: true,
     autoPlanner: true,
@@ -124,16 +124,35 @@ global.CPU_FEATURES = {
     combat: true,
 };
 
+/**
+ * 曾经「需要显式 opt-in 才开」的高 CPU 功能（保留名单用于说明与看板展示）。
+ *
+ * 用户 2026-12-07 的要求是**全部默认打开**：这里的名单不再参与判定，
+ * 只是记录哪些功能历史上属于「贵且可选」。要关掉某个功能，在
+ * `Memory.cpuFeatures` 里显式写 false（或把 `CPU_FEATURES` 里对应项改成 false）。
+ */
 global.CPU_OPT_IN_FEATURES = new Set([
     "market", "autoPlanner", "visual", "crossShard", "crossShardTrade",
     "claimCrossShard", "deposits", "powerBank", "npcConvoy", "GCLRoom", "combat",
 ]);
 
+/**
+ * 功能是否启用：**默认开**，只有显式 `false` 才关。
+ * 判定优先级：`Memory.cpuFeatures[name] === false` > `CPU_FEATURES[name] === false` > 开。
+ */
 global.isCpuFeatureEnabled = (name: string): boolean => {
     const value = (Memory.cpuFeatures || {})[name];
-    if (CPU_OPT_IN_FEATURES.has(name)) return value === true && CPU_FEATURES[name] !== false;
     return value !== false && CPU_FEATURES[name] !== false;
 };
+
+// 把默认值写回 Memory，让控制台/看板能一眼看到全部功能及其当前状态，
+// 也方便只改其中一项（缺省项补 true，已有的显式 false 会被保留）。
+(function seedCpuFeatures(): void {
+    const memory = Memory.cpuFeatures || (Memory.cpuFeatures = {});
+    Object.keys(CPU_FEATURES).forEach((name: string) => {
+        if (memory[name] === undefined) memory[name] = CPU_FEATURES[name];
+    });
+})();
 
 // Creep 与 spawn 命名始终依赖当前 shard 标识，即使线上跨片功能被临时关闭。
 global.LOCAL_SHARD_NAME = Game.shard.name;
