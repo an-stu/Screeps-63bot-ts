@@ -83,6 +83,7 @@ const originFindClosestByPath = (RoomPosition.prototype as any).findClosestByPat
 // 统计变量：CPU 统计会在每次 moveTo 前后调用 Game.cpu.getUsed()。
 // 20 CPU 额度下默认关闭，仅在诊断时通过 BetterMove.setCpuStats(true) 临时启用。
 let enableCpuStats = false;
+let bootSearchCount = -1;
 let startTime: any;
 let endTime: any;
 let startCacheSearch: any;
@@ -477,6 +478,7 @@ function generateCostMatrix(room: any, pos: any): void {
                 for (const direction in neighbors) {
                     if (!isAvoidedRoom(neighbors[direction])) {
                         const exits = room.find(+direction);
+                        if (bootSearchCount >= 0) bootSearchCount++;
                         if (PathFinder.search(pos, exits, { maxRooms: 1, roomCallback: () => noStructureCostMat }).incomplete) {    // 此路不通
                             avoidRooms[neighbors[direction]] = 1;
                             avoids.push(neighbors[direction]);
@@ -637,6 +639,7 @@ function checkTemporalAvoidExit(pos: any, room: any, costMat: any): void {
         if (!isAvoidedRoom(neighbors[direction])) {
             for (const direction in neighbors) {
                 const exits = room.find(+direction);
+                if (bootSearchCount >= 0) bootSearchCount++;
                 if (PathFinder.search(pos, exits, {
                     maxRooms: 1,
                     roomCallback: () => costMat
@@ -770,6 +773,7 @@ function findTemporalPath(creep: any, toPos: any, ops: any): boolean {
         PathFinderOpts.roomCallback = bypassRoomCallback;
     }
 
+    if (bootSearchCount >= 0) bootSearchCount++;
     const result = PathFinder.search(creep.pos, { pos: toPos, range: ops.range }, PathFinderOpts).path;
     if (result.length) {
         const creepCache = creepPathCache[creep.name];
@@ -864,6 +868,7 @@ function findPath(fromPos: any, toPos: any, ops: any): any {
         PathFinderOpts.roomCallback = roomCallback;
     }
 
+    if (bootSearchCount >= 0) bootSearchCount++;
     return PathFinder.search(fromPos, { pos: toPos, range: ops.range }, PathFinderOpts);
 }
 
@@ -1445,6 +1450,14 @@ creepProto.moveTo = wrapFn(config.changeMoveTo ? betterMoveTo : originMoveTo, 'm
 
 // module.exports 等价物：接口键名与源文件 global.BetterMove 完全一致。
 const betterMoveApi: any = {
+    startBootSearchSample(): void {
+        bootSearchCount = 0;
+    },
+    finishBootSearchSample(): number {
+        const count = bootSearchCount;
+        bootSearchCount = -1;
+        return count;
+    },
     /** 打开/关闭 CPU 统计（默认关闭）。 */
     setCpuStats(bool: any) {
         enableCpuStats = !!bool;

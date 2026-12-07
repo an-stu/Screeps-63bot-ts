@@ -56,11 +56,16 @@ const content = `/**
  * 闲聊语料（由 scripts/gen-chat-corpus.cjs 从原仓库 modules/闲聊 v1.0.js 与
  * modules/闲聊语料自定义.js 生成，请勿手改）。
  *
- * 结构：\`CHAT_SONGS\` 是「每首一个子数组」的二维表，保留原版的歌曲边界；
- * 原版 闲聊 v1.0.js 只有一首，闲聊语料自定义.js 是 200 首歌词。
+ * 结构：每首一个子数组，保留歌曲边界；两个工厂按需分配数组，不在挂载时建表。
  * 想换语料不必重编译：控制台里改 \`global.TalkCustom\`（一维数组会被当成一首）。
  */
-export const CHAT_SONGS: string[][] = ${JSON.stringify(base.concat(custom))};
+export function loadBaseChatSongs(): string[][] {
+    return ${JSON.stringify(base)};
+}
+
+export function loadDefaultChatSongs(): string[][] {
+    return ${JSON.stringify(custom)};
+}
 `;
 fs.writeFileSync(outPath, content);
 const count = (songs) => songs.reduce((n, song) => n + song.length, 0);

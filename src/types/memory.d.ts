@@ -42,6 +42,7 @@ interface Memory {
         fullSourceContainers?: number;
         totalSourceContainers?: number;
         phases?: any;
+        coldBoot?: ColdBootCpu;
     };
 
     /** 低 CPU 模式的手动开关（shard3）。 */
@@ -61,6 +62,30 @@ interface Memory {
     cpuModuleTelemetry?: CpuModuleTelemetry;
     /** CPU unlock 续订诊断。 */
     cpuUnlockRenewal?: CpuUnlockRenewal;
+}
+
+/** The latest shard3 global reset; only one bounded summary is retained. */
+interface ColdBootCpu {
+    version: string;
+    startTick: number;
+    window: number;
+    beforeMain: number;
+    memory: number;
+    mount: number;
+    bucketStart: number;
+    samples: number;
+    total: number;
+    max: number;
+    betterMoveSearches: number;
+    firstTickCpu?: number;
+    peakTick?: number;
+    peakTickBetterMoveSearches?: number;
+    lastTick?: number;
+    average: number | null;
+    bucketLast: number;
+    bucketTick: number;
+    bucketDelta: number;
+    complete: boolean;
 }
 
 /** 单个 CPU 长周期统计桶（按 longTermBucketTicks 聚合）。 */

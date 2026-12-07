@@ -6,7 +6,7 @@
  * 语料来自 `src/assets/chatCorpus.ts`（由 scripts/gen-chat-corpus.cjs 从原仓库抽取），
  * 控制台改 `global.TalkCustom` 可随时换语料，不必重编译代码。
  */
-import { CHAT_SONGS } from "../assets/chatCorpus";
+import { loadBaseChatSongs, loadDefaultChatSongs } from "../assets/chatCorpus";
 
 /** 每页最多 10 个字符（say 的硬上限）。 */
 const SAY_PAGE_SIZE = 10;
@@ -17,13 +17,16 @@ const CLEAN_INTERVAL = 3253;
 const creepMap: { [name: string]: { s: number; i: number; p: number } } = {};
 
 /**
- * 当前可用语料：优先 `global.TalkCustom`（运行时替换立即生效），否则内置语料。
+ * 当前可用语料：优先 `global.TalkCustom`（运行时替换立即生效），
+ * 未设置时加载随包发布的自定义语料；设为空数组时回到原版内置语料。
  * 两种结构都吃：每首一个子数组，或扁平字符串数组（整体当作一首）。
  */
-function SONGS(): string[][] {
-    const custom = (global as any).TalkCustom;
+let baseSongs: string[][] | undefined;
+function getSongs(): string[][] {
+    if (global.TalkCustom === undefined) global.TalkCustom = loadDefaultChatSongs();
+    const custom: unknown = global.TalkCustom;
     if (Array.isArray(custom) && custom.length) return Array.isArray(custom[0]) ? custom : [custom];
-    return CHAT_SONGS;
+    return baseSongs ?? (baseSongs = loadBaseChatSongs());
 }
 
 /**
@@ -41,12 +44,11 @@ function startSong(name: string): number {
  * 同一首歌内按歌词顺序推进，最后一行念完才换下一首并循环。
  */
 Creep.prototype.randomSay = function (this: any, chance: number): void {
-    const songs = SONGS();
+    if (!(creepMap[this.name] || chance > Math.random())) return;
+    const songs = getSongs();
     if (!songs.length) return;
     let st = creepMap[this.name];
     if (!st) {
-        // 还没开唱：按概率决定这次要不要起唱（chance=1 ⇒ 立即开唱）
-        if (!(chance > Math.random())) return;
         st = creepMap[this.name] = { s: startSong(this.name) % songs.length, i: 0, p: 0 };
     }
     // 推进指针，最多绕几圈防呆（空歌/空行）
@@ -90,6 +92,10 @@ const talkAll: any = function (): void {
     let chance = Number(Memory.chatChance);
     if (!(chance >= 0 && chance <= 1)) chance = 1;
     (global as any).__chatAll = ((global as any).__chatAll || 0) + 1; // 诊断：TalkAll 被调次数
+    // chance = 0 表示「完全关闭」：**已经在唱的那只也停**。
+    // randomSay 里 chance 只管「要不要起唱」，一旦开唱就会一直唱下去，
+    // 所以想静音必须在入口直接返回。
+    if (chance <= 0) return;
     _.values(Game.creeps).forEach((e: any) => e.randomSay(chance));
     if (Game.time % CLEAN_INTERVAL == 0) {
         _.keys(creepMap).forEach((name: string) => {

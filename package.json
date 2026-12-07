@@ -6,19 +6,20 @@
   "//": "If you add or change the names of destinations in screeps.json, make sure you update these scripts to reflect the changes",
   "scripts": {
     "lint": "eslint \"src/**/*.ts\"",
-    "build": "node scripts/gen-wasm-asset.cjs && rollup -c",
+    "build": "node scripts/gen-wasm-asset.cjs && rollup -c --environment DEST:local",
     "push-main": "rollup -c --environment DEST:main",
     "push-pserver": "rollup -c --environment DEST:pserver",
     "push-season": "rollup -c --environment DEST:season",
     "push-sim": "rollup -c --environment DEST:sim",
-    "test": "npm run test-unit",
-    "test-unit": "mocha test/unit/**/*.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run typecheck && npm run test-unit",
+    "test-unit": "npm run build && npm run smoke",
     "test-integration": "echo 'See docs/in-depth/testing.md for instructions on enabling integration tests'",
     "watch-main": "rollup -cw --environment DEST:main",
     "watch-pserver": "rollup -cw --environment DEST:pserver",
     "watch-season": "rollup -cw --environment DEST:season",
     "watch-sim": "rollup -cw --environment DEST:sim",
-    "smoke": "node scripts/smoke.cjs",
+    "smoke": "node scripts/smoke.cjs && node scripts/smoke.cjs shard2",
     "gen:wasm": "node scripts/gen-wasm-asset.cjs",
     "gen:chat": "node scripts/gen-chat-corpus.cjs",
     "audit": "node scripts/audit-coverage.cjs"
@@ -61,7 +62,7 @@
     "sinon-chai": "^3.2.0",
     "ts-node": "^10.2.0",
     "tsconfig-paths": "^3.10.1",
-    "typescript": "^4.8.4"
+    "typescript": "4.9.5"
   },
   "dependencies": {
     "source-map": "~0.6.1"

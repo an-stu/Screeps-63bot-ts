@@ -1,6 +1,7 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "module": "CommonJs"
+    "module": "CommonJs",
+    "types": ["screeps", "mocha", "node"]
   }
 }

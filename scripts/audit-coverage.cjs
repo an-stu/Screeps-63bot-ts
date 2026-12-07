@@ -1,14 +1,15 @@
 /**
  * 覆盖率审计：逐个核对原 JS 模块在 TS 工程里是否已有对应实现。
  *
- * 用法：node scripts/audit-coverage.cjs
+ * 用法：node scripts/audit-coverage.cjs [原仓库 modules 路径]
  * 目的：防止「某个模块忘了移植」这类静默遗漏（TS 版靠副作用挂 global，
  * 漏一个不会编译报错，只会在运行时表现为某个 global 恒为 undefined）。
  */
 const fs = require("node:fs");
 const path = require("node:path");
-const jsDir = "/Users/an/Documents/Screeps/Screeps-63bot/modules";
-const tsRoot = "/Users/an/Documents/Screeps/Screeps-63bot-ts/src";
+const root = path.resolve(__dirname, "..");
+const tsRoot = path.join(root, "src");
+const jsDir = process.argv[2] ? path.resolve(process.argv[2]) : path.resolve(root, "../Screeps-63bot/modules");
 
 const jsModules = fs.readdirSync(jsDir).filter(f => f.endsWith(".js")).sort();
 const tsFiles = [];
@@ -19,7 +20,7 @@ const tsFiles = [];
         else if (e.name.endsWith(".ts")) tsFiles.push(p);
     }
 })(tsRoot);
-const tsAll = tsFiles.map(f => fs.readFileSync(f, "utf8")).join("\n");
+const tsBasenames = new Set(tsFiles.map(f => path.parse(f).name));
 
 // 手工映射：原模块名 → TS 里应当出现的特征
 const expect = {
@@ -71,8 +72,11 @@ for (const m of jsModules) {
     const marker = expect[key];
     if (marker === null) continue;              // 明确标记为「刻意不移植」
     if (!marker) { missing.push(`${key} (未登记映射)`); continue; }
-    const ok = tsAll.includes(path.basename(marker).replace(/\.ts$/, "")) || fs.existsSync(path.join(tsRoot, marker + ".ts"));
+    const ok = marker.includes("/") || marker.endsWith(".ts")
+        ? fs.existsSync(path.join(tsRoot, marker.endsWith(".ts") ? marker : marker + ".ts"))
+        : tsBasenames.has(marker);
     if (!ok) missing.push(`${key} → 期望 ${marker}`);
 }
 console.log(`原 JS 模块 ${jsModules.length} 个，TS 源文件 ${tsFiles.length} 个`);
 console.log(missing.length ? `缺失/未映射:\n  ${missing.join("\n  ")}` : "全部模块均有对应实现 ✓");
+if (missing.length) process.exitCode = 1;

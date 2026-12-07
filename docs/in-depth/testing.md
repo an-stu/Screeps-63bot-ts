@@ -10,35 +10,22 @@ Wikipedia](https://en.wikipedia.org/wiki/Test-driven_development).
 This documentation will cover the testing setup for those already familiar with
 the process of test driven design.
 
-Tests are written via [Mocha](https://mochajs.org/) and executed as tests only
-if they include `.test.ts` in their filename. If you have written a test file
-but aren't seeing it executed, this is probably why. There are two separate test
-commands and configurations, as unit tests don't need the complete Screeps
-server run-time as integration tests do.
-
 ## Running Tests
 
-The standard `npm test` will execute all unit and integration tests in sequence.
-This is helpful for CI/CD and pre-publish checks, however during active
-development it's better to run just a subset of interesting tests.
-
-You can use `npm run test-unit` or `npm run test-integration` to run just one of
-the test suites. Additionally you can supply Mocha options to these test
-commands to further control the testing behavior. As an example, the following
-command will only execute integration tests with the word `memory` in their
-description:
+Use `npm ci` to install the locked dependencies, then:
 
 ```
-npm run test-integration -- -g memory
+npm test               # type-check, build locally, run the sandbox tests
+npm run test-unit      # rebuild and run the sandbox tests
+npm run smoke          # test the existing dist/main.js without rebuilding
 ```
 
-Note that arguments after the initial `--` will be passed to `mocha` directly.
-
-## Unit Testing
-
-You can test code with simple run-time dependencies via the unit testing
-support. Since unit testing is much faster than integration testing by orders of
-magnitude, it is recommended to prefer unit tests wherever possible.
+The sandbox loads the actual bundle and exercises startup, active task
+dispatch, stale creep Memory cleanup, module exports, and shard-specific
+cold-start scheduling. Normal builds and tests do not upload code, even
+when `DEST` is set in the shell. `npm run audit` optionally checks for mapped
+source files with the JS repository checked out as a sibling; it is not a
+behavioral or integration test.
 
 ## Integration Testing
 
@@ -54,7 +41,8 @@ yarn add -D screeps-server-mockup
 npm install --save-dev screeps-server-mockup
 ```
 
-You will also need to add scripts to run integration tests.
+You will also need to wire up the optional Mocha integration tests. They are
+not part of the default `npm test` gate.
 
 In `package.json`, add a new `test-integration` script and add the new integration testing to the main `test` script.
 

@@ -36,7 +36,7 @@ const ROOM_REFRESH_INTERVAL = Game.shard?.name === SAVE_CPU_SHARD ? 61 : 31;
 const MOVEMENT_CACHE_REFRESH_INTERVAL = 2401;
 
 const managerRooms = {
-    /** 脚本重载后首个 tick 需要全量刷新一次。 */
+    /** 脚本重载后优先刷新首个遇到的房间；其余仍走错峰周期。 */
     bootstrapRefreshPending: true,
 
     init(): void {
@@ -97,7 +97,8 @@ const managerRooms = {
             HelperError.catchError(() => managerRooms.refreshRoom(room), room.name);
             managerRooms.bootstrapRefreshPending = false;
         }
-        if ((Game.time + roomHash) % MOVEMENT_CACHE_REFRESH_INTERVAL == 0 || needsBootstrapRefresh) {
+        if ((!isSaveCpu || !needsBootstrapRefresh)
+            && ((Game.time + roomHash) % MOVEMENT_CACHE_REFRESH_INTERVAL == 0 || needsBootstrapRefresh)) {
             if (global.BetterMove) BetterMove.deletePathInRoom(room.name);
         }
 

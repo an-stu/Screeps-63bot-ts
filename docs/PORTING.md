@@ -441,3 +441,18 @@ CPU 2.25~5.26   lastErrorTick = None   missingTaskHandlers = {}
 ```
 
 即：v0.78.578 的改动全部编译通过、单测式 smoke 通过、已部署到私服且**零错误**运行。
+
+## v0.78.579-ts（2026-12-07）：同步 shard3 冷启动及修复本地验收
+
+- 对齐 JS `61a6f2c`：仅 shard3 在新全局的前 50 tick 分阶段启用非关键后台任务。
+  `Memory.codeHealth.coldBoot` 记录启动/Memory/挂载 CPU、首 tick、峰值、
+  BetterMove 实际寻路次数及 bucket 变化。保留既有防御、搬运、PC 与跨片交接调度。
+- TS 单文件包仍携带语料文本，但关闭闲聊时不再实例化语料数组；内置自定义歌词优先于旧语料，
+  仍可用控制台改 `TalkCustom` 或手动调用。当前没有 TS 版线上冷启动数据。
+- 默认 `npm test` 走 TypeScript 类型检查和真正的 `dist/main.js` 沙箱，
+  替换无法引导 Screeps 全局环境的旧模板单测，保留死亡 creep 记忆清理的回归。
+  构建固定本地模式，避免继承 `DEST` 误传；锁定已验收的 TypeScript 4.9.5。
+  模块覆盖脚本不再依赖个人绝对路径，缺失时返回失败。
+- 验收：shard3 51 tick 冷启动与恢复回归，shard2 首 tick 无新增节流，
+  83 个 JS 模块有对应 TS 文件。旧移植代码的 ESLint 存量问题仍需另行治理；
+  本版未部署到游戏或私服。

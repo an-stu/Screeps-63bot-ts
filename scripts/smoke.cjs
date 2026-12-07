@@ -4,23 +4,27 @@
  *
  * 在 Node 里用最小 Screeps 沙箱加载 dist/main.js，验证：
  *   1. 模块初始化（global 挂载）不抛错；
- *   2. 入口导出 loop 且可连续执行；
+ *   2. 入口导出 loop、能连续执行并清理已死 creep 的记忆；
  *   3. 基础工具函数（Utils）行为正确。
  *
  * 这不是行为等价性验证（最终要与原版对拍），只是防止移植过程中
  * 基础层被改坏。完整对拍见 docs/PORTING.md。
  */
 const fs = require("node:fs");
+const assert = require("node:assert/strict");
 const path = require("node:path");
 const vm = require("node:vm");
 
 const dist = path.join(__dirname, "..", "dist", "main.js");
 const code = fs.readFileSync(dist, "utf8");
+const otherShard = process.argv[2] === "shard2";
 
+let usedCpu = 1;
 const Game = {
     time: 1,
-    cpu: { limit: 20, tickLimit: 20, bucket: 10000, getUsed: () => 0, unlock: () => 0, unlocked: false, unlockedTime: undefined },
-    shard: { name: "shard3", ptr: false },
+    cpu: { limit: otherShard ? 250 : 20, tickLimit: otherShard ? 250 : 20, bucket: 10000,
+        getUsed: () => usedCpu, unlock: () => 0, unlocked: false, unlockedTime: undefined },
+    shard: { name: otherShard ? "shard2" : "shard3", ptr: false },
     rooms: {},
     creeps: {},
     powerCreeps: {},
@@ -29,12 +33,13 @@ const Game = {
     structures: {},
     constructionSites: {},
     gcl: { level: 0, progress: 0, progressTotal: 1 },
+    gpl: { level: 0, progress: 0, progressTotal: 1 },
     resources: {},
     market: { getHistory: () => [], orders: {}, myOrders: () => [], credits: 0, calcTransactionAmount: () => 0, deal: () => 0 },
     map: { visual: { text: () => {}, line: () => {}, circle: () => {} } },
     getObjectById: () => null,
 };
-const Memory = {};
+const Memory = { cpuFeatures: { chat: false } };
 
 let smokeContext = null;
 
@@ -235,16 +240,91 @@ sandbox.Room.Terrain = class Terrain {
     get() { return 0; }
 };
 sandbox.exports = sandbox.module.exports;
+Object.defineProperty(sandbox, "Memory", {
+    configurable: true,
+    get() {
+        // Model the charge for Screeps' first lazy Memory read.
+        usedCpu += 2;
+        Object.defineProperty(sandbox, "Memory", { configurable: true, writable: true, value: Memory });
+        return Memory;
+    },
+});
 smokeContext = vm.createContext(sandbox);
 vm.runInContext(code, sandbox, { filename: "dist/main.js" });
 
 const api = sandbox.module.exports;
 if (typeof api.loop !== "function") throw new Error("main.js 没有导出 loop");
 
-for (let tick = 1; tick <= 3; tick++) {
-    Game.time = tick;
-    api.loop();
+if (otherShard) {
+    const optional = [];
+    Memory.cpuFeatures.visual = true;
+    sandbox.ManagerAutoPlanner.updateWorkTileRoads = () => optional.push("roads");
+    sandbox.HelperVisual.exec = () => optional.push("visual");
+    assert.equal(api.loop(), undefined);
+    assert.deepEqual(optional, ["roads", "visual"], "shard2 must not use the shard3 cold gate");
+    assert.equal(Memory.codeHealth?.coldBoot, undefined);
+    console.log("smoke ok: shard2 first tick uses normal cadence");
+    process.exit(0);
 }
+
+let carrierTicks = 0;
+Memory.creeps = { alive: { role: "carrier", tasks: [] }, gone: { tasks: [] } };
+Game.creeps.alive = {
+    name: "alive", memory: Memory.creeps.alive,
+    execRegFun() {}, execLastTask() { carrierTicks++; },
+};
+function runTick(tick) {
+    Game.time = tick;
+    // Screeps provides a fresh Game object each tick.
+    for (const key of Object.keys(Game)) if (key.startsWith("_")) delete Game[key];
+    assert.equal(api.loop(), undefined);
+}
+for (let tick = 1; tick <= 3; tick++) runTick(tick);
+assert.equal(carrierTicks, 3, "cold budget must not pause active carriers");
+assert.ok(Memory.creeps.alive);
+assert.equal(Memory.creeps.gone, undefined, "dead creep memory should be removed");
+assert.equal(sandbox.TalkCustom, undefined, "disabled automatic chat must leave the corpus unloaded");
+const firstBoot = Memory.codeHealth.coldBoot;
+assert.deepEqual([firstBoot.beforeMain, firstBoot.memory, firstBoot.mount, firstBoot.firstTickCpu], [1, 2, 0, 3]);
+
+const updateRoads = sandbox.ManagerAutoPlanner.updateWorkTileRoads;
+const autoVisual = sandbox.HelperVisual.exec;
+const optional = [];
+sandbox.ManagerAutoPlanner.updateWorkTileRoads = () => optional.push("roads");
+sandbox.HelperVisual.exec = () => optional.push("visual");
+Memory.taskDispatchThrottle = false; // ordinary cadence now has both jobs due
+Memory.cpuFeatures.visual = true;
+for (let tick = 4; tick <= 51; tick++) {
+    optional.length = 0;
+    usedCpu = tick === 18 ? 18 : 5;
+    Game.cpu.bucket = 10001 - tick;
+    runTick(tick);
+    if (tick === 4) assert.deepEqual(optional, []);
+    if (tick === 5) assert.deepEqual(optional, ["visual"]);
+    if (tick === 17) assert.deepEqual(optional, ["roads"], "only one background job per cold tick");
+    if (tick === 18) assert.deepEqual(optional, [], "reserve the last 2 CPU during the cold window");
+    if (tick === 51) assert.deepEqual(optional, ["roads", "visual"], "normal cadence resumes");
+}
+const boot = Memory.codeHealth.coldBoot;
+assert.deepEqual([boot.samples, boot.complete, boot.bucketDelta, boot.peakTick], [50, true, -50, 18]);
+assert.equal(carrierTicks, 51);
+delete Game.creeps.alive;
+sandbox.ManagerAutoPlanner.updateWorkTileRoads = updateRoads;
+sandbox.HelperVisual.exec = autoVisual;
+
+const singer = new sandbox.Creep();
+singer.name = "smoke-singer";
+singer.say = line => { singer.spoken = line; };
+singer.randomSay(0);
+assert.equal(sandbox.TalkCustom, undefined, "declining to start chat must not load the corpus");
+singer.randomSay(1);
+assert.ok(Array.isArray(sandbox.TalkCustom) && singer.spoken, "manual chat lazily loads and plays the corpus");
+sandbox.TalkCustom = [["自定义语料回归"]];
+singer.name = "smoke-custom";
+Game.creeps[singer.name] = singer;
+sandbox.TalkAll();
+assert.equal(singer.spoken, "自定义语料回归");
+delete Game.creeps[singer.name];
 
 const Utils = sandbox.global.Utils;
 if (!Utils) throw new Error("global.Utils 未挂载");
@@ -269,9 +349,10 @@ if (roomArr.get(1, 2) !== 7) throw new Error("RoomArray 行为错误");
 
 const cpuApi = sandbox.global.HelperCpuUsed;
 if (!cpuApi) throw new Error("global.HelperCpuUsed 未挂载");
-Game.time = 5;
+const countBefore = cpuApi.size;
+Game.time = 55;
 cpuApi.exec();
-if (cpuApi.size !== 1) throw new Error("HelperCpuUsed.exec 采样失败");
+if (cpuApi.size !== countBefore + 1) throw new Error("HelperCpuUsed.exec 采样失败");
 // loop 已经跑过若干 tick，遥测里可能已有真实采样；这里只验证「再记两条会增长」。
 const beforeSummary = cpuApi.longTermSummary();
 Game.time = 1;
@@ -580,4 +661,4 @@ if (typeof sandbox.global.WarTeamControl.exec !== "function") throw new Error("W
 if (sandbox.global.WarDamageCal.calTowerDamage(5) !== 600 || sandbox.global.WarDamageCal.calTowerDamage(21) !== 150) throw new Error("WarDamageCal 塔伤害曲线错误");
 if (typeof sandbox.global.StrategyFactoryPowerCreep.execRoom !== "function") throw new Error("StrategyFactoryPowerCreep 缺失");
 
-console.log("smoke ok: loop x3, Utils/UtilsTask/HelperError/Logger/UnionFind/RoomArray/HelperCpuUsed/PriorityQueue/Telemetry/RoomResource/Visual/ConsoleDashboard/StructureCache/Prototypes/RoomPosition/PowerCreep/Creep/Managers/Missions/CrossShard/Planner/AutoPlanner/Stations/Hive/Observer ready");
+console.log("smoke ok: 51 ticks, shard3 cold-start budget, dead creep cleanup, lazy chat, telemetry, runtime modules");

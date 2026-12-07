@@ -5,7 +5,9 @@
  * 逐 creep 执行任务栈 → 收尾（CPU 遥测、codeHealth、Memory.stats）。
  * 加载顺序由 `./mount` 负责（对应原 main_mount.js）。
  */
+import { canRunColdOptional, profileColdLoop } from "./core/coldBoot";
 import "./mount";
+import { betterMoveApi } from "./core/betterMove";
 
 /** CPU 相位采样间隔（tick）。 */
 const CPU_PROFILE_INTERVAL = 97;
@@ -329,26 +331,28 @@ const pro: any = {
         }
 
         // 以下都不影响存活/防守，可分摊到多 tick 并能在 Memory 里单独开关
-        if (!MIN_CPU && global.StrategyMarket && isCpuFeatureEnabled("market") && HelperCpuUsed.shouldRun(10)) {
+        if (!MIN_CPU && global.StrategyMarket && isCpuFeatureEnabled("market") && HelperCpuUsed.shouldRun(10)
+            && canRunColdOptional(8)) {
             const batch = Math.floor(Game.time / 10) % 4;
             for (let index = batch; index < objects.rooms.length; index += 4) {
                 HelperError.catchError(() => StrategyMarket.exec(objects.rooms[index]), objects.rooms[index].name);
             }
         }
         if (!MIN_CPU && global.StrategyMarket && isCpuFeatureEnabled("market")
-            && HelperCpuUsed.shouldRun(100, OPTIONAL_CPU_OFFSETS.marketAutoBuy)) {
+            && HelperCpuUsed.shouldRun(100, OPTIONAL_CPU_OFFSETS.marketAutoBuy) && canRunColdOptional(32)) {
             HelperError.catchError(() => StrategyMarket.autoBuy());
         }
         // 迁移既有路网（独立于完整规划器）：每槽最多一房、只在有富余 CPU 时做，绝不重规划建筑
         const workTileInterval = Game.cpu.bucket <= 6000 ? 13 : 5;
         if (!MIN_CPU && global.ManagerAutoPlanner && (!taskDispatchThrottle || Game.time % workTileInterval === 4)
-            && (!isSaveCpu || Game.cpu.bucket > 3000) && Game.cpu.getUsed() < Game.cpu.limit) {
+            && (!isSaveCpu || Game.cpu.bucket > 3000) && Game.cpu.getUsed() < Game.cpu.limit && canRunColdOptional(16)) {
             HelperError.catchError(() => ManagerAutoPlanner.updateWorkTileRoads(objects.rooms), "workTileRoads");
         }
         if (!MIN_CPU && global.ManagerAutoPlanner && isCpuFeatureEnabled("autoPlanner")
             && (Game.flags.autoBlueprint || Game.flags.saveBlueprint)
             && (!isSaveCpu || Game.cpu.bucket >= 6000)
-            && (!taskDispatchThrottle || HelperCpuUsed.shouldRun(25, OPTIONAL_CPU_OFFSETS.autoPlanner))) {
+            && (!taskDispatchThrottle || HelperCpuUsed.shouldRun(25, OPTIONAL_CPU_OFFSETS.autoPlanner))
+            && canRunColdOptional(24)) {
             HelperError.catchError(() => {
                 const plannerStart = Game.cpu.getUsed();
                 ManagerAutoPlanner.exec();
@@ -363,15 +367,16 @@ const pro: any = {
                 stats.lastTick = Game.time;
             });
         }
-        // 闲聊：让 creep 说气泡话，语料来自 global.Talk（`闲聊 v1.0` 模块）。
+        // 闲聊：让 creep 说气泡话，语料按需加载，手工调用不受自动调度限制。
         // 开关默认开（chat 不在 CPU_OPT_IN_FEATURES 里），Memory.cpuFeatures.chat = false 可关；
         // 限流：MIN_CPU / 低桶不跑，每 tick 一次（用户 10-16：「1t 一句」）。
         if (!MIN_CPU && global.TalkAll && isCpuFeatureEnabled("chat")
-            && (!isSaveCpu || Game.cpu.bucket >= 5000)) {
+            && (!isSaveCpu || Game.cpu.bucket >= 5000) && canRunColdOptional(36)) {
             HelperError.catchError(() => TalkAll());
         }
         if (!MIN_CPU && global.HelperVisual && isCpuFeatureEnabled("visual")
-            && (!taskDispatchThrottle || HelperCpuUsed.shouldRun(10, OPTIONAL_CPU_OFFSETS.visual))) {
+            && (!taskDispatchThrottle || HelperCpuUsed.shouldRun(10, OPTIONAL_CPU_OFFSETS.visual))
+            && canRunColdOptional(4)) {
             HelperError.catchError(() => HelperVisual.exec());
         }
         if (cpuProfile) cpuProfile.optional = Game.cpu.getUsed() - phaseStart;
@@ -470,6 +475,4 @@ function mainLoop(): void {
     }
 }
 
-export function loop(): void {
-    mainLoop();
-}
+export const loop = profileColdLoop(mainLoop, betterMoveApi.startBootSearchSample, betterMoveApi.finishBootSearchSample);
