@@ -17,9 +17,20 @@
 import { sourcesPro as pro, srcConst } from "./sources_shared";
 
 export const sourceMethods3: any = {
+    /**
+     * 玩家的 Power Bank 收割爬（如 Dakryolith 的 PowerHarvester1E33S30）只是**路过**
+     * 外矿房：带 ATTACK 部件但不打我们的爬。按不存在处理，不触发外矿防守、民用暂停
+     * 或 otherHostiles 记账（用户 2026-12-06）。只豁免玩家爬；Invader NPC 永远算威胁。
+     */
+    outerHostileIsPassiveHarvester(creep: any) {
+        if (!creep || creep.my || !creep.owner) return false;
+        if (creep.owner.username === "Invader") return false;
+        return /^power[\s_-]*harvester/i.test(String(creep.name || ""));
+    },
     /** FIND_HOSTILE_CREEPS 也含别人无武装的矿工/搬运；外矿只认活攻击部件。 */
     outerHostileIsThreat(creep: any) {
         if (!creep || creep.my) return false;
+        if (pro.outerHostileIsPassiveHarvester(creep)) return false;
         if (typeof creep.getActiveBodyparts === "function")
             return creep.getActiveBodyparts(ATTACK) > 0 || creep.getActiveBodyparts(RANGED_ATTACK) > 0;
         // 拿不到 body 的情报不当作「无攻击性」，保守按威胁处理。
@@ -369,6 +380,18 @@ export const sourceMethods3: any = {
             }
             if (pendingNpc) {
                 // 一帧看不到（或没视野）不等于确认打赢：保留原 expireAt，不叠 TTL。
+                // 例外（用户 2026-12-06 E54S21）：有视野、零 Invader、我方爬就在房里
+                // （防守爬清场驻守）且没有 invaderCore/武装玩家 = 亲眼确认清场；否则
+                // operation 以非胜利结果收尾时闩锁要挂到 NPC 自然死亡，门口干等 ~1000 tick。
+                const own = pro.defenseAllies(room).filter((c: any) => !c.spawning);
+                const core = pro.defenseHostileStructures(room)
+                    .some((s: any) => s.structureType === STRUCTURE_INVADER_CORE);
+                if (!total && !otherThreats && own.length && !core) {
+                    pro.markOuterInvaderCleared(mem, prior.lastSeen ?? prior.tick ?? Game.time);
+                    delete mem.outerRetreat;
+                    if (mem.outerInvaderSeen) delete mem.outerInvaderSeen.expireAt;
+                    return null;
+                }
                 return prior;
             }
             if (effectiveThreat >= 1) {

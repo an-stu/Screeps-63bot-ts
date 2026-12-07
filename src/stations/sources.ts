@@ -1434,8 +1434,11 @@ Creep.prototype.outerDefense = function (this: any): void {
     // 只有任务目标是矿物/存款（有 mineralType）时才需要贴上去守；纯能量矿房原地待命。
     const obj: any = this.headTaskObj();
     const mineralTarget = obj && obj.mineralType !== undefined;
-    if (mineralTarget && !this.pos.inRangeTo(obj, 3)) {
-        this.moveTo(obj);
+    if (mineralTarget) {
+        if (!this.pos.inRangeTo(obj, 3)) this.moveTo(obj);
+    } else if (!pro.parkOuterDefender(this)) {
+        // 2026-12-06：驻守不堵路——附近没有能站的空位就回收，绝不站在原地堵门/堵路。
+        this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
     }
 };
 

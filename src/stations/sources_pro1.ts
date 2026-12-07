@@ -49,6 +49,7 @@ export const sourceMethods1: any = {
      * keeper 体型：默认 3 组 2W1M（4,000 源要在 300 tick 内挖完需 4 组）。
      * 省 CPU 模式按 Memory.marketSettings.outerMaxPartCnt / LARGE_* 常量放大编组，
      * 主房满编额外补 CARRY（8 个），保证一组一趟能带走。
+     * 源被 PWR_REGEN_SOURCE 强化时按加成等级补 WORK 追再生速率（用户 2026-12-07 E34S29）。
      */
     getHarvesterBodyConfig(energy: any, isOutRoom: any, level: any, data: any) {
         let maxGroups = isOutRoom && data?.keeperSource ? 4 : 3;
@@ -59,9 +60,23 @@ export const sourceMethods1: any = {
                 : srcConst.LARGE_HOME_KEEPER_GROUPS;
             maxGroups = Math.max(1, Math.min(16, maxGroups));
         }
+        // 强化后再生 = 自然 10/tick + 每级 50/15≈3.33/tick，6W（12/tick）挖不过来。
+        // 每组 2 WORK = HARVEST_POWER*2 = 4/tick，按加成等级补到覆盖再生速率（上限 16 组）。
+        const powerActive = !!(data && Number.isFinite(data.lastPowerTime)
+            && Game.time - data.lastPowerTime <= 3000 && (data.lastPowerLevel || 0) > 0);
+        let regenCarry = false;
+        if (powerActive) {
+            const regen = (data.energyCapacity || 3000) / srcConst.SOURCE_REGEN_TICKS
+                + (data.lastPowerLevel || 0) * 50 / 15;
+            const need = Math.ceil(regen / (HARVEST_POWER * 2));
+            if (need > maxGroups) { maxGroups = need; regenCarry = true; }
+        }
+        maxGroups = Math.max(1, Math.min(16, maxGroups));
         const groupCost = BODYPART_COST[WORK] * 2 + BODYPART_COST[MOVE];
         const carryFor = (groups: any) => !isOutRoom && groups === srcConst.LARGE_HOME_KEEPER_GROUPS
-            ? 8 : Math.min(2, Math.ceil(groups / 5));
+            ? 8
+            : regenCarry && groups >= 5 ? Math.min(8, Math.max(3, Math.ceil(groups / 2)))
+            : Math.min(2, Math.ceil(groups / 5));
         let num = 0;
         let carry = 0;
         for (let groups = 1; groups <= maxGroups; groups++) {
