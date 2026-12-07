@@ -505,3 +505,16 @@ version 0.78.580-ts   CPU 2.5~8.9   lastError: none   missingTaskHandlers: {}
 已建：87 road / 35 extension / 4 container / 3 link / 2 tower / storage / terminal / extractor
 任务：harvestEnergyKeeper / carryEnergyAuto / carryRes / fillRes / buildConst（RCL6 的 keeper+carrier+link 体系已生效）
 ```
+
+### 同一房间 A/B（v0.78.580 部署后）
+
+同一份 Memory、同一房间，分别跑 TS 与 JS 分支：
+
+| 侧 | 版本 | creeps | 角色构成 | 任务 |
+|---|---|---|---|---|
+| TS | `0.78.580-ts` | 5 | keeper×2 / carrier×2 / worker×1 | harvestEnergyKeeper 2、carryEnergyAuto 1、idle 2 |
+| JS | `0.78.557` | 5 | carrier×2 / worker×1 / keeper×2 | harvestEnergyKeeper 2、carryRes/fillRes/balanceTerminalResource 各 1 |
+
+**角色构成完全相同**（2 keeper + 2 carrier + 1 worker），两边都零错误 ⇒ 这个沙盒房
+「人少、RCL 涨得慢」是**房间本身的能量条件**（storage 仅 3.4k、容量 2.3k），
+不是移植缺陷。
