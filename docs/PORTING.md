@@ -404,3 +404,27 @@ RCL 轨迹：0.8% → 34.6% → 46.9% → 51.0% → 86.2%（约 1 万 tick）。
   但只在代码审阅与静态比对层面验证过，未在真实多分片环境跑过。
 - `Memory.stats` 里 RCL 用百分比表示（原版如此），房间升级瞬间会从 ~100% 回落到 ~0%，
   看趋势而非绝对值。
+
+## 同步 JS 仓库最新代码（2026-12-07）
+
+JS 仓库 `an-stu/Screeps-63bot` 已 `git pull` 到 `31bfa22`（v0.78.578）。TS 移植的基线是
+v0.78.556（`b77d9fc`），需要同步 `b77d9fc..31bfa22` 共 22 个提交、14 个模块文件。
+
+### 逐模块同步状态
+
+| JS 模块 | TS 对应 | 状态 |
+|---|---|---|
+| `main.js` | `src/main.ts` | ✅ claim 孵化挪到经济 pass 之前 |
+| `main_mount.js` | `src/mount.ts` | ✅ `RUNTIME_PROFILE.version = "0.78.578-ts"` |
+| `manager_autoPlanner.js` | `src/managers/autoPlanner.ts` | ✅ 蓝图分层 600 tick 复查 + `blueprintTierHasGap` |
+| `station_defense.js` | `src/stations/defense.ts` | ✅ 核弹伤害口径 10M/5M、修复目标叠加伤害、nuke 期修墙工 3 只、`firstWallNeedingRepair` |
+| `station_tower.js` | `src/stations/tower.ts` | ✅ 先打落单 Invader（3 格内无奶妈支援） |
+| `station_upgrade.js` | `src/stations/upgrade.ts` | ✅ RCL8 删「upgrader 个数旗」 |
+| `strategy_claim.js` | `src/strategies/claim.ts` | ✅ claimer 改全局按 task id 查找 |
+| `strategy_deposits.js` | `src/strategies/deposits.ts` | ✅ shard2 上限 100；超限即时撤旗并回收所有关联爬 |
+| `strategy_highLevel.js` | `src/strategies/highLevel.ts` | ✅ upgrade-only worker 在修墙缺人时被拉回 |
+| `strategy_npcConvoy.js` | `src/strategies/npcConvoy.ts` | ✅ 1C1M 交替搬运体型、E50S20 salvage 档案、observer 覆盖免 scouter |
+| `strategy_outerInvaderPlan.js` | `src/strategies/outerInvaderPlan.ts` | ✅ 补 `isTestedFighterHealerPair` |
+| `strategy_outerInvaderDefense.js` | `src/strategies/outerInvaderDefense.ts` | ✅ 驻守体系（`garrison`/`engageOrGarrison`/`healInPlace`/`tryGarrison`/`backToGarrisonOrRecycle`/`liveInvaderDanger`） |
+| `strategy_outerHarvest.js` | `src/strategies/outerHarvest.ts` | ✅ 已在初始移植中包含（`outerInvaderClearedAt`、`invaderExpire` 精确边界、`outerRetreat` 不算拥堵） |
+| `station_sources.js` | `src/stations/sources*.ts` | 进行中（`parkOuterDefender` 等已落，其余 hunks 同步中） |
