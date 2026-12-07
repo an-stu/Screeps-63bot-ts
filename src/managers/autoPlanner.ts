@@ -21,6 +21,12 @@ const SAVE_BLUEPRINT_FLAG = "saveBlueprint";
 /** 房间工地上限（游戏硬上限 10 个/房）。 */
 const SITE_LIMIT = 10;
 
+/**
+ * 分层蓝图判 complete 之后的复查周期（tick）。nuke/拆除会在之后抹掉已建结构，
+ * 不复查就永远没人补（实测 shard2 W31N51 被炸掉 6 extension + 1 link）。
+ */
+const BLUEPRINT_TIER_AUDIT_INTERVAL = 600;
+
 const managerAutoPlanner = {
     /**
      * 根据已有建筑与蓝图重算道路。
@@ -471,6 +477,32 @@ const managerAutoPlanner = {
         if (structMap?.[STRUCTURE_LAB]) managerAutoPlanner.tryCreateStructs(room, structMap, STRUCTURE_LAB);
     },
 
+    /**
+     * 本 RCL 蓝图分层是否还有缺口（只读判定，供低频复查使用）。
+     *
+     * 分层一旦判 complete 就不再复查，而 nuke/拆除会在之后把已建结构抹掉 ——
+     * 实测 shard2 W31N51 被核弹炸掉 6 个 extension 和 1 个 link，房间 0 工地、
+     * 永远没人补（shard2 的 autoPlanner 关着，只有蓝图路另有维护）。
+     */
+    blueprintTierHasGap(room: Room): boolean {
+        const map = room.memory?.structMap;
+        if (!room.my || !map) return false;
+        const sites = (room as any).constructionSite || [];
+        const types = ["spawn", "extension", "tower", "storage", "container", "link",
+            "terminal", "extractor", "lab", "factory", "observer", "powerSpawn", "nuker"];
+        for (const type of types) {
+            if (!map[type] || (type === "lab" && room.memory.autoBuildLabs === false)) continue;
+            const limit = ((CONTROLLER_STRUCTURES as any)[type] || {})[(room.level as number)] || 0;
+            if (!limit) continue;
+            const planned = Utils.decodeLayoutPositions(map[type]);
+            const owned = (room as any)[type];
+            const structures = Array.isArray(owned) ? owned : (owned ? [owned] : []);
+            const existing = structures.length + sites.filter((s: any) => s.structureType === type).length;
+            if (Math.min(limit, planned.length) - existing > 0) return true;
+        }
+        return false;
+    },
+
     /** RCL 变化时打开新蓝图槽位（不重算布局）。 */
     tryBuildOnRclChange(room: Room): any {
         if (!room.my || !room.memory?.structMap || !room.level) return;
@@ -482,8 +514,16 @@ const managerAutoPlanner = {
             room.memory.blueprintTierBuild = { rcl: tier, nextTick: Game.time + (last ? 0 : (room.hashCode() & 3)) };
         }
         const check = room.memory.blueprintTierBuild;
-        if (MIN_CPU || (global.isSaveCpu !== false && Game.cpu.bucket <= 500)
-            || check.nextTick == null || Game.time < check.nextTick) return;
+        if (MIN_CPU || (global.isSaveCpu !== false && Game.cpu.bucket <= 500)) return;
+        if (check.nextTick == null) {
+            // 上一次判 complete 之后 nextTick 被删掉，于是**永远不再复查**：
+            // 之后被 nuke 炸掉的 in-tier 结构没有任何补建路径。改成低频复查
+            // （按房间错峰），真有缺口才继续走分层补建，没缺口就零成本返回。
+            if (Game.time < (room.memory.nextBlueprintTierAudit || 0)) return;
+            room.memory.nextBlueprintTierAudit = Game.time
+                + BLUEPRINT_TIER_AUDIT_INTERVAL + (Math.abs(room.hashCode()) % 300);
+            if (!managerAutoPlanner.blueprintTierHasGap(room)) return;
+        } else if (Game.time < check.nextTick) return;
         // If an individual damaged blueprint throws, do not repeat it every tick.
         check.nextTick = Game.time + 61;
         const result = managerAutoPlanner.tryCurrentBlueprintTier(room);

@@ -913,6 +913,14 @@ Object.assign(pro, {
 
     /** upgrader 补员总闸门（含 RCL8 与 RCL<8 两套公式）。 */
     spawnUpgrader(room: any): void {
+        // 用户 2026-12-04：房间到达 RCL8 后删除「upgrader 个数旗」（RCL8 不再按个数
+        // 控制升级爬，只按降级计时/GCL 补一只）。放在所有早退之前，穷房/无容器时也能清掉。
+        if (room.level >= 8 && typeof room.flags === "function") {
+            const upgradeFlags = room.flags("upgrade");
+            if (upgradeFlags && typeof upgradeFlags.forEach === "function") {
+                upgradeFlags.forEach((flag: any) => { if (flag && typeof flag.remove === "function") flag.remove(); });
+            }
+        }
         const sm = room.memory[pro.stationName];
         // 先救「在位的爬」再做孵化决策：这道闸门只该管「要不要再派一只」。
         pro.rescueIdleUpgraders(room);

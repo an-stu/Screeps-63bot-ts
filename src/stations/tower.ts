@@ -181,6 +181,18 @@ const pro = {
                 sum + (tower.store ? (tower.store[RESOURCE_ENERGY] || 0) : Infinity), 0);
             const safeMode = !!(room.controller && (room.controller.safeMode as number) > 0);
             let healer = hostiles.length ? hostiles.find((e: any) => e.getActiveBodyparts(HEAL) > 0) : undefined;
+            // 用户 2026-12-07（E53S21）：先打**落单的** —— 3 格内没有敌对奶妈支援、
+            // 且塔能破防的那只。两只大 healer 互相奶能拖很久，先点掉单独行动的 DPS，
+            // 粘性集火/优先奶妈只用于没有落单目标时。
+            const supported = (creep: any): boolean => hostiles.some((h: any) => h !== creep
+                && h.getActiveBodyparts(HEAL) > 0 && healRange(h, creep) <= 3);
+            const isolated = !safeMode && !strictW31TowerWindow
+                ? hostiles.filter((c: any) => !supported(c) && canBreak(c))
+                    .sort((a: any, b: any) => (threatOf(b) - threatOf(a)) || (a.hits - b.hits)
+                        || String(a.id).localeCompare(String(b.id)))
+                : [];
+            const lastSticky = lastAttackCreepMap[room.name]
+                && hostiles.find((h: any) => h.id === lastAttackCreepMap[room.name].id);
             let focus: any = undefined;
             let holdFire = false;
             if (safeMode) {
@@ -189,7 +201,11 @@ const pro = {
             } else if (healer && !canBreak(healer)) {
                 healer = undefined; // 打不穿的奶妈不是目标
             }
-            if (!holdFire && healer) {
+            if (!holdFire && isolated.length) {
+                // 粘性目标本身就在落单名单里时保持集火（不逐 tick 重排）；
+                // 只有它不再是落单目标（例如两只 healer 互相奶）才换。
+                focus = lastSticky && isolated.includes(lastSticky) ? lastSticky : isolated[0];
+            } else if (!holdFire && healer) {
                 focus = healer;
             } else if (!holdFire && hostiles.length) {
                 // 用户 2026-12-04：打 Invader 不许每 tick 换目标 —— 上一 tick 的
