@@ -22,7 +22,7 @@
     "smoke": "node scripts/smoke.cjs && node scripts/smoke.cjs shard2",
     "gen:wasm": "node scripts/gen-wasm-asset.cjs",
     "gen:chat": "node scripts/gen-chat-corpus.cjs",
-    "audit": "node scripts/audit-coverage.cjs"
+    "audit": "node scripts/audit-coverage.cjs && node scripts/audit-api.cjs"
   },
   "repository": {
     "type": "git",

@@ -180,7 +180,8 @@ function ensureScouts(cfg: any): void {
             if (!natural) slot.cleanSince = null;
         }
         // 早死：nextSpawnAt 仍是 spawn + 1500t，所以继续等。
-        if (Game.time < (slot.nextSpawnAt || 0)) continue;
+        // 核弹撤离窗口内不补哨兵（落地会一起抹掉，v0.78.580）。
+        if (Game.time < (slot.nextSpawnAt || 0) || (global as any).StationDefense?.nukeEvacActive?.(home)) continue;
         const spawn: any = home.spawn.find((item: any) => !item.spawning);
         if (!spawn || !spawn.spawnCreep) continue;
         const name: string = "raL1Watch_" + Game.time + "_s" + i;

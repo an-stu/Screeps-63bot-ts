@@ -21,6 +21,8 @@ _.keys(Creep.prototype).forEach((key: string) => {
 
 /** 使用 powerSpawn 孵化一只 PC 并写入 memory（role/roomName/tasks）。 */
 PowerCreep.prototype.spawnPowerCreep = function (this: PowerCreep, powerSpawn: StructurePowerSpawn, role: string, roomName: string): number {
+    // 核弹撤离窗口内不孵 PC：落地会把它一起抹掉（v0.78.580）。
+    if ((global as any).StationDefense?.nukeEvacActive?.((powerSpawn as any)?.room)) return ERR_BUSY as any;
     this.memory = { role, roomName, tasks: [] } as any;
     return this.spawn(powerSpawn);
 };

@@ -575,7 +575,8 @@ function trySwap(creep: any, pos: any, bypassHostileCreeps: any, ignoreCreeps: a
         for (const c of obstacleCreeps) {
             if (c.my) {
                 // originMove 绕过了 Creep 的公共占位检查；不能把有任务的平民先推走。
-                if (c.memory.dontPullMe || lockedW31Civilian(c)) {
+                // 本 tick 已被核弹撤离接管的单位也不许被推（v0.78.580）。
+                if (c._nukeEvacHandled === Game.time || c.memory.dontPullMe || lockedW31Civilian(c)) {
                     return ERR_INVALID_TARGET;
                 }
                 if (creepMoveCache[c.name] != Game.time && originMove.call(c, getDirection(pos, creep.pos)) == ERR_NO_BODYPART && creep.pull) {

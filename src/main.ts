@@ -29,6 +29,19 @@ function shouldRunPowerCreeps(): boolean {
 }
 
 /** 每 tick 的 Game 对象快照缓存（避免重复 Object.values）。 */
+/**
+ * 核弹撤离统一扫描（v0.78.580）：策略阶段的意图先落地，这里再对**所有**活着的
+ * 单位（creep + 已孵化的 PC）跑一次撤离动作，且不受角色/CPU 节流限制 ——
+ * 落地会把整房单位直接抹掉，这是保命动作，必须每次都在普通任务之前执行。
+ * 处理过的单位打上 `_nukeEvacHandled = Game.time`，后面不再执行普通任务。
+ */
+function evacuateNukeRooms(objects: { rooms: any[]; creeps: any[]; powerCreeps: any[] }): void {
+    if (!(Game as any)._nukeEvacuationSweep) return;
+    const evacuate = (unit: any): void => { StationDefense.nukeEvacTick(unit); };
+    HelperError.runEach(objects.creeps, evacuate);
+    HelperError.runEach(objects.powerCreeps, (unit: any) => unit.ticksToLive && evacuate(unit));
+}
+
 function getTickObjects(): { rooms: any[]; creeps: any[]; powerCreeps: any[] } {
     const game: any = Game;
     if (!game._coreObjects) {
@@ -139,7 +152,7 @@ function updateCodeHealth(): void {
         fullSourceContainers: fullConts,
         totalSourceContainers: totalConts,
         missingTaskHandlers,
-        phases: game._coreCpuProfile || (Memory.codeHealth as any)?.phases || {},
+        phases: game._coreCpuProfile || previousHealth.phases || {},
     });
     // 一次性清掉历史遗留的两份重复副本，避免老内存继续占体积
     const health: any = Memory.codeHealth;
@@ -156,6 +169,9 @@ const pro: any = {
         taskDispatchThrottle = isSaveCpu && Memory.taskDispatchThrottle !== false;
         if (MIN_CPU && Game.time % 100 == 0) Logger.log("Core", "warning : min cpu on");
         const objects = getTickObjects();
+        if (global.StationDefense && typeof StationDefense.prepareNukeEvacuation === "function") {
+            (Game as any)._nukeEvacuationSweep = StationDefense.prepareNukeEvacuation(objects.rooms);
+        }
         objects.rooms.forEach((room: any) => room.used = {});
         if (global.ManagerCrossShard && isCpuFeatureEnabled("crossShard")) HelperError.catchError(() => ManagerCrossShard.init());
         if (global.ManagerMissions) HelperError.catchError(() => ManagerMissions.init()); // 依赖 ManagerCrossShard
@@ -306,7 +322,10 @@ const pro: any = {
         // MIN_CPU 下按 ROLE_PRIORITY 过滤：只停被显式标成负数的角色。
         // 原写法 `ROLE_PRIORITY[role] > 0` 对未列出的角色是 undefined > 0 === false，
         // 会把 reserver / keeper / mineral carrier 等一起静默冻死（无任何日志）。
+        // 保命移动：策略意图之后、普通任务之前，不受任何角色/CPU 节流。
+        evacuateNukeRooms(objects);
         const activeCreeps = objects.creeps.filter((e: any) => {
+            if (e._nukeEvacHandled === Game.time) return false;
             if (MIN_CPU && !ROLE_PRIORITY_ALLOWED(e.memory.role)) return false;
             return shouldRunCreep(e);
         });
@@ -314,14 +333,14 @@ const pro: any = {
             cpuProfile.unitRoles = {};
             if (!MIN_CPU && shouldRunPowerCreeps()) {
                 HelperError.runEachProfiled(objects.powerCreeps,
-                    (e: any) => e.spawning || (e.ticksToLive && e.execLastTask()),
+                    (e: any) => e._nukeEvacHandled === Game.time || e.spawning || (e.ticksToLive && e.execLastTask()),
                     (e: any) => "power:" + (e.memory.role || "unknown"), cpuProfile.unitRoles);
             }
             HelperError.runEachProfiled(activeCreeps, (e: any) => e.spawning || e.execLastTask(),
                 (e: any) => e.memory.role || "unknown", cpuProfile.unitRoles);
         } else {
             if (!MIN_CPU && shouldRunPowerCreeps()) {
-                HelperError.runEach(objects.powerCreeps, (e: any) => e.spawning || (e.ticksToLive && e.execLastTask()));
+                HelperError.runEach(objects.powerCreeps, (e: any) => e._nukeEvacHandled === Game.time || e.spawning || (e.ticksToLive && e.execLastTask()));
             }
             HelperError.runEach(activeCreeps, (e: any) => e.spawning || e.execLastTask());
         }
@@ -427,8 +446,9 @@ function mainLoop(): void {
     } else {
         // 桶见底（bucket<=40）极限分支刻意保留严格白名单：只保战斗与核心搬运
         const objects = getTickObjects();
+        evacuateNukeRooms(objects);
         if (!MIN_CPU && shouldRunPowerCreeps()) {
-            HelperError.runEach(objects.powerCreeps, (e: any) => e.spawning || (e.ticksToLive && e.execLastTask()));
+            HelperError.runEach(objects.powerCreeps, (e: any) => e._nukeEvacHandled === Game.time || e.spawning || (e.ticksToLive && e.execLastTask()));
         }
         HelperError.runEach(objects.creeps.filter((e: any) => ROLE_PRIORITY[e.memory.role] > 0),
             (e: any) => e.spawning || e.execLastTask());
