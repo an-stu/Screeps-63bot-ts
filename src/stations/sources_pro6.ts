@@ -555,6 +555,55 @@ export const sourceMethods6: any = {
             && global.taskDispatchThrottle !== false && Game.time % 2 !== 0) return;
         creep.moveTo(target, { range: range });
     },
+    /**
+     * 防守爬驻守站位（用户 2026-12-06）：道路/容器/贴边格都算堵路。
+     * 实测 E53S22 边境门格 (26,0)/(26,49) 的驻守爬被路过车流挤得左右横跳几百 tick：
+     * 找一个离边界 ≥2 格、不在道路/容器/别人身上的空位走过去。
+     * 返回 false = 附近没有可站的地方（调用方按用户允许的方式回收）。
+     */
+    parkOuterDefender(creep: any) {
+        if (!creep || !creep.pos) return true;
+        const pos = creep.pos;
+        const inner = (p: any) => p.x >= 2 && p.x <= 47 && p.y >= 2 && p.y <= 47;
+        // 2026-12-07：lookFor(LOOK_CREEPS) 会把自己也算进去——旧写法永远认为脚下被占，
+        // 每 tick 重挑相邻格，驻守爬在 (9,2)/(9,3) 左右横跳。
+        const blocked = (p: any, self: any) => {
+            if (typeof p.lookFor !== "function") return false;
+            if ((p.lookFor(LOOK_STRUCTURES) || []).some((s: any) => s.structureType === STRUCTURE_ROAD
+                || s.structureType === STRUCTURE_CONTAINER)) return true;
+            return (p.lookFor(LOOK_CREEPS) || []).some((c: any) => c !== self);
+        };
+        // 驻守点不能是「走不出去」的死角：至少有一个可走邻格。
+        const open = (p: any) => {
+            for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+                if (!dx && !dy) continue;
+                const x = p.x + dx, y = p.y + dy;
+                if (x < 0 || x > 49 || y < 0 || y > 49) continue;
+                const q = new RoomPosition(x, y, p.roomName);
+                if (typeof q.walkable !== "function" || q.walkable()) return true;
+            }
+            return false;
+        };
+        if (inner(pos) && !blocked(pos, creep) && open(pos)) return true;
+        for (let r = 1; r <= 3; r++) {
+            let best: any;
+            for (let dx = -r; dx <= r && !best; dx++) for (let dy = -r; dy <= r; dy++) {
+                if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+                const x = pos.x + dx, y = pos.y + dy;
+                if (x < 2 || x > 47 || y < 2 || y > 47) continue;
+                const tile = new RoomPosition(x, y, pos.roomName);
+                if (typeof tile.walkable === "function" && !tile.walkable()) continue;
+                if (blocked(tile, creep) || !open(tile)) continue;
+                best = tile;
+                break;
+            }
+            if (best) {
+                creep.moveTo(best, { reusePath: 10 });
+                return true;
+            }
+        }
+        return false;
+    },
     /** 入侵者走后的自愈：优先奶最近的伤员（同距离取血比例更低的），自己掉血则先自奶。 */
     healOuterAfterInvader(creep: any) {
         if (!creep.getActiveBodyparts(HEAL)) return false;

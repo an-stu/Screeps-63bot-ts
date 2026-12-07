@@ -37,6 +37,12 @@ const CARGO_BOOST = "XKH2O";
 const FIGHTER: any = { tough: [6, "XGHO2"], move: [13, "XZHO2"], ranged_attack: [20, "XKHO2"], heal: [11, "XLHO2"] };
 /** 搬运爬体型（25C/25M）。 */
 const HAULER: any = { carry: [25, CARGO_BOOST], move: [25] };
+/** 用户 2026-12-07：搬运爬体型用 1C1M 交替（[CARRY,MOVE]×N），不用 25C+25M 分组。 */
+function haulerBody(count = HAULER.carry[0]): any[] {
+    const body: any[] = [];
+    for (let i = 0; i < count; i++) body.push(CARRY, MOVE);
+    return body;
+}
 
 /** 最近一次 observer 对目标房的确认（{room, observerId, tick}）。 */
 let visibleBy: any;
@@ -239,7 +245,7 @@ function plan(home: any, room: any, route: any, oldAttempt: any): any {
     if (!route || !home.storage || home.storage.store[RESOURCE_ENERGY] < 50000) return undefined;
     const hostiles = hostileCreeps(room), portals = portalPositions(room);
     const capacity = HAULER.carry[0] * CARRY_CAPACITY * (BOOSTS as any)[CARRY][CARGO_BOOST].capacity;
-    const bodies = [materialize(FIGHTER), materialize(HAULER)];
+    const bodies = [materialize(FIGHTER), haulerBody()];
     const boost = { ...minerals(FIGHTER), ...minerals(HAULER) };
     const cost = bodies.reduce((n: number, b: any) => n + Utils.getBodyEnergyNeed(b), 0);
     if ((home.currentEnergyAvailable ?? home.energyAvailable) < cost
@@ -414,18 +420,50 @@ function inspectLoot(op: any, room: any): any {
 const SALVAGE_ORIGIN = "shard3";
 /** 抢货分片。 */
 const SALVAGE_TARGET = "shard2";
-/** 抢货房间（虫洞房，无主）。 */
-const SALVAGE_ROOM = "E40S30";
-/** 出兵房。 */
-const SALVAGE_HOME = "E41S32";
-/** 出兵房到虫洞房的路线（正向去、反向回）。 */
-const SALVAGE_ROUTE = [SALVAGE_HOME, "E40S32", "E40S31", SALVAGE_ROOM];
-/** shard3 侧的入洞格。 */
-const SALVAGE_OUT = { shard: SALVAGE_ORIGIN, roomName: SALVAGE_ROOM, x: 14, y: 8 };
-/** shard2 侧的回家出洞格。 */
-const SALVAGE_BACK = { shard: SALVAGE_TARGET, roomName: SALVAGE_ROOM, x: 30, y: 37 };
-/** 车队旁边的等待位（与 cargo 顺序一一对应）。 */
-const SALVAGE_WAIT = [[11, 11], [10, 12], [12, 11], [11, 12]];
+/**
+ * 跨虫洞 salvage 路线档案（用户 2026-12-06 增加 E50S20）。
+ * `Memory.npcConvoySalvageProfileRoom` 选当前目标房（缺省 E40S30），两片都要设。
+ * 档案：home=出兵房、route=shard3 侧到虫洞房的路线、out=shard3 侧入口虫洞、
+ * back=shard2 侧回程虫洞、wait=入口虫洞旁待命格（shard3 侧房间内）。
+ */
+const SALVAGE_PROFILES: { [room: string]: any } = {
+    E40S30: {
+        room: "E40S30", home: "E41S32",
+        route: ["E41S32", "E40S32", "E40S31", "E40S30"],
+        out: { shard: SALVAGE_ORIGIN, roomName: "E40S30", x: 14, y: 8 },
+        back: { shard: SALVAGE_TARGET, roomName: "E40S30", x: 30, y: 37 },
+        wait: [[11, 11], [10, 12], [12, 11], [11, 12]],
+    },
+    // shard3 E53S21(RCL8) → 虫洞 (22,5) → shard2 E50S20；回程虫洞坐标见 back。
+    E50S20: {
+        room: "E50S20", home: "E53S21",
+        route: ["E53S21", "E53S20", "E52S20", "E51S20", "E50S20"],
+        out: { shard: SALVAGE_ORIGIN, roomName: "E50S20", x: 22, y: 5 },
+        back: { shard: SALVAGE_TARGET, roomName: "E50S20", x: 4, y: 15 },
+        wait: [[19, 5], [20, 4], [20, 6], [21, 4], [21, 6]],
+    },
+};
+const SALVAGE_DEFAULT_ROOM = "E40S30";
+/** 当前生效的档案字段（由 applySalvageProfile 按 Memory 切换）。 */
+let SALVAGE_ROOM = "E40S30";
+let SALVAGE_HOME = "E41S32";
+let SALVAGE_ROUTE: any[] = SALVAGE_PROFILES.E40S30.route;
+let SALVAGE_OUT: any = SALVAGE_PROFILES.E40S30.out;
+let SALVAGE_BACK: any = SALVAGE_PROFILES.E40S30.back;
+let SALVAGE_WAIT: any[] = SALVAGE_PROFILES.E40S30.wait;
+
+/** 按 `Memory.npcConvoySalvageProfileRoom` 切换当前 salvage 目标（缺省 E40S30）。 */
+function applySalvageProfile(): any {
+    const name = (Memory as any).npcConvoySalvageProfileRoom || SALVAGE_DEFAULT_ROOM;
+    const profile = SALVAGE_PROFILES[name] || SALVAGE_PROFILES[SALVAGE_DEFAULT_ROOM];
+    SALVAGE_ROOM = profile.room;
+    SALVAGE_HOME = profile.home;
+    SALVAGE_ROUTE = profile.route;
+    SALVAGE_OUT = profile.out;
+    SALVAGE_BACK = profile.back;
+    SALVAGE_WAIT = profile.wait;
+    return profile;
+}
 /** 剩余寿命低于此值必须回程（tick）。 */
 const SALVAGE_RETURN_TTL = 220;
 /** 墓碑落地宽限（tick）。 */
@@ -456,6 +494,9 @@ const SCOUT_WATCH_RETRY = 50;
 const SCOUT_WATCH_ROOMS = [
     { room: "E40S30", home: "E41S29", x: 25, y: 25 },
     { room: "E50S30", home: "E51S29", x: 25, y: 25 },
+    // 用户 2026-12-06：shard2/E50S20 是另一条跨虫洞 salvage 路线，shard2 的
+    // observer 看不到（E34S29 距离 16），用 1-MOVE scouter 维持视野供 intel 扫描。
+    { room: "E50S20", home: "E48S19", x: 25, y: 25 },
 ];
 
 /** 模块级状态：下次申请 salvage observer / 扫描 intel 的 tick。 */
@@ -517,7 +558,7 @@ function convoyIntel(room: any): any {
             .slice(0, SALVAGE_WAIT.length);
         if (!cargo.length) continue;
         const amount = cargo.reduce((n: number, c: any) => n + c.store[resource], 0);
-        if (!worthLaunching(resource, amount, cargo.map(() => materialize(HAULER)), scaledMinerals(HAULER, cargo.length))) continue;
+        if (!worthLaunching(resource, amount, cargo.map(() => haulerBody()), scaledMinerals(HAULER, cargo.length))) continue;
         const intel = {
             id: g.id, shard: SALVAGE_TARGET, tick: Game.time, deathTick: Game.time + g.ttl,
             deathTicks: fromEntries(cargo.map((c: any) => [c.name, Game.time + c.ticksToLive])),
@@ -553,6 +594,7 @@ function publishSalvageIntel(intel: any): void {
  * 没有视野就向任意可用 observer 申请观测（有了 observer 自动切换）。
  */
 function execSalvageIntel(): void {
+    applySalvageProfile();
     // 回收不依赖同片拦截开关（shard2 上 npcConvoy 是 opt-in，默认关）；
     // 只要开了跨片通道就能自动建任务。
     if (Game.shard.name !== SALVAGE_TARGET || MIN_CPU
@@ -791,6 +833,7 @@ function salvageMissionDone(cfg: any): boolean {
  * shard3 时钟（孵化发生在 shard3）；同 id 的 intel 只补字段，不覆盖已有进度。
  */
 function salvageAuto(data: any): boolean {
+    applySalvageProfile();
     if (Game.shard.name !== SALVAGE_ORIGIN || !validSalvageIntel(data)) return false;
     const cfg = Memory.npcConvoySalvage;
     if (cfg && cfg.id !== data.id && !salvageMissionDone(cfg)
@@ -830,6 +873,7 @@ function salvageAuto(data: any): boolean {
 
 /** shard3 侧孵化：scout + 每只 cargo 一只强化搬运车，按 slot 补齐并跳过已交付/已过洞的。 */
 function execSalvage(): void {
+    applySalvageProfile();
     const cfg = Memory.npcConvoySalvage;
     if (Game.shard.name !== SALVAGE_ORIGIN || !validSalvage(cfg) || Game.time > cfg.launchUntil
         || !isCpuFeatureEnabled("crossShard") || MIN_CPU) return;
@@ -850,7 +894,7 @@ function execSalvage(): void {
         }
         if (!room.spawn.some((s: any) => !s.spawning && !room.spawnedMap?.[s.id] && s.isActive())) continue;
         const scout = slot === "scout";
-        const body = scout ? [MOVE] : materialize(HAULER);
+        const body = scout ? [MOVE] : haulerBody();
         if ((room.currentEnergyAvailable ?? room.energyAvailable) < Utils.getBodyEnergyNeed(body)) continue;
         const boost = scout ? undefined : minerals(HAULER);
         if (boost && (!global.StationLab || !StationLab.boostAble(room, boost))) continue;
@@ -949,6 +993,7 @@ function salvageReturn(creep: any, task: any): void {
 
 /** 跨片 salvage 爬主循环（任务 npcConvoySalvage，slot = scout 或 cargo 名）。 */
 (Creep.prototype as any).npcConvoySalvage = function (this: any): void {
+    applySalvageProfile();
     const task = this.lastTask(), scout = task.slot === "scout", shard = Game.shard.name;
     const cfg = shard === SALVAGE_ORIGIN ? Memory.npcConvoySalvage : undefined;
     if (scout && ((cfg?.ready && cfg.id === task.id)
@@ -1036,9 +1081,9 @@ const LOCAL_LEAD = 350;
 const LOCAL_LOOT_WINDOW = 5100;
 
 /** 本地搬运爬体型（与 HAULER 同型，便于换算强化需求）。 */
-function localHaulerBody(): any[] { return materialize(HAULER); }
+function localHaulerBody(): any[] { return haulerBody(); }
 /** 本地空车体型：25C/25M（不做 boost）。 */
-function localPlainBody(): any[] { return [...Array(25).fill(CARRY), ...Array(25).fill(MOVE)]; }
+function localPlainBody(): any[] { return haulerBody(); }
 
 /** 本地车队 intel：与 convoyIntel 同口径，但允许场上有「无武装外来者」（抢货的搬运工打不了我们）。 */
 function localConvoyIntel(room: any): any {
