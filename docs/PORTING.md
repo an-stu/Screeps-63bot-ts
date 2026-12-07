@@ -427,4 +427,17 @@ v0.78.556（`b77d9fc`），需要同步 `b77d9fc..31bfa22` 共 22 个提交、14
 | `strategy_outerInvaderPlan.js` | `src/strategies/outerInvaderPlan.ts` | ✅ 补 `isTestedFighterHealerPair` |
 | `strategy_outerInvaderDefense.js` | `src/strategies/outerInvaderDefense.ts` | ✅ 驻守体系（`garrison`/`engageOrGarrison`/`healInPlace`/`tryGarrison`/`backToGarrisonOrRecycle`/`liveInvaderDanger`） |
 | `strategy_outerHarvest.js` | `src/strategies/outerHarvest.ts` | ✅ 已在初始移植中包含（`outerInvaderClearedAt`、`invaderExpire` 精确边界、`outerRetreat` 不算拥堵） |
-| `station_sources.js` | `src/stations/sources*.ts` | 进行中（`parkOuterDefender` 等已落，其余 hunks 同步中） |
+| `station_sources.js` | `src/stations/sources*.ts` | ✅ `parkOuterDefender`、`outerHostileIsPassiveHarvester`、regen source 扩体型、E54S21 清场例外 |
+
+顺带做了一次去重：`sources_pro3.ts` 里那份被 `sources_pro4.ts` 覆盖的 `outerRetreatMove`
+（137 行死代码）已删除，只留一行说明指向 pro4。
+
+### 同步后的验收（私服实跑）
+
+```
+version 0.78.578-ts   codeTime 410460 → 411220（采样 760 tick）
+creeps 6~8   RCL 74.85% → 74.98% 单调上升（控制器 level 5、progress 909005）
+CPU 2.25~5.26   lastErrorTick = None   missingTaskHandlers = {}
+```
+
+即：v0.78.578 的改动全部编译通过、单测式 smoke 通过、已部署到私服且**零错误**运行。
