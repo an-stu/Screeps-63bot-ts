@@ -456,3 +456,52 @@ CPU 2.25~5.26   lastErrorTick = None   missingTaskHandlers = {}
 - 验收：shard3 51 tick 冷启动与恢复回归，shard2 首 tick 无新增节流，
   83 个 JS 模块有对应 TS 文件。旧移植代码的 ESLint 存量问题仍需另行治理；
   本版未部署到游戏或私服。
+
+## 全面体检（2026-12-07 晚，对齐 JS v0.78.580）
+
+### 版本对齐
+
+| 侧 | 版本 | 基线提交 |
+|---|---|---|
+| JS（`an-stu/Screeps-63bot`） | v0.78.580 | `8beb53d` |
+| TS（`an-stu/Screeps-63bot-ts`） | `0.78.580-ts` | `0a7343f` |
+
+`git diff 8beb53d..HEAD -- modules/` 为空 ⇒ TS 侧已跟上 JS 最新一版。
+
+本轮补的 v0.78.579/580 改动：
+
+- **核弹撤离重写**（station_defense）：预警 120 → 250 tick；`nukeEvacUntil`/`nukeExits`/
+  `reachableNukeExit`/`moveForNuke`/`nukeShelterCanPark` 全套；撤离状态机
+  （`_nukeEvac`：origin/parked/lastProgress/exit/avoid/retry）；普通房与 PC 同样生效。
+- **main.ts**：`prepareNukeEvacuation` → `Game._nukeEvacuationSweep`，策略后、普通任务前
+  `evacuateNukeRooms()`，`_nukeEvacHandled` 跳过普通任务（含 bucket≤40 极限分支）。
+- **prototype_powerCreep / raL1Watch**：撤离窗口内不孵 PC、不补哨兵。
+- **prototype_creep**：删除已被 JS 移除的 `nukeEvacTick` 前置钩子。
+- **betterMove.trySwap**：不再推动本 tick 已被撤离接管的单位。
+- **冷启动/懒加载闲聊**（v0.78.579）：TS 由另一 agent 的 `src/core/coldBoot.ts` 承担，
+  闲聊语料改为懒加载（`src/assets/chatCorpus.ts` + `global.TalkCustom`）。
+
+### 静态门禁（全部通过）
+
+```
+npx tsc --noEmit                → 0 错误（strict）
+npm run build                   → dist/main.js
+node scripts/smoke.cjs          → 51 ticks + shard3 冷启动预算 + 死爬清理 + 懒加载闲聊 + 遥测
+node scripts/audit-coverage.cjs → 原 JS 模块 83/83 均有对应实现
+node scripts/audit-api.cjs      → global 155/155、原型方法 294/294 全部存在
+```
+
+`audit-api` 是本轮新增的检查（`npm run audit` 会连跑两个审计）：把原 JS 模块里
+**所有 `global.X =` / `Xxx.prototype.y =` 赋值点**抽出来，与打包产物比对。
+初版误报过 15 条，全部是原仓库里**注释掉的旧 API**（`// Creep.prototype.$move=…` 等）
+或移植期有意替换的实现（`global._warMatrixCache` → 模块内 `staticMatrixCache`），
+脚本已改为先去注释、并对每个刻意的差异写明理由。
+
+### 私服实跑（v0.78.580-ts）
+
+```
+version 0.78.580-ts   CPU 2.5~8.9   lastError: none   missingTaskHandlers: {}
+房间 W7N3：RCL 5 → 6（progress 22k）
+已建：87 road / 35 extension / 4 container / 3 link / 2 tower / storage / terminal / extractor
+任务：harvestEnergyKeeper / carryEnergyAuto / carryRes / fillRes / buildConst（RCL6 的 keeper+carrier+link 体系已生效）
+```
