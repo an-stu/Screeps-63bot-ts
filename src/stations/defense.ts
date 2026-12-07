@@ -10,10 +10,12 @@ import { specialDefenseConfig, SpecialDefenseConfig } from "../config/rooms";
 
 /** 核弹落地前多少 tick 必须全员撤离（无视 rampart）。 */
 const NUKE_EVAC_LEAD = 120;
-/** 核弹中心格的 rampart 抢修目标（引擎判定 damage -= rampartHits）。 */
-const NUKE_PROTECT_CENTER_HITS = 12000000;
-/** 核弹 5×5 环的 rampart 抢修目标。 */
-const NUKE_PROTECT_RING_HITS = 6000000;
+/**
+ * 引擎真实核弹伤害：中心格 10M、5×5 环 5M（保护目标 = 伤害 × 1.2，由
+ * repairTargetForWall 叠加到 RCL 目标上；多弹叠在同一格时自动升到 24M/12M）。
+ */
+const NUKE_DAMAGE_CENTER = 10000000;
+const NUKE_DAMAGE_RING = 5000000;
 
 const SAFE_ZONE_ALERT_TICKS = 50;
 const SAFE_ZONE_ALERT_MEMORY = "_w31SafeZoneUntil";
@@ -55,16 +57,16 @@ const pro: any = {
 
 
 
-/** 核弹防护：中心 12M / 5×5 环 6M；不在圈内返回 0。 */
-function nukeProtectHits(wall: any, nukes: any[]): number {
+/** 该墙吃到的核弹总伤害（中心格 10M、5×5 环 5M，多弹叠加；不在圈内返回 0）。 */
+function nukeDamageOn(wall: any, nukes: any[]): number {
     if (!wall || !wall.pos || !nukes || !nukes.length) return 0;
-    let need = 0;
+    let dmg = 0;
     for (const n of nukes) {
         const dist = Math.max(Math.abs(wall.pos.x - n.pos.x), Math.abs(wall.pos.y - n.pos.y));
-        if (dist === 0) need = Math.max(need, NUKE_PROTECT_CENTER_HITS);
-        else if (dist <= 2) need = Math.max(need, NUKE_PROTECT_RING_HITS);
+        if (dist === 0) dmg += NUKE_DAMAGE_CENTER;
+        else if (dist <= 2) dmg += NUKE_DAMAGE_RING;
     }
-    return need;
+    return dmg;
 }
 
 /** 房间里的核弹（无 FIND_NUKES 的旧环境返回空数组）。 */
@@ -291,7 +293,7 @@ function assignDefenseHelpers(api: any): void {
     (api as any).safeZoneAnchor = safeZoneAnchor;
     (api as any).isInZone = isInZone;
     (api as any).distanceToZone = distanceToZone;
-    (api as any).nukeProtectHits = nukeProtectHits;
+    (api as any).nukeDamageOn = nukeDamageOn;
     (api as any).nukeBlastRampartPositions = nukeBlastRampartPositions;
     (api as any).imminentNuke = imminentNuke;
     (api as any).nukeScan = nukeScan;
@@ -377,6 +379,9 @@ Object.assign(pro, {
 
     repairWorkerCap(room: any): number {
         const cfg: any = specialDefenseConfig(room);
+        // 用户 2026-12-04：W31N51 在 nuke 存在期间 worker 默认三只
+        // （直到不存在 nuke 才回普通规则）。
+        if (cfg && roomNukes(room).length) return 3;
         return (cfg && cfg.workerCap) || 0;
     },
 
@@ -498,11 +503,13 @@ Object.assign(pro, {
         if (!nukes.length) return false;
         const map = (pro.needRepairWallMap || {})[room.name];
         if (!map || !map.length) return false;
+        // 用户 2026-12-04：不设保护阈值 —— 任一核弹覆盖墙
+        // `hits - nuke.damage < 0`（还吃不下一发总伤害）就算抢修中。
         for (const id of map) {
             const w: any = Game.getObjectById(id);
             if (!w || !w.pos) continue;
-            const need = nukeProtectHits(w, nukes);
-            if (need && w.hits < need) return true;
+            const dmg = nukeDamageOn(w, nukes);
+            if (dmg && w.hits < dmg) return true;
         }
         return false;
     },
@@ -732,27 +739,51 @@ Object.assign(pro, {
         return true;
     },
 
-    /** 生成修墙任务（核弹期优先最危险的墙）。 */
+    /**
+     * 该墙的修复目标：`对应 RCL 的墙目标 + 本墙吃到的核弹总伤害`（用户 2026-12-04
+     * 「减去 nuke.damage 之后仍 > 对应 RCL 需要的 ram，都要修」）。
+     * 例：W31 RCL7 目标 29M；中心吃 2 发（20M）⇒ 49M，环 1 发（10M）⇒ 39M。
+     */
+    repairTargetForWall(room: any, wall: any): number {
+        const base = pro.wallHitsTarget(room);
+        const nukes = roomNukes(room);
+        if (!nukes.length) return base;
+        return base + nukeDamageOn(wall, nukes);
+    },
+
+    /** needRepairWallMap 里第一面「低于自身修复目标」的墙（map 头可能已达标）。 */
+    firstWallNeedingRepair(room: any, margin?: number): any {
+        const map = pro.needRepairWallMap[room.name];
+        if (!map || !map.length) return undefined;
+        const ratio = margin || 1;
+        for (let i = 0; i < map.length; i++) {
+            const w: any = Game.getObjectById(map[i]);
+            if (w && w.hits < pro.repairTargetForWall(room, w) * ratio) return w;
+        }
+        return undefined;
+    },
+
+    /** 生成修墙任务（核弹期按「hits - nuke.damage」优先最危险的墙）。 */
     generatorRepairTask(room: any, creep: any): any[] {
         const map = pro.needRepairWallMap[room.name];
         if (!map || !map.length) return [];
-        const target = pro.wallHitsTarget(room);
-        // 核弹在途：先修低 hits 墙 —— update() 已按「hits - 核弹打击值」升序排好，
-        // 头部即最危险的墙；每面墙修到保护阈值后从候选里移除，自然让位给下一面。
+        // 用户 2026-12-04：候选 = `hits < 对应 RCL 目标 + nuke.damage`（每墙各自算），
+        // 排序由 `hits - nuke.damage`（全部在途核弹伤害求和）升序决定 —— 核弹墙
+        // 扣完伤害仍不足 RCL 需求的，负有效值自然排最前。
         const nukes = roomNukes(room);
-        const candidates = map.map((id: string) => Game.getObjectById(id)).filter((w: any) => {
-            if (!w) return false;
-            const protect = nukes.length ? nukeProtectHits(w, nukes) : 0;
-            return w.hits < (protect || target);
-        }) as any[];
+        const candidates = (map.map((id: string) => Game.getObjectById(id)) as any[])
+            .filter((w: any) => w && w.hits < pro.repairTargetForWall(room, w));
         if (!candidates.length) return [];
-        // 优先沿用自己记住的墙（即使别人也在修），没有再做统一选择。
+        // 修墙目标 = `ram.hits - nuke.damage` 最小的那面；记住的墙若明显不是最小
+        // 就切过去，留 25 万滞回，免得两面几乎相等的墙让 worker 每 tick 横跳。
+        const eff = (w: any): number => w.hits - nukeDamageOn(w, nukes);
+        candidates.sort((a: any, b: any) => eff(a) - eff(b)
+            || a.hits - b.hits || String(a.id).localeCompare(String(b.id)));
+        const head = candidates[0];
         const current = creep && creep.memory && creep.memory.repairWallTarget;
         let wall = current && candidates.find((w: any) => w.id === current);
-        // 但核弹期不许粘在圈外的旧墙（实测一只 worker 卡在 (45,28) 20.3M 的
-        // 普通墙上，中心 324k 的 storage rampart 没人修）。
-        if (wall && nukes.length && !nukeProtectHits(wall, nukes)) wall = null;
-        if (!wall) wall = candidates[0];
+        if (wall && eff(wall) > eff(head) + 250000) wall = null;
+        if (!wall) wall = head;
         if (creep && creep.memory) creep.memory.repairWallTarget = wall.id;
         return [UtilsTask.task(wall, "repairWall", "registerUsed")];
     },
