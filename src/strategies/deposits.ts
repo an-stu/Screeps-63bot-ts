@@ -12,7 +12,7 @@
 /** shard3 缺省开采上限（用户 10-20 定为 70）：`lastCooldown` 是已挖刻度，越大越接近耗尽。 */
 let MAX_COOL_DOWM_DEFAULT = (function (): number {
     if (Game.shard.name == "shard3") return 70;
-    if (Game.shard.name == "shard2") return 120;
+    if (Game.shard.name == "shard2") return 100;
     if (Game.shard.name == "shard1") return 120;
     if (Game.shard.name == "shard0") return 120;
     return 50;
@@ -242,16 +242,14 @@ const pro: any = {
             const home = Game.rooms[flag.getRoomName()];
             if (!home || !home.my) return flag.remove();
             if (canHarvestDeposit(flag.memory)) return;
-            // 孵化中/在途的爬可能还没进名单，旗要留到真正的任务消失
-            const assigned = (creep: any, taskName: string): boolean => {
-                const task = creep && creep.headTask && creep.headTask();
-                return task && task.flagName === flag.name && task.taskName === taskName;
-            };
-            const active = (ids: any[], role: string, taskName: string): boolean =>
-                (ids || []).some((id: string) => assigned(Game.getObjectById(id as any), taskName))
-                || (home.creeps ? home.creeps(role, false) : []).some((creep: any) => assigned(creep, taskName));
-            if (!active(flag.memory.harvesters, "harDeposits", "harvestDeposit")
-                && !active(flag.memory.carriers, "carrierDeposits", "carryDeposit")) flag.remove();
+            // 用户 2026-12-07：超出采集上限（shard2 lastCooldown ≥ 100）或 deposit
+            // 已消失时，直接撤旗并把**所有关联任务**清掉 —— 在岗/在途的采掘与搬运
+            // 都送回家回收，不再等它们自然收工（旧逻辑会为了在岗爬保留旗子）。
+            (Object.values(Game.creeps) as any[]).forEach((creep: any) => {
+                const task = creep.headTask && creep.headTask();
+                if (task && task.flagName === flag.name) pro.sendDepositCreepHome(creep);
+            });
+            flag.remove();
         });
     },
 
