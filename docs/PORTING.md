@@ -546,3 +546,10 @@ version 0.78.580-ts   CPU 2.5~8.9   lastError: none   missingTaskHandlers: {}
 - 移植 `src/strategies/buildCrossShard.ts`：`controllerUpgradeDue` 按 `CONTROLLER_DOWNGRADE[level] * 3/4` 判升级（含 fallback 表），移除 recoveryImpact 预备期只升级分支；安全工地按 `recoverySite`/`buildSitePriority` 选择；`exec` 仅在 `isSaveCpu !== false && taskDispatchThrottle !== false` 时节流。
 - 移植 `src/stations/work.ts`：新增 `nukesInRoom`/`inNukeBlast`（5x5 Chebyshev≤2），`recoverySite`、`generatorBuildTask` 过滤核弹爆炸区内工地。
 - 版本号 `src/mount.ts` → `0.78.674-ts`。验收：`npm test` 与 `npm run audit` 通过。
+
+## 同步 JS v0.78.675（2026-12-15）
+
+- 基线：JS v0.78.674 → v0.78.675（shard2 lab 持续补料/快速反应与空闲 lab 预充能量）。
+- 移植 `src/stations/lab.ts`：`needReaction` shard2 每 tick 检查且原料够 5 即选反应（shard3 保留 3000 门槛与 30 tick 复查）；`generatorFillReactionTask(room, capacity)` 按库存/容量/在途封顶并支持 reacting 期间补 center labs；`ERR_NOT_ENOUGH_RESOURCES` 在还有库存时保持反应态、`ERR_FULL` 跳过单只产物 lab；新增 `generatorFillLabEnergyTask` 在能量保留 2 万之上预充 lab 能量（仅非 shard3）。
+- 移植 `src/strategies/highLevel.ts`：`carrierOperatorBoost` 传入 carrier 容量，并按 boost 能量 → 清残液/反应补料 → 预充 lab 能量派车。
+- 版本号 `src/mount.ts` → `0.78.675-ts`。验收：`npm test` 与 `npm run audit` 通过。

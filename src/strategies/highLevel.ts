@@ -515,17 +515,30 @@ const pro: any = {
         const freeCarries = room.creeps("carrier").filter((e: any) => e.isFree() && e.ticksToLive > 50 && e.store.getUsedCapacity() == 0);
         pro.dispatchBoostCarrier(room, freeCarries);
         if (!freeCarries.length) return;
+        const carryCapacity = (carrier: any): number => carrier && carrier.store
+            && typeof carrier.store.getFreeCapacity === "function"
+            ? carrier.store.getFreeCapacity() : Infinity;
 
-        // 填充 lab 能量
+        // 填充正在等待 boost 的 lab 能量
         let task = StationLab.generatorFillEnergyTask(room)
         if (task.length && freeCarries.length) freeCarries.pop().addTask(task);
         if (!freeCarries.length) return;
 
-        // lab 反应
+        // lab 反应：清掉错误残留后持续给 center labs 补料（fill 与 reacting 都补）
         task = StationLab.generatorClearLabRes(room);
-        if (task.length == 0) task = StationLab.generatorFillReactionTask(room);
+        if (task.length == 0) {
+            task = StationLab.generatorFillReactionTask(room,
+                carryCapacity(freeCarries[freeCarries.length - 1]));
+        }
         if (freeCarries.length && task.length) freeCarries.pop().addTask(task);
         if (!freeCarries.length) return;
+
+        // 空闲 lab 也预充能量：boost 请求到达时可以立刻施放
+        task = typeof StationLab.generatorFillLabEnergyTask === "function"
+            ? StationLab.generatorFillLabEnergyTask(room,
+                carryCapacity(freeCarries[freeCarries.length - 1]))
+            : [];
+        if (freeCarries.length && task.length) freeCarries.pop().addTask(task);
     },
 
     /**

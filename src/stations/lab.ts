@@ -252,6 +252,45 @@ Creep.prototype.UnboostCreepBodyPart = function (this: any): void {
     }
 };
 
+const REACTION_AMOUNT = typeof (LAB_REACTION_AMOUNT as any) === "undefined" ? 5 : (LAB_REACTION_AMOUNT as any);
+const LAB_MINERAL_CAP = 3000;
+const LAB_ENERGY_CAP = 2000;
+const LAB_ENERGY_RESERVE = 20000;
+
+function storeAmount(object: any, resType: string): number {
+    if (!object || !object.store) return 0;
+    const store = object.store;
+    if (typeof store.getUsedCapacity === "function") return store.getUsedCapacity(resType) || 0;
+    return store[resType] || 0;
+}
+function roomMassStock(room: any, resType: string): number {
+    return storeAmount(room && room.storage, resType) + storeAmount(room && room.terminal, resType);
+}
+function storeFreeCapacity(object: any, resType: string, cap: number): number {
+    if (!object || !object.store) return 0;
+    if (typeof object.store.getFreeCapacity === "function") return object.store.getFreeCapacity(resType) || 0;
+    return Math.max(0, cap - storeAmount(object, resType));
+}
+function reactionMinInput(): number {
+    return Game.shard?.name === "shard3" ? 3000 : REACTION_AMOUNT;
+}
+function fastLabRefill(): boolean {
+    return Game.shard?.name !== "shard3";
+}
+function pendingFillAmounts(room: any): { [key: string]: number } {
+    const pending: { [key: string]: number } = {};
+    if (!room || typeof room.creeps !== "function") return pending;
+    for (const creep of room.creeps("carrier") || []) {
+        for (const task of (creep && creep.memory && creep.memory.tasks) || []) {
+            if (!task || task.taskName !== "fillRes" || !task.id || !task.resType
+                || !Number.isFinite(task.resCount)) continue;
+            const key = task.id + ":" + task.resType;
+            pending[key] = (pending[key] || 0) + task.resCount;
+        }
+    }
+    return pending;
+}
+
 const pro = {
     stationName: "stationLab",
 
@@ -669,27 +708,20 @@ const pro = {
     /** 决定下一批反应产物（库存优先级；能量门槛已取消，CPU 保护保留）。 */
     needReaction(room: any): string | undefined {
         const obj = room.memory[pro.stationName];
-        // 用户 2026-12-08：lab 反应本身**不消耗能量**（runReaction 只扣两种矿物），
-        // 原来的 10 万/13 万能量门槛会让新 RCL8 房（如 E41S29，96k）永远不起反应。
-        // 取消能量门槛；shard3 的 CPU bucket 保护仍保留在下面。
+        // 用户 2026-12-08：lab 反应本身**不消耗能量**（runReaction 只扣两种矿物）。
+        // 2026-12-15：shard2 不省 CPU，每 tick 检查；反应物够一次用量就开工。
         if (obj["reacting"]) return obj["reacting"];
         if (Game.shard?.name === "shard3" && Game.cpu.bucket < 8000) return obj["reacting"];
-        // 如果上次检查过了就不检查了
-        if (Game.time - (obj.lastCheckNeedReactionTick || 0) <= 30) return obj["reacting"];
+        const checkGap = Game.shard?.name === "shard3" ? 30 : 0;
+        if (checkGap && Game.time - (obj.lastCheckNeedReactionTick || 0) <= checkGap) return obj["reacting"];
         obj.lastCheckNeedReactionTick = Game.time;
 
-        const storage = room.storage;
-        const terminal = room.terminal;
-        const getTotal = function (resType: string): number {
-            let cnt = 0;
-            if (storage) cnt += storage.store.getUsedCapacity(resType);
-            if (terminal) cnt += terminal.store.getUsedCapacity(resType);
-            return cnt;
-        };
+        const getTotal = (resType: string): number => roomMassStock(room, resType);
+        const minInput = reactionMinInput();
         for (const res of LAB_REACTIONS_KEYS) {
             const a = LAB_REACTIONS[res][0];
             const b = LAB_REACTIONS[res][1];
-            if (getTotal(res) < 3000 && getTotal(a) >= 3000 && getTotal(b) >= 3000) {
+            if (getTotal(res) < 3000 && getTotal(a) >= minInput && getTotal(b) >= minInput) {
                 obj["reacting"] = res;
                 break;
             }
@@ -701,7 +733,7 @@ const pro = {
             const total = getTotal(k);
             const a = LAB_REACTIONS[k][0];
             const b = LAB_REACTIONS[k][1];
-            if ((total < BOOST_RES_HOLD[k] && total < min && currentLevel >= k.length) && getTotal(a) >= 3000 && getTotal(b) >= 3000) {
+            if ((total < BOOST_RES_HOLD[k] && total < min && currentLevel >= k.length) && getTotal(a) >= minInput && getTotal(b) >= minInput) {
                 currentLevel = k.length;
                 min = total;
                 obj["reacting"] = k;
@@ -722,24 +754,60 @@ const pro = {
             }));
     },
 
-    /** 给反应中心 lab 补原料。 */
-    generatorFillReactionTask(room: any): any[] {
+    /** 给反应中心 lab 补原料（shard2 在 reacting 期间也持续补料）。 */
+    generatorFillReactionTask(room: any, capacity: number = Infinity): any[] {
         if (room.carryLabs) return [];
         const obj = room.memory[pro.stationName];
         if (!obj || !obj.centerLabs || !obj.centerLabs.length) return [];
-        if (!obj["reacting"] || obj["stat"] != "fill") return [];
-        const a = LAB_REACTIONS[obj["reacting"]][0];
-        const b = LAB_REACTIONS[obj["reacting"]][1];
+        if (!obj["reacting"] || (obj["stat"] != "fill" && !(fastLabRefill() && obj["stat"] == "reacting"))) return [];
+        const pair = LAB_REACTIONS[obj["reacting"]];
+        if (!pair) return [];
+        const a = pair[0], b = pair[1];
         const centerLab = obj.centerLabs.map((id: string) => Game.getObjectById(id)) as any[];
-        let task: any[] = [];
-        if (centerLab[0].store.getFreeCapacity(a)) {
-            task = [UtilsTask.task(centerLab[0], "fillRes", "registerStationLabCarry",
-                { resType: a, resCount: centerLab[0].store.getFreeCapacity(a) })];
-        } else if (centerLab[1].store.getFreeCapacity(b)) {
-            task = [UtilsTask.task(centerLab[1], "fillRes", "registerStationLabCarry",
-                { resType: b, resCount: centerLab[1].store.getFreeCapacity(b) })];
+        if (centerLab.length < 2 || !centerLab[0] || !centerLab[1]) return [];
+        const pending = pendingFillAmounts(room);
+        const options: any[] = [];
+        const addOption = (lab: any, resType: string): void => {
+            if (!lab || !lab.store) return;
+            const pendingCnt = pending[lab.id + ":" + resType] || 0;
+            const free = storeFreeCapacity(lab, resType, LAB_MINERAL_CAP) - pendingCnt;
+            const stock = roomMassStock(room, resType);
+            const amount = Math.min(free, stock, capacity);
+            if (amount > 0) options.push({ lab, resType, amount, cnt: storeAmount(lab, resType) + pendingCnt });
+        };
+        addOption(centerLab[0], a);
+        addOption(centerLab[1], b);
+        if (!options.length) return [];
+        options.sort((left: any, right: any) => left.cnt - right.cnt || right.amount - left.amount);
+        const choice = options[0];
+        return [UtilsTask.task(choice.lab, "fillRes", "registerStationLabCarry",
+            { resType: choice.resType, resCount: Math.floor(choice.amount) })];
+    },
+
+    /** 空闲 lab 能量提前充满：boost 请求到达时可直接施放（仅非 shard3）。 */
+    generatorFillLabEnergyTask(room: any, capacity: number = Infinity): any[] {
+        if (!fastLabRefill() || !room || !room.lab || !room.lab.length) return [];
+        const available = Math.max(0, roomMassStock(room, RESOURCE_ENERGY) - LAB_ENERGY_RESERVE);
+        if (!(available > 0)) return [];
+        const pending = pendingFillAmounts(room);
+        let best: any = null, bestEnergy = LAB_ENERGY_CAP;
+        for (const lab of room.lab) {
+            if (!lab || !lab.store) continue;
+            const pendingEnergy = pending[lab.id + ":" + RESOURCE_ENERGY] || 0;
+            const energy = storeAmount(lab, RESOURCE_ENERGY) + pendingEnergy;
+            if (energy >= LAB_ENERGY_CAP) continue;
+            const free = storeFreeCapacity(lab, RESOURCE_ENERGY, LAB_ENERGY_CAP) - pendingEnergy;
+            if (!(free > 0)) continue;
+            if (energy < bestEnergy) {
+                bestEnergy = energy;
+                best = { lab, free };
+            }
         }
-        return task;
+        if (!best) return [];
+        const amount = Math.min(best.free, available, capacity);
+        if (!(amount > 0)) return [];
+        return [UtilsTask.task(best.lab, "fillRes", "registerUsed",
+            { resType: RESOURCE_ENERGY, resCount: Math.floor(amount) })];
     },
 
     /** 清理 lab 里的杂料（boost 结束时把非目标资源搬回 storage）。 */
@@ -816,15 +884,18 @@ const pro = {
             } else if (obj["stat"] == "fill") {
                 const a = LAB_REACTIONS[obj["reacting"]][0];
                 const b = LAB_REACTIONS[obj["reacting"]][1];
-                if (centerLabs[0].store[a] == 3000 && centerLabs[1].store[b] == 3000) {
-                    obj["stat"] = "reacting"; // 如果准备好了就开始反应
+                const centerA = storeAmount(centerLabs[0], a);
+                const centerB = storeAmount(centerLabs[1], b);
+                const minInput = reactionMinInput();
+                if (centerA >= minInput && centerB >= minInput) {
+                    obj["stat"] = "reacting"; // 两边各有足够用量就开跑，carrier 继续补满
                 }
                 if ((centerLabs[0].store.getLabReactionResType() != a && centerLabs[0].store.getLabReactionCnt() != 0)
                     || (centerLabs[1].store.getLabReactionResType() != b && centerLabs[1].store.getLabReactionCnt() != 0)) {
                     obj["stat"] = "clear"; // 如果混进其他东西
                     delete obj["reacting"];
-                } else if (!room.carryLabs && ((centerLabs[0].store.getLabReactionCnt() + (room.storage.store[a] || 0) + ((room.terminal && room.terminal.store[a]) || 0) < 3000)
-                    || (centerLabs[1].store.getLabReactionCnt() + (room.storage.store[b] || 0) + ((room.terminal && room.terminal.store[b]) || 0) < 3000))) {
+                } else if (!room.carryLabs && ((centerA + roomMassStock(room, a) < minInput)
+                    || (centerB + roomMassStock(room, b) < minInput))) {
                     obj["stat"] = "clear";
                     delete obj["reacting"];
                 }
@@ -838,19 +909,35 @@ const pro = {
                 // Actual cooldown avoids a second phase lock on shard3's
                 // buffered scan, notably for odd reaction durations.
                 if (buffered && Game.cpu.bucket < 8000) return;
-                let boosting: Set<string> | undefined;
+                const a = LAB_REACTIONS[obj["reacting"]][0];
+                const b = LAB_REACTIONS[obj["reacting"]][1];
+                const boosting = new Set(_.values(boostLabMap).flat() as any[]);
+                let eligible = 0, fullBlocked = 0;
                 for (const lab of otherLabs) {
                     if (lab.cooldown > 0) continue;
-                    boosting = boosting || new Set(_.values(boostLabMap).flat() as any[]);
                     if (boosting.has(lab.id)) continue;
+                    eligible++;
                     const code = lab.runReaction(centerLabs[0], centerLabs[1]);
                     if (code == ERR_TIRED) {
-                        // 冷却中，等下一轮
-                    } else if (code == ERR_NOT_ENOUGH_RESOURCES || code == ERR_FULL) {
+                        continue;
+                    } else if (code == ERR_FULL) {
+                        // 单只产物 lab 满了不该中断整间反应
+                        fullBlocked++;
+                        continue;
+                    } else if (code == ERR_NOT_ENOUGH_RESOURCES) {
+                        const supplyA = storeAmount(centerLabs[0], a) + roomMassStock(room, a);
+                        const supplyB = storeAmount(centerLabs[1], b) + roomMassStock(room, b);
+                        // shard2 仓库/终端还有料、只是 carrier 还在补 center lab：保持反应态等待；
+                        // 真正没料了才收尾换配方。shard3 维持原立即收尾。
+                        if (fastLabRefill() && supplyA >= REACTION_AMOUNT && supplyB >= REACTION_AMOUNT) break;
                         obj["stat"] = "clear";
                         delete obj["reacting"];
                         break;
                     }
+                }
+                if (obj["stat"] == "reacting" && eligible > 0 && fullBlocked == eligible) {
+                    obj["stat"] = "clear";
+                    delete obj["reacting"];
                 }
             }
         }
