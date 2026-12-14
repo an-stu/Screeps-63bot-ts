@@ -25,6 +25,21 @@ const SOURCE_RECEIPT_LIMIT = 200;
 const MAX_BUILDERS = 4;
 /** 控制器濒危线（tick）。 */
 const DOWNGRADE_PROTECTION_TICKS = 5000;
+/** 剩余降级时间低于满值的 3/4 才升级控制器。 */
+const DOWNGRADE_UPGRADE_RATIO = 3 / 4;
+const FALLBACK_CONTROLLER_DOWNGRADE: Record<number, number> = {
+    1: 20000, 2: 10000, 3: 20000, 4: 40000, 5: 80000, 6: 120000, 7: 150000, 8: 200000,
+};
+function controllerDowngradeLimit(level: number): number {
+    const table: any = typeof CONTROLLER_DOWNGRADE !== "undefined" && CONTROLLER_DOWNGRADE;
+    return table && table[level] || FALLBACK_CONTROLLER_DOWNGRADE[level] || 0;
+}
+function controllerUpgradeDue(controller: any, level: number): boolean {
+    if (!controller || controller.ticksToDowngrade === undefined) return false;
+    const full = controllerDowngradeLimit(level);
+    if (!(full > 0)) return controller.ticksToDowngrade <= DOWNGRADE_PROTECTION_TICKS;
+    return controller.ticksToDowngrade < full * DOWNGRADE_UPGRADE_RATIO;
+}
 /** 满配体型要 ~150 tick 孵化 + 过portal 路程，提前量留 350。 */
 const BUILDER_REPLACEMENT_LEAD_TICKS = 350;
 /** 出兵房「满配付得起但当前被抽空」时先等能量回血的时间窗。 */
@@ -198,7 +213,8 @@ const pro: any = {
 
     exec(): void {
         pro.migrateLegacyConfig();
-        if (global.taskDispatchThrottle !== false && Game.time % BUILD_INTERVAL != 0) return;
+        if ((global as any).isSaveCpu !== false && global.taskDispatchThrottle !== false
+            && Game.time % BUILD_INTERVAL != 0) return;
         const builds = ensureBuildMap();
         Object.keys(builds).forEach((roomName: string) => {
             const cfg = builds[roomName];
@@ -932,14 +948,24 @@ Creep.prototype.buildCrossShardRoom = function (this: any): void {
         return;
     }
 
-    const sites = room.find(FIND_MY_CONSTRUCTION_SITES);
+    const rawSites = room.find(FIND_MY_CONSTRUCTION_SITES);
+    const sites = rawSites.filter((site: any) => !global.StationWork?.inNukeBlast?.(room, site.pos));
     const byRange = (left: any, right: any): number => this.pos.getRangeTo(left) - this.pos.getRangeTo(right);
-    const spawnSite = sites.filter((site: any) => site.structureType == STRUCTURE_SPAWN_SITE).sort(byRange)[0];
-    // 优先 spawn 工地；已有 spawn 后援建任意己方工地（由 bootstrap/keeper-post 策略决定是否继续施工）。
+    // 优先 spawn 工地；已有 spawn 后按正常建造优先级施工（由 bootstrap/keeper-post
+    // 策略决定是否继续施工）。在途核弹 5x5 内的工地等落地后再建，避免白费能量。
     const recovery = global.StationWork?.recoverySite?.(room);
-    const buildSite = recovery || spawnSite || (spawns.length ? sites.slice().sort(byRange)[0] : undefined);
-    const nearDowngrade = room.controller && room.controller.ticksToDowngrade !== undefined
-        && room.controller.ticksToDowngrade < DOWNGRADE_PROTECTION_TICKS;
+    const spawnSite = sites.filter((site: any) => site.structureType == STRUCTURE_SPAWN_SITE).sort(byRange)[0];
+    const buildPriority = (site: any): number => global.StationWork && typeof global.StationWork.buildSitePriority === "function"
+        ? global.StationWork.buildSitePriority(site)
+        : (site.structureType == STRUCTURE_SPAWN ? 0 : 1);
+    let buildSite = recovery;
+    if (!buildSite) {
+        buildSite = spawns.length
+            ? sites.slice().sort((left: any, right: any) => buildPriority(left) - buildPriority(right) || byRange(left, right))[0]
+            : spawnSite;
+    }
+    const controller = room.controller;
+    const controllerUrgent = controllerUpgradeDue(controller, level);
 
     // 空手开始采集后要装满再走：一次 harvest 只有 12 能量，立刻转施工会把寿命耗在往返上。
     let energy = this.store[RESOURCE_ENERGY] || 0;
@@ -947,7 +973,7 @@ Creep.prototype.buildCrossShardRoom = function (this: any): void {
     // 给回程和至少一次施工动作留够寿命。
     if (energy > 0 && task.gathering && recovery && this.ticksToLive <= this.pos.getRangeTo(recovery) * 2 + 12)
         task.gathering = false;
-    if (task.gathering && !(nearDowngrade && energy > 0)) {
+    if (task.gathering && !(controllerUrgent && energy > 0)) {
         if (this.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
             const gathering = gatherBootstrapEnergy(this, room, task);
             if (gathering || energy == 0) return;
@@ -957,18 +983,10 @@ Creep.prototype.buildCrossShardRoom = function (this: any): void {
         delete task.sourceId;
     }
 
-    const impact = Memory.crossShardGarrisons?.[roomName]?.recoveryImpact;
-    if (Number.isInteger(impact) && Game.time <= impact && energy > 0) {
-        if (!room.controller?.my || room.controller.upgradeBlocked ||
-            room.controller.ticksToDowngrade >= CONTROLLER_DOWNGRADE[level] - 1) return;
-        if (this.upgradeController(room.controller) === ERR_NOT_IN_RANGE)
-            builderStep(this, room.controller, 3, task);
-        return;
-    }
-    // 控制器濒危优先保级（不可逆）
-    if (nearDowngrade && energy > 0 && room.controller && !room.controller.upgradeBlocked) {
-        const result = this.upgradeController(room.controller);
-        if (result == ERR_NOT_IN_RANGE) this.moveTo(room.controller, { range: 3, reusePath: 20 });
+    // 降级保护只在剩余降级时间低于满值的 3/4 时升级；其余时间正常修建。
+    if (controllerUrgent && energy > 0 && controller && !controller.upgradeBlocked) {
+        const result = this.upgradeController(controller);
+        if (result == ERR_NOT_IN_RANGE) this.moveTo(controller, { range: 3, reusePath: 20 });
         return;
     }
     if (energy > 0) {
@@ -988,19 +1006,19 @@ Creep.prototype.buildCrossShardRoom = function (this: any): void {
         }
         // RCL1 的蓝图会持续补道路工地：关键工地完成后留一只援建爬升 RCL2，
         // 其余继续施工，不依赖本地有常规 worker。
-        const roadUpgrade = level === 1 && spawns.length && room.controller && !room.controller.upgradeBlocked
+        const roadUpgrade = level === 1 && spawns.length && controller && !controller.upgradeBlocked
             && sites.length && sites.every((site: any) => site.structureType === STRUCTURE_ROAD)
             && isRoadBootstrapUpgrader(this, room);
         if (buildSite && !roadUpgrade) {
             if (this.build(buildSite) == ERR_NOT_IN_RANGE) builderStep(this, buildSite, 3, task);
             return;
         }
-        // 无工地，或为道路队列预留的升 2 级爬 → 升级控制器
-        if (room.controller && !room.controller.upgradeBlocked) {
-            const result = this.upgradeController(room.controller);
-            if (result == ERR_NOT_IN_RANGE) this.moveTo(room.controller, { range: 3, reusePath: 20 });
+        if (controller && !controller.upgradeBlocked && (controllerUrgent || roadUpgrade)) {
+            const result = this.upgradeController(controller);
+            if (result == ERR_NOT_IN_RANGE) this.moveTo(controller, { range: 3, reusePath: 20 });
             return;
         }
+        return;
     }
     gatherBootstrapEnergy(this, room, task);
 };

@@ -539,3 +539,10 @@ version 0.78.580-ts   CPU 2.5~8.9   lastError: none   missingTaskHandlers: {}
 - 移植 `src/strategies/outerInvaderPlan.ts`：`oipIsTestedBoostedHybridRangerPair` 放行 E52S29 现场的「GO/KO/UH/ZH 强化 hybrid + GO/KO 强化纯 ranger」双 T1 强化组合，仍拒绝双 hybrid、T3 强化、>30 回合方案。
 - 移植 `src/strategies/outerInvaderDefense.ts`：`observe` 在 `outerInvaderIntel.units[]` 写入并刷新敌人坐标；kiter 进房前按最后目击坐标/无视野兜底选择远离敌人的边界入口并走到本房出口格再跨房；入房贴边先收拢到内圈；melee 接近 3 格主动选安全风筝落点；被贴身/无落点时按实际部件与最坏 DPS 估算可站桩则继续输出+自愈；`liveGroupStillCovered` 按初始 `rated` 判定，受损敌人不再 mid-fight `group-hold`。
 - 版本号 `src/mount.ts` → `0.78.673-ts`。验收：`npm test`（typecheck + build + shard3/shard2 smoke）与 `npm run audit` 通过。
+
+## 同步 JS v0.78.674（2026-12-15）
+
+- 基线：JS v0.78.673 → v0.78.674（crossShardBuilder 仅降级剩余低于 3/4 时升级、优先修核弹区外工地、shard2 不节流派单）。
+- 移植 `src/strategies/buildCrossShard.ts`：`controllerUpgradeDue` 按 `CONTROLLER_DOWNGRADE[level] * 3/4` 判升级（含 fallback 表），移除 recoveryImpact 预备期只升级分支；安全工地按 `recoverySite`/`buildSitePriority` 选择；`exec` 仅在 `isSaveCpu !== false && taskDispatchThrottle !== false` 时节流。
+- 移植 `src/stations/work.ts`：新增 `nukesInRoom`/`inNukeBlast`（5x5 Chebyshev≤2），`recoverySite`、`generatorBuildTask` 过滤核弹爆炸区内工地。
+- 版本号 `src/mount.ts` → `0.78.674-ts`。验收：`npm test` 与 `npm run audit` 通过。
