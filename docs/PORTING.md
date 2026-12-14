@@ -518,3 +518,17 @@ version 0.78.580-ts   CPU 2.5~8.9   lastError: none   missingTaskHandlers: {}
 **角色构成完全相同**（2 keeper + 2 carrier + 1 worker），两边都零错误 ⇒ 这个沙盒房
 「人少、RCL 涨得慢」是**房间本身的能量条件**（storage 仅 3.4k、容量 2.3k），
 不是移植缺陷。
+
+## 同步 JS v0.78.672（2026-12-14）
+
+- 基线：JS `8beb53d`（v0.78.580）→ `1d7264b`（v0.78.672）。同步范围：`git diff 8beb53d..1d7264b -- modules/` 全部 46 个模块，
+  按模块对应关系移植到现有 TS 文件/split 文件；新增 `src/stations/siege.ts`、`src/strategies/meleeDefense.ts`、
+  `src/strategies/meleeDefenseLegacy.ts`，退役并移除 `src/strategies/raL1Watch.ts` 与 mount 引用。
+- 同步内容包含 12-08 至 12-14 的跨片驻守/近战主防/战斗整编/跨片援建/外矿与存款改动，以及 v0.78.672 的 shard3 CPU 优化：
+  空闲 carrier 常驻跳过、守门/签名/安全区每 tick 快速路径、power 同 tick 去重与低桶门控、link 发送与终端平衡减负、
+  塔和平快路径与修墙间隔 3→8、防御结构索引、核弹扫描错峰、主房 keeper 14 组（28W/14M/8C）与按再生分频采集。
+- 挂载：`src/mount.ts` 按 JS `main_mount.js` 顺序加入 `stations/siege`、`strategies/meleeDefense`、`strategies/meleeDefenseLegacy`；
+  版本号 `0.78.672-ts`。共享声明补充 `StationSiege/MeleeDefense/MeleeDefenseLegacy` 与新增原型方法。
+- 验收：`npx tsc --noEmit` 0 错误；`npm test`（build + shard3/shard2 smoke）通过；
+  `node scripts/audit-coverage.cjs` 85/85 模块全覆盖；`node scripts/audit-api.cjs` 全部 global/原型方法存在。
+  本版未部署到游戏或私服。

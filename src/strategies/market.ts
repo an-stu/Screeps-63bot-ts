@@ -1323,8 +1323,10 @@ const pro: any = {
     shouldRunMarketRoom(): boolean {
         if (!isSaveCpu || Game.shard?.name !== "shard3") return true;
         const { time, cpu: { bucket } } = Game;
-        return !((bucket < 5000 && time % 29 !== 0)
-            || (bucket < 8000 && time % 10 !== 0)
+        // bucket<5000 时旧闸门要求命中 870 tick 的公倍数交叉点；
+        // 现在每三个这样的轮次只跑一次（2/4 房间批仍能全部轮转）。
+        if (bucket < 5000) return time % 870 === 0 && Math.floor(time / 870) % 3 === 1;
+        return !((bucket < 8000 && time % 10 !== 0)
             || (bucket < 9000 && time % 5 !== 0)
             || (bucket < 9500 && time % 3 !== 0));
     },

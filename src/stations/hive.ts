@@ -241,7 +241,17 @@ const pro = {
             room.spawnFailure = true;
             return undefined;
         }
-        const spawn = room.spawn.find((e: any) => !e.spawning && !room.spawnedMap[e.id] && ((room.level as number) == 8 || e.isActive()));
+        const idle = (e: any): boolean => !e.spawning && !room.spawnedMap[e.id] && ((room.level as number) == 8 || e.isActive());
+        let spawn = room.spawn.find(idle);
+        if (spawn && room.name === "W31N55" && Game.shard?.name === "shard3") {
+            let best = 0;
+            for (const s of room.spawn as any[]) {
+                if (!idle(s)) continue;
+                const buff = s.effects?.find((e: any) => (e.effect ?? e.power) === PWR_OPERATE_SPAWN
+                    && e.ticksRemaining > 0);
+                if (buff?.level > best) { spawn = s; best = buff.level; }
+            }
+        }
         if (!spawn) {
             room.spawnFailure = true;
             return undefined;
@@ -254,6 +264,64 @@ const pro = {
         }
         room.spawnFailure = true;
         return null;
+    },
+
+    /**
+     * 孵化格腾位（用户 2026-12-06，shard2 E51S29）：
+     * 引擎 `_born-creep` 要求 spawn 8 邻格至少一个能放 creep —— 非墙、
+     * 非 OBSTACLE 建筑、且没有 creep 站着。蓝图把 extension 贴着 spawn、上方
+     * 还是墙时只剩 1~2 条路格可用；原地修墙的 worker、排队补能的 carrier 会把
+     * 这仅有的格子占死，spawn 每 tick 重试却永远放不出 creep。
+     * 在 creep 任务执行之后运行：把挡住孵化格的己方爬挪到相邻空位。
+     */
+    rescueWaitingSpawns(rooms: any[]): void {
+        for (const room of rooms || []) {
+            if (!room || !room.my || !room.spawn) continue;
+            let waiting: any = null;
+            for (const spawn of room.spawn as any[]) {
+                if (spawn.spawning && spawn.spawning.remainingTime <= 0) { waiting = spawn; break; }
+            }
+            if (!waiting) continue;
+            if (room._spawnHatchRescueTick === Game.time) continue;
+            room._spawnHatchRescueTick = Game.time;
+            const terrain = room.getTerrain();
+            const blocked: any[] = [];
+            let free = 0;
+            const openTile = (x: number, y: number): boolean => {
+                if (x < 1 || x > 48 || y < 1 || y > 48) return false;
+                if (terrain.get(x, y) & TERRAIN_MASK_WALL) return false;
+                const structures = room.lookForAt(LOOK_STRUCTURES, x, y) || [];
+                if (structures.some((s: any) => s.structureType != STRUCTURE_ROAD
+                    && OBSTACLE_OBJECT_TYPES.includes(s.structureType))) return false;
+                return !(room.lookForAt(LOOK_CREEPS, x, y) || []).length;
+            };
+            for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+                if (!dx && !dy) continue;
+                const x = waiting.pos.x + dx, y = waiting.pos.y + dy;
+                if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+                if (terrain.get(x, y) & TERRAIN_MASK_WALL) continue;
+                const structures = room.lookForAt(LOOK_STRUCTURES, x, y) || [];
+                if (structures.some((s: any) => s.structureType != STRUCTURE_ROAD
+                    && OBSTACLE_OBJECT_TYPES.includes(s.structureType))) continue;
+                const creeps = room.lookForAt(LOOK_CREEPS, x, y) || [];
+                if (!creeps.length) { free++; continue; }
+                blocked.push({ x, y, creep: creeps[0] });
+            }
+            if (free || !blocked.length) continue;
+            const DIRS = [[8, 1, 2], [7, 0, 3], [6, 5, 4]];
+            for (const tile of blocked) {
+                const creep: any = tile.creep;
+                if (!creep || !creep.my || creep.spawning) continue;
+                let moved = false;
+                for (let dx = -1; dx <= 1 && !moved; dx++) for (let dy = -1; dy <= 1 && !moved; dy++) {
+                    if (!dx && !dy) continue;
+                    if (!openTile(tile.x + dx, tile.y + dy)) continue;
+                    creep.move(DIRS[dy + 1][dx + 1]);
+                    moved = true;
+                }
+                if (moved) break;
+            }
+        }
     },
 
     update(room: Room): void {

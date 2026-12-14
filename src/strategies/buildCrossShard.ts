@@ -100,13 +100,14 @@ function armedHostiles(room: any): any[] | null {
     if (typeof FIND_HOSTILE_CREEPS == "undefined") return null;
     const hostiles = room.find(FIND_HOSTILE_CREEPS);
     if (!Array.isArray(hostiles)) return null;
+    const threatParts: BodyPartConstant[] = [ATTACK, RANGED_ATTACK];
     return hostiles.filter((creep: any) => {
         if (!creep) return false;
         if (typeof creep.getActiveBodyparts == "function") {
-            return creep.getActiveBodyparts(ATTACK) > 0 || creep.getActiveBodyparts(RANGED_ATTACK) > 0;
+            return threatParts.some((part: any) => creep.getActiveBodyparts(part) > 0);
         }
         return Array.isArray(creep.body) && creep.body.some((part: any) => part && part.hits !== 0
-            && (part.type == ATTACK || part.type == RANGED_ATTACK));
+            && threatParts.includes(part.type));
     });
 }
 
@@ -118,6 +119,7 @@ function copyOptionsInto(cfg: any, options: any): void {
     }
     if (options.spawnRoom !== undefined && validRoomName(options.spawnRoom)) cfg.spawnRoom = options.spawnRoom;
     if (options.builders !== undefined) cfg.builders = normalizeBuilderCount(options.builders, cfg.builders);
+    if (options.requireKeeperPost !== undefined) cfg.requireKeeperPost = options.requireKeeperPost === true;
     // 路线只在首次写入时复制一份：爬拿到的是独立副本，
     // moveCrossShardByPath 的可变 index 不会改配置本身（后续 start 也不能悄悄改道）。
     if (!cfg.path && options.path !== undefined) cfg.path = copyPath(options.path);
@@ -142,6 +144,7 @@ const pro: any = {
         cfg.nextSlotSeq = Math.max(1, Number(cfg.nextSlotSeq) || 1);
         cfg.nextRequestSeq = Math.max(1, Number(cfg.nextRequestSeq) || 1);
         copyOptionsInto(cfg, options);
+        if (Memory.crossShardGarrisons?.[roomName]?.singleSquad) cfg.requireKeeperPost = true;
         cfg.builders = normalizeBuilderCount(cfg.builders, DEFAULT_BUILDER_COUNT);
         return cfg.originShard && cfg.spawnRoom ? cfg : false;
     },
@@ -156,6 +159,7 @@ const pro: any = {
             originShard: legacy.originShard,
             spawnRoom: legacy.spawnRoom,
             builders: legacy.builders,
+            requireKeeperPost: legacy.requireKeeperPost,
             path: legacy.path,
         });
         if (!cfg) return;
@@ -228,22 +232,98 @@ const pro: any = {
         });
     },
 
+    // 目标房有人驻守还不算数：在岗小队必须签收一个完整波次，且报告在 portal 处仍然新鲜。
+    reliefReady(roomName: string): boolean {
+        const cfg = Memory.crossShardGarrisons?.[roomName];
+        if (!cfg?.active || !cfg.targetShard || !cfg.originShard) return false;
+        if (Game.shard.name === cfg.targetShard) {
+            const target = Game.rooms[roomName];
+            const status = target && global.CrossShardGarrison?.keeperStatus?.(target);
+            return !!target?.controller?.my && !cfg.aidBlockedRooms?.length
+                && (!cfg.recoveryImpact || Game.time <= cfg.recoveryImpact
+                    || cfg.audit?.formation === "A1H1" || status?.members?.length === 4)
+                && status?.ready === true
+                && armedHostiles(target)?.length === 0;
+        }
+        if (Game.shard.name !== cfg.originShard) return false;
+        const report = cfg.remote, age = now() - report?.observedAt;
+        if (!(age >= 0 && age <= 150000) || report.aidReady !== true
+            || !Number.isInteger(report.aidWave) || !Array.isArray(report.members)) return false;
+        const posted = report.members.filter((m: any) => m[4] === report.aidWave && m[3] === true && m[2] > 60);
+        const count = report.aidSize;
+        return (count === 2 || count === 4) && posted.length === count
+            && new Set(posted.map((m: any) => m[1])).size === count
+            && Array.from({ length: count }, (_: any, i: number) => i).every((i: number) => posted.some((m: any) => m[0] === i));
+    },
+
+    isRelief(creep: any): boolean {
+        const m = creep?.memory;
+        if (m?.role !== "crossShardBuilder") return false;
+        const name = m.crossShardBuildRoom || m.roomName;
+        const cfg = Memory.crossShardGarrisons?.[name];
+        return !!(cfg?.singleSquad || cfg?.keeper || cfg?.remote?.aidWave
+            || Memory.crossShardBuilds?.[name]?.requireKeeperPost
+            || m.tasks?.some((t: any) => t.waitForKeeperPost || t.requireKeeperPost));
+    },
+
+    // Runs before alarm-driven movement and before the top task, including
+    // waypoints on existing builders. Inside the room, keep safe work enabled.
+    holdRelief(creep: any): boolean {
+        if (!pro.isRelief(creep)) return false;
+        const name = creep.memory.crossShardBuildRoom || creep.memory.roomName;
+        const cfg = Memory.crossShardGarrisons?.[name];
+        if (Game.shard.name === cfg?.targetShard && creep.pos.roomName === name) return false;
+        // A maintenance worker may approach the source portal but never
+        // enter it before the destination confirms an intact, safe post.
+        const hop = creep.lastTask?.();
+        if (Game.shard.name === cfg?.originShard && cfg.remote?.preserve && cfg.remote.open
+            && !cfg.remote.routeBlocked && now() - cfg.remote.observedAt >= 0 && now() - cfg.remote.observedAt <= 150000
+            && hop?.taskName === "moveCrossShardByPath" && hop.path?.length === 1
+            && creep.memory.tasks?.some((t: any) => Number.isInteger(t.preserveUntil))
+            && creep.pos.roomName !== hop.path[0].roomName) return false;
+        if (!pro.reliefReady(name)) {
+            if (creep.pos.isBorder?.()) {
+                const inside = creep.pos.nearPos?.(1).find((p: any) => !p.isBorder() && p.walkable(true));
+                if (inside) creep.move(creep.pos.getDirectionTo(inside));
+            }
+            return true;
+        }
+        const top = creep.lastTask();
+        if (top?.taskName === "doNothing" && top.waitForKeeperPost === true && top.roomName === name)
+            creep.memory.tasks.pop();
+        return false;
+    },
+
     /** 单个目标房的推进：接管 → 蓝图/工地 → 派单。 */
     execRoom(cfg: any): void {
+        if (Memory.crossShardGarrisons?.[cfg.roomName]?.singleSquad) cfg.requireKeeperPost = true;
         const room: any = Game.rooms[cfg.roomName];
         if (!room || !room.my || !room.controller) {
             pro.recordOperation(cfg, "WAITING_FOR_OWNERSHIP", { visible: !!room });
             return;
         }
+        if (Number.isInteger(Memory.crossShardGarrisons?.[room.name]?.recoveryImpact)
+            && Game.time <= Memory.crossShardGarrisons[room.name].recoveryImpact) {
+            pro.dispatchBuilders(cfg);
+            return;
+        }
         const spawns = room.find(FIND_MY_SPAWNS);
         const level = room.controller.level || 0;
-        // RCL<3 持续援建（用户政策）：spawn 建成也不转本地自产，继续派跨片建筑爬，
-        // 直到 RCL3 才 COMPLETE。低级房 spawn 只产防守爬。
+        // 通常 bootstrap 在 RCL3 结束；显式 keeper-post 援建模式也服务更高 RCL 的房间，
+        // 但只在仍有己方工地时继续；没有工地就照常 COMPLETE。
         if (spawns.length && level >= 3) {
-            pro.recordOperation(cfg, "COMPLETE", { mySpawns: spawns.length, level });
-            delete ensureBuildMap()[cfg.roomName];
-            if (Memory.crossShardBuild && (Memory.crossShardBuild.room == cfg.roomName
-                || Memory.crossShardBuild.roomName == cfg.roomName)) delete Memory.crossShardBuild;
+            const sites = room.find(FIND_MY_CONSTRUCTION_SITES);
+            if (cfg.requireKeeperPost !== true || !sites.length) {
+                pro.recordOperation(cfg, "COMPLETE", { mySpawns: spawns.length, level });
+                delete ensureBuildMap()[cfg.roomName];
+                if (Memory.crossShardBuild && (Memory.crossShardBuild.room == cfg.roomName
+                    || Memory.crossShardBuild.roomName == cfg.roomName)) delete Memory.crossShardBuild;
+                return;
+            }
+        }
+        if (spawns.length && cfg.requireKeeperPost === true) {
+            // 恢复模式的 keeper/敌对检查必须先于任何重建或清理；与 bootstrap 不同，这房已有 spawn。
+            pro.dispatchBuilders(cfg);
             return;
         }
 
@@ -305,20 +385,45 @@ const pro: any = {
 
     /** 把 pending 控制在配置的并发数内，并处理超时重发。 */
     dispatchBuilders(cfg: any): void {
+        const room: any = Game.rooms && (Game.rooms as any)[cfg.roomName];
+        const guard = Memory.crossShardGarrisons?.[cfg.roomName];
+        const impact = guard?.recoveryImpact;
+        const staged = Number.isInteger(impact);
+        const preserve = staged && Game.time <= impact;
+        if (staged && Game.time >= impact - 900 && Game.time <= impact + 3) return;
+        if (preserve && room.controller.ticksToDowngrade >= CONTROLLER_DOWNGRADE[room.controller.level] - 5000) return;
+        if (cfg.requireKeeperPost === true && !preserve) {
+            const keeperStatus = global.CrossShardGarrison?.keeperStatus?.(room);
+            if (keeperStatus?.ready !== true || (staged && guard.audit?.formation !== "A1H1" && keeperStatus.members?.length !== 4)) {
+                pro.recordOperation(cfg, "WAITING_FOR_KEEPER_POST", {
+                    ready: keeperStatus?.ready === true,
+                });
+                return;
+            }
+        }
         // 武装敌对爬在场时暂停派单：必须放在 reconcile/重试**之前**，
         // 本 tick 一只都不该发出去；敌情消失后自动恢复，老 request 由超时逻辑清理。
-        const threat = armedHostiles(Game.rooms && (Game.rooms as any)[cfg.roomName]);
-        if (threat && threat.length) {
+        // WORK-only dismantlers 打不了工人，是防守目标而非冻结恢复派单的理由。
+        const threat = armedHostiles(room);
+        if (!preserve && threat && threat.length) {
             pro.recordOperation(cfg, "BLOCKED_HOSTILES", {
                 hostiles: threat.length,
                 owners: [...new Set<any>(threat.map((creep: any) => creep.owner && creep.owner.username).filter(Boolean))].slice(0, 4),
             });
             return;
         }
+        if (cfg.requireKeeperPost === true && global.ManagerAutoPlanner?.tryCreateStructs) {
+            const map = room.memory?.structMap;
+            if (map?.[STRUCTURE_TOWER] && Game.time - (cfg.lastTowerSiteCheck ?? -Infinity) >= 50) {
+                cfg.lastTowerSiteCheck = Game.time;
+                ManagerAutoPlanner.tryCreateStructs(room, map, STRUCTURE_TOWER);
+            }
+        }
         pro.reconcilePending(cfg);
         // 超时请求：REQUESTED 换 requestId 重发（slotId 不变，源片据此去重），
         // SPAWNING 且在宽限期内没到场的视为途中损失，直接弃掉这个 slot。
         const timestamp = now();
+        if (preserve) cfg.pending = cfg.pending.filter((p: any) => p.state !== "REQUESTED" || p.deadline > timestamp);
         for (let index = cfg.pending.length - 1; index >= 0; index--) {
             const pending = cfg.pending[index];
             if (pending.state == "REQUESTED" && pending.deadline <= timestamp) {
@@ -328,7 +433,7 @@ const pro: any = {
             }
         }
         const workers = pro.countLocalBuilders(cfg.roomName, BUILDER_REPLACEMENT_LEAD_TICKS);
-        const want = normalizeBuilderCount(cfg.builders, DEFAULT_BUILDER_COUNT);
+        const want = preserve ? 1 : normalizeBuilderCount(cfg.builders, DEFAULT_BUILDER_COUNT);
         if (workers + cfg.pending.length >= want) {
             pro.recordOperation(cfg, "BUILDERS_IN_FLIGHT", {
                 workers: pro.countLocalBuilders(cfg.roomName), coveringWorkers: workers,
@@ -403,7 +508,7 @@ const pro: any = {
         pending.state = "REQUESTED";
         pending.deadline = deadline;
         pending.attempts = (pending.attempts || 0) + 1;
-        const tasks = [
+        const tasks: any[] = [
             { taskName: TASK_BUILD_ROOM, roomName: cfg.roomName, slotId: pending.slotId },
             {
                 taskName: TASK_MOVE_BY_PATH,
@@ -415,6 +520,9 @@ const pro: any = {
         ];
         // 这里只描述「理想体型」，源片会按现场能量换成付得起的最大变体。
         const body = pro.preferredBuilderBody();
+        if (cfg.requireKeeperPost) tasks[0].requireKeeperPost = true;
+        const impact = Memory.crossShardGarrisons?.[cfg.roomName]?.recoveryImpact;
+        if (Number.isInteger(impact) && Game.time < impact) tasks[0].preserveUntil = impact;
         const mission = {
             func: "spawnCrossShardBuilder",
             data: {
@@ -454,6 +562,15 @@ const pro: any = {
         if (!data.targetShard || !data.expiresAt || now() >= data.expiresAt) {
             return pro.sendExpiredReceipt(data);
         }
+        const guard = Memory.crossShardGarrisons?.[data.targetRoomName];
+        // Stage one maintenance worker at home while combat is in progress.
+        // holdRelief and the portal check still require an actual safe post.
+        const preserve = Number.isInteger(data.tasks[0]?.preserveUntil) && guard?.remote?.preserve === true
+            && guard.active && guard.originShard === Game.shard.name && guard.targetShard === data.targetShard
+            && guard.remote.open && now() - guard.remote.observedAt >= 0 && now() - guard.remote.observedAt <= 150000;
+        if (Number.isInteger(data.tasks[0]?.preserveUntil) && !preserve) return false;
+        if (!preserve && (guard?.singleSquad || guard?.keeper || guard?.remote?.aidWave || data.tasks.some((t: any) => t.requireKeeperPost))
+            && (guard?.targetShard !== data.targetShard || !pro.reliefReady(data.targetRoomName))) return false;
         const room: any = Game.rooms[data.spawnRoom];
         if (!room || room.name != data.spawnRoom || !room.my || !room.find(FIND_MY_SPAWNS).length) return false;
         // 用户政策（2026-11-18）：出兵房 RCL 必须 >4，否则只能产出小体型 builder
@@ -463,7 +580,8 @@ const pro: any = {
 
         // 旧目标片发来的请求带的是更小的体型 —— 一律按出兵房当下的真实预算重算。
         const energyBudget = pro.sourceSpawnEnergyBudget(room);
-        const fullCost = pro.bodyCost(pro.preferredBuilderBody());
+        const maintenance = preserve ? [WORK, WORK, ...Array(10).fill(CARRY), ...Array(12).fill(MOVE)] : null;
+        const fullCost = pro.bodyCost(maintenance || pro.preferredBuilderBody());
         const capacity = typeof room.getEnergyCapacityAvailable == "function"
             ? room.getEnergyCapacityAvailable() : room.energyCapacityAvailable;
         // 满配付得起但在被抽空时先等回血（返回 false 让它重试）；
@@ -473,7 +591,7 @@ const pro: any = {
             && data.expiresAt - now() > FULL_BODY_WAIT_MS) {
             return false;
         }
-        const spawnBody = pro.affordableBuilderBody(energyBudget);
+        const spawnBody = maintenance || pro.affordableBuilderBody(energyBudget);
         if (!spawnBody.length) return false;
         const spawnCost = pro.bodyCost(spawnBody);
         if (spawnCost > energyBudget) return false;
@@ -639,18 +757,72 @@ function availableEnergyCaches(room: any): any[] {
     }
     if (typeof FIND_STRUCTURES != "undefined") {
         room.find(FIND_STRUCTURES).forEach((structure: any) => {
-            if (structure.structureType == STRUCTURE_SPAWN || structure.structureType == STRUCTURE_EXTENSION) return;
+            // 绝不从 Hive（spawn/extension）抽能量：那是 invader 来时产防守爬的
+            // 储备。援建爬只能从源/掉落/容器/废墟/墓碑取能，并负责把 Hive 填满。
+            if (!["storage", "terminal", "container", "link"].includes(structure.structureType)) return;
             if (structure.store) add(structure, "store", structure.store[RESOURCE_ENERGY] || 0);
         });
     }
     return entries;
 }
 
+// 满载搬运工必须能走出矿坑。卡住后改用原生新路径，并让载货援建爬先于来挖矿的移动。
+function builderStep(creep: any, target: any, range: number, task: any): void {
+    const p = creep.pos, key = p.x + 50 * p.y;
+    const last = task.step;
+    const stuck = last?.tile === key && last.target === target.id && last.tick === Game.time - 1 && !creep.fatigue ? last.stuck + 1 : 0;
+    task.step = { tile: key, target: target.id, tick: Game.time, stuck };
+    const retry = stuck >= 2 || creep.memory.lastPos?.time >= 5;
+    // 空手矿工在拥挤矿点给满载回程者让路。
+    if (task.gathering && stuck >= 2 && stuck < 4 && creep.pos.nearPos && creep.room?.lookForAt) {
+        const around = creep.pos.nearPos(1);
+        if (around.some((pos: any) => creep.room.lookForAt(LOOK_CREEPS, pos.x, pos.y).some((o: any) => o.my &&
+            o.memory.role === "crossShardBuilder" && o.store[RESOURCE_ENERGY] && !o.lastTask()?.gathering))) {
+            const step = around.find((q: any) => !q.isBorder() && q.walkable(true) && q.getRangeTo(target) > 1);
+            if (step) return creep.move(creep.pos.getDirectionTo(step));
+        }
+    }
+    if (retry && task.gathering && stuck >= 4) {
+        task.avoidSource = task.sourceId;
+        task.retrySourceAt = Game.time + 15;
+        delete task.sourceId;
+    }
+    const native = retry && creep.originMoveTo && !global.StationDefense?.isCivilianMoveRestricted?.(creep);
+    const result = (native ? creep.originMoveTo : creep.moveTo).call(creep, target,
+        { range, maxRooms: 1, reusePath: retry ? 0 : 10, ignoreCreeps: !retry });
+    if (typeof ERR_NO_PATH !== "undefined" && result === ERR_NO_PATH && task.gathering && task.sourceId) {
+        task.avoidSource = task.sourceId;
+        task.retrySourceAt = Game.time + 15;
+        delete task.sourceId;
+    }
+}
+
 /** 选采集目标：先沿用本任务上次的源，其次最近的缓存，最后按负载分散到矿点。 */
 function chooseEnergyTarget(creep: any, room: any, task: any): any {
-    const cached = availableEnergyCaches(room);
-    const sources = room.find(FIND_SOURCES).filter((source: any) => source.energy > 0)
+    let cached = availableEnergyCaches(room);
+    let sources = room.find(FIND_SOURCES).filter((source: any) => source.energy > 0)
         .map((source: any) => ({ object: source, kind: "source", amount: source.energy }));
+    const siege = global.StationSiege?.get(room);
+    if (siege) {
+        sources = sources.filter((s: any) => siege.safe(s.object.pos));
+        cached = cached.filter((s: any) => siege.safe(s.object.pos));
+    }
+    const blocked = task?.retrySourceAt > Game.time ? task.avoidSource : undefined;
+    if (blocked) {
+        cached = cached.filter((e: any) => e.object.id !== blocked);
+        if (sources.length > 1) sources = sources.filter((e: any) => e.object.id !== blocked);
+    }
+    // 即使上一 tick 钉住了快过期的残骸也要拒绝。把绕路成本与本地采集（含回程）相比。
+    const harvest = (creep.getActiveBodyparts?.(WORK) || 0) * (global.HARVEST_POWER || 2);
+    cached = cached.filter((entry: any) => {
+        const p = entry.object.pos, steps = Math.max(0, creep.pos.getRangeTo(p) - 1);
+        if (steps === 0) return true;
+        if (entry.object.ticksToDecay <= steps + 1 || creep.ticksToLive <= steps + 1) return false;
+        if (!sources.length || !harvest) return true;
+        if (p.x === 0 || p.x === 49 || p.y === 0 || p.y === 49) return false;
+        const usable = Math.min(entry.amount, creep.store.getFreeCapacity(RESOURCE_ENERGY));
+        return usable >= Math.min(2 * steps * harvest, creep.store.getFreeCapacity(RESOURCE_ENERGY));
+    });
     const candidates = cached.concat(sources);
     if (task && task.sourceId) {
         const selected = candidates.find((entry: any) => entry.object.id == task.sourceId);
@@ -668,10 +840,23 @@ function chooseEnergyTarget(creep: any, room: any, task: any): any {
             || other.memory.role != BUILDER_ROLE) return;
         const tasks = other.memory.tasks || [];
         const buildTask = tasks.find((item: any) => item && item.taskName == TASK_BUILD_ROOM);
-        if (buildTask && buildTask.sourceId) assigned[buildTask.sourceId] = (assigned[buildTask.sourceId] || 0) + 1;
+        if (buildTask && buildTask.gathering !== false && buildTask.sourceId) assigned[buildTask.sourceId] = (assigned[buildTask.sourceId] || 0) + 1;
     });
-    sources.sort((left: any, right: any) => (assigned[left.object.id] || 0) - (assigned[right.object.id] || 0)
-        || creep.pos.getRangeTo(left.object) - creep.pos.getRangeTo(right.object));
+    // 计入到实际工地的回程。看似近的矿点在墙后被挡住，可能耗掉剩余大半工作寿命。
+    const site = global.StationWork?.recoverySite?.(room);
+    const score = (entry: any): number => {
+        const src = entry.object, count = assigned[src.id] || 0;
+        if (!site || !src.pos.findPathTo) return count * 100 + creep.pos.getRangeTo(src);
+        const lengths = room._aidLengths ||= {};
+        if (lengths[src.id] === undefined) {
+            const path = src.pos.findPathTo(site.pos, { range: 3, maxRooms: 1, ignoreCreeps: true, maxOps: 1800 });
+            const end = path.at(-1) || src.pos;
+            lengths[src.id] = Math.max(Math.abs(end.x - site.pos.x), Math.abs(end.y - site.pos.y)) <= 3 ? path.length : 100;
+        }
+        const length = lengths[src.id];
+        return (2 * length) + creep.pos.getRangeTo(src) + count * 12;
+    };
+    sources.sort((a: any, b: any) => score(a) - score(b));
     return sources[0];
 }
 
@@ -684,7 +869,8 @@ function gatherBootstrapEnergy(creep: any, room: any, task: any): boolean {
     if (target.kind == "drop") result = creep.pickup(target.object);
     else if (target.kind == "store") result = creep.withdraw(target.object, RESOURCE_ENERGY);
     else result = creep.harvest(target.object);
-    if (result == ERR_NOT_IN_RANGE) creep.moveTo(target.object, { range: 1, reusePath: 20 });
+    if (result == ERR_NOT_IN_RANGE) builderStep(creep, target.object, 1, task);
+    else if (result === OK) delete task.step;
     return result == OK || result == ERR_NOT_IN_RANGE;
 }
 
@@ -723,6 +909,7 @@ Creep.prototype.buildCrossShardRoom = function (this: any): void {
 
     // 有 observer 视野 ≠ 爬已经在目标房
     if (this.pos.roomName != roomName) {
+        if (pro.holdRelief(this)) return;
         this.goTo(new RoomPosition(25, 25, roomName));
         return;
     }
@@ -733,8 +920,11 @@ Creep.prototype.buildCrossShardRoom = function (this: any): void {
     }
     const spawns = room.find(FIND_MY_SPAWNS);
     const level = room.controller ? (room.controller.level || 0) : 0;
-    if (spawns.length && level >= 3) {
-        // RCL3 起才转本地经济；不 suicide、不丢货，交给常规 worker 管理器。
+    const requireKeeperPost = Memory.crossShardBuilds?.[roomName]?.requireKeeperPost === true;
+    if (spawns.length && level >= 3
+        && !(requireKeeperPost && room.find(FIND_MY_CONSTRUCTION_SITES).length)) {
+        // 标准 bootstrap 在 RCL3 移交本地经济；keeper-post 援建在 RCL3 以上继续修己方工地，
+        // 工地清空后再移交，且不丢货。
         this.memory.role = "worker";
         delete this.memory.crossShardBuildRoom;
         delete this.memory.crossShardBuildSlotId;
@@ -745,14 +935,18 @@ Creep.prototype.buildCrossShardRoom = function (this: any): void {
     const sites = room.find(FIND_MY_CONSTRUCTION_SITES);
     const byRange = (left: any, right: any): number => this.pos.getRangeTo(left) - this.pos.getRangeTo(right);
     const spawnSite = sites.filter((site: any) => site.structureType == STRUCTURE_SPAWN_SITE).sort(byRange)[0];
-    // RCL<3 持续援建：spawn 未建时优先 spawn；spawn 已建则援建任意工地（extension/road 等）。
-    const buildSite = spawnSite || (spawns.length ? sites.slice().sort(byRange)[0] : undefined);
+    // 优先 spawn 工地；已有 spawn 后援建任意己方工地（由 bootstrap/keeper-post 策略决定是否继续施工）。
+    const recovery = global.StationWork?.recoverySite?.(room);
+    const buildSite = recovery || spawnSite || (spawns.length ? sites.slice().sort(byRange)[0] : undefined);
     const nearDowngrade = room.controller && room.controller.ticksToDowngrade !== undefined
         && room.controller.ticksToDowngrade < DOWNGRADE_PROTECTION_TICKS;
 
     // 空手开始采集后要装满再走：一次 harvest 只有 12 能量，立刻转施工会把寿命耗在往返上。
     let energy = this.store[RESOURCE_ENERGY] || 0;
     if (energy == 0) task.gathering = true;
+    // 给回程和至少一次施工动作留够寿命。
+    if (energy > 0 && task.gathering && recovery && this.ticksToLive <= this.pos.getRangeTo(recovery) * 2 + 12)
+        task.gathering = false;
     if (task.gathering && !(nearDowngrade && energy > 0)) {
         if (this.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
             const gathering = gatherBootstrapEnergy(this, room, task);
@@ -760,8 +954,17 @@ Creep.prototype.buildCrossShardRoom = function (this: any): void {
         }
         // 满了或暂时没得采：用手上的货，不要无限等枯竭的源
         task.gathering = false;
+        delete task.sourceId;
     }
 
+    const impact = Memory.crossShardGarrisons?.[roomName]?.recoveryImpact;
+    if (Number.isInteger(impact) && Game.time <= impact && energy > 0) {
+        if (!room.controller?.my || room.controller.upgradeBlocked ||
+            room.controller.ticksToDowngrade >= CONTROLLER_DOWNGRADE[level] - 1) return;
+        if (this.upgradeController(room.controller) === ERR_NOT_IN_RANGE)
+            builderStep(this, room.controller, 3, task);
+        return;
+    }
     // 控制器濒危优先保级（不可逆）
     if (nearDowngrade && energy > 0 && room.controller && !room.controller.upgradeBlocked) {
         const result = this.upgradeController(room.controller);
@@ -769,13 +972,18 @@ Creep.prototype.buildCrossShardRoom = function (this: any): void {
         return;
     }
     if (energy > 0) {
+        if (recovery) {
+            delete task.sourceId;
+            if (this.build(recovery) === ERR_NOT_IN_RANGE) builderStep(this, recovery, 3, task);
+            return;
+        }
         // 优先填满 Hive：保证 invader 来时 spawn 有能量产防守爬
         const hiveTarget = room.find(FIND_STRUCTURES)
             .filter((s: any) => (s.structureType == STRUCTURE_SPAWN || s.structureType == STRUCTURE_EXTENSION)
                 && s.store && s.store.getFreeCapacity(RESOURCE_ENERGY) > 0)
             .sort(byRange)[0];
         if (hiveTarget) {
-            if (this.transfer(hiveTarget, RESOURCE_ENERGY) == ERR_NOT_IN_RANGE) this.moveTo(hiveTarget, { range: 1, reusePath: 20 });
+            if (this.transfer(hiveTarget, RESOURCE_ENERGY) == ERR_NOT_IN_RANGE) builderStep(this, hiveTarget, 1, task);
             return;
         }
         // RCL1 的蓝图会持续补道路工地：关键工地完成后留一只援建爬升 RCL2，
@@ -784,7 +992,7 @@ Creep.prototype.buildCrossShardRoom = function (this: any): void {
             && sites.length && sites.every((site: any) => site.structureType === STRUCTURE_ROAD)
             && isRoadBootstrapUpgrader(this, room);
         if (buildSite && !roadUpgrade) {
-            if (this.build(buildSite) == ERR_NOT_IN_RANGE) this.moveTo(buildSite, { range: 3, reusePath: 20 });
+            if (this.build(buildSite) == ERR_NOT_IN_RANGE) builderStep(this, buildSite, 3, task);
             return;
         }
         // 无工地，或为道路队列预留的升 2 级爬 → 升级控制器

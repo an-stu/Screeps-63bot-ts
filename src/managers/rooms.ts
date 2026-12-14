@@ -85,8 +85,14 @@ const managerRooms = {
     /** 每 tick 每房调用：按顺序驱动 station/strategy。 */
     exec(room: Room): void {
         // 每 tick 推进一次 power 烧制（用户 2026-10-21：一 tick 一次，别等 8 tick 的批量循环）。
-        // tryProcessPower 内部会先判断「是不是试点房」，别的房零成本返回。
-        if (global.StationCarry && global.StationCarry.tryProcessPower) global.StationCarry.tryProcessPower(room);
+        // shard3 低桶/MIN_CPU 时整段跳过，省掉每房每 tick 的 powerSpawn 检查。
+        if (global.StationCarry && global.StationCarry.tryProcessPower) {
+            const powerPaused = typeof isSaveCpu !== "undefined" && isSaveCpu
+                && Game.shard?.name === "shard3"
+                && ((typeof MIN_CPU !== "undefined" && MIN_CPU)
+                    || (Game.cpu && typeof Game.cpu.bucket === "number" && Game.cpu.bucket < 6000));
+            if (!powerPaused) global.StationCarry.tryProcessPower(room);
+        }
         if (!MIN_CPU && global.StationObserver && isCpuFeatureEnabled("observer")) {
             StationObserver.update(room);
         }
@@ -109,6 +115,18 @@ const managerRooms = {
             return;
         }
 
+        if (room.memory?.w31LocalDefense && room.memory.w31LocalDefense.migrated !== true && global.MeleeDefenseLegacy) {
+            HelperError.catchError(() => MeleeDefenseLegacy.migrate(room), room.name + ":meleeDefenseMigration");
+        }
+        if (global.MeleeDefense?.discover && !room.memory?.meleeDefense) {
+            HelperError.catchError(() => MeleeDefense.discover(room), room.name + ":gateDiscovery");
+        }
+        if ((room.memory?.meleeDefense?.enabled === true || room.memory?.gateDefense) && global.MeleeDefense) {
+            HelperError.catchError(() => MeleeDefense.exec(room), room.name + ":meleeDefense");
+        }
+
+        if (global.StationSiege) HelperError.catchError(() => StationSiege.prepare(room), room.name + ":siege");
+
         // 观察房/过道没有己方建筑，跳过这些 station pass，省掉每 tick 的
         // 敌对扫描与结构体 getter 构建（room.lab/tower 首次访问会建缓存）。
         if (global.StationLab && room.lab && room.lab.length) {
@@ -119,6 +137,9 @@ const managerRooms = {
         }
         if (room.tower && room.tower.length) {
             HelperError.catchError(() => StationTower.exec(room), room.name);
+        } else if (room.controller && room.controller.level >= 6 && room.controller.safeModeAvailable
+            && !room.controller.safeModeCooldown && !room.controller.safeMode && room.spawn?.length) {
+            HelperError.catchError(() => StationDefense.checkSafeMode(room), room.name);
         }
 
         // A live Power Bank attacker is unsafe without its healer. Dispatch

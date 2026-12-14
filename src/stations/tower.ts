@@ -6,7 +6,6 @@
  *
  * 塔的扫描是 ~10 tick 一次的节流；敌袭出现时会自动连续运行。
  */
-import { isHardenedDefenseRoom } from "../config/rooms";
 
 /** 塔扫描间隔。 */
 const TOWER_SCAN_INTERVAL = 10;
@@ -18,44 +17,42 @@ const PEACEFUL_HEAL_WINDOW = 400;
 const TOWER_PROBE_INTERVAL = 10;
 /** 低于该电量不再做试探，优先留给真正能破防的目标。 */
 const TOWER_PROBE_ENERGY_FLOOR = 300;
-/** 特殊防守房的持续消耗窗口。 */
-const W31_PROBE_INTERVAL = 25;
-const W31_PROBE_RESERVE = 400;
-const W31_FOLLOW_RESERVE = 100;
+/** 特殊防守房的实测消耗窗口间隔。 */
+const MELEE_PROBE_INTERVAL = 25;
+const MELEE_PROBE_RESERVE = 400;
+const MELEE_FOLLOW_RESERVE = 100;
+// shard3 节能：和平房间的塔修间隔从 3 拉到 8 tick，减少塔的
+// repair intent（每只塔首个 intent 约 0.2 CPU）与维护扫描频率。
+const PEACEFUL_REPAIR_EXTRA = (typeof isSaveCpu !== "undefined" && isSaveCpu) ? 5 : 0;
 
 /** 登记“本 tick 该塔的补能被占用”，避免多只爬同时送同一塔。 */
-Creep.prototype.registerTowerCarryInRoom = function (this: any): void {
+(Creep.prototype as any).registerTowerCarryInRoom = function (this: any): void {
     const room = Game.rooms[this.memory["roomName"]];
     room.used = room.used || {};
     const id = this.headTask().id;
     room.used[id] = (room.used[id] || 0) + this.getPartCnt(CARRY) * 50;
 };
 
-/** 单塔对目标的伤害（超出 20 格按 0，避免高估）。 */
+/** 单塔对目标的伤害（超出 20 格按最低衰减 150 计，由 WarDamageCal 统一处理）。 */
 (StructureTower.prototype as any).getDamageTo = function (this: any, target: any): number {
     const range = this.pos.getRangeTo(target);
-    // 塔的攻击距离是 20；calTowerDamage 对 >20 仍返回 150 会高估，
-    // 让 towerDmgOn 误判“打得穿”。超出射程按 0 计。
-    if (range > 20) return 0;
-    return global.WarDamageCal ? WarDamageCal.calTowerDamage(range) : 0;
+    // 塔在本房任意距离都能开火；TOWER_FALLOFF_RANGE(20) 只是伤害衰减封顶，
+    // 超出 20 格固定最低 150 伤/座（引擎 tower_power 把距离 clamp 到 20）。
+    // 不能再把 >20 格当成 0：那会让 towerDmgOn/canBreak 恒假，塔直接不选目标。
+    return global.WarDamageCal ? WarDamageCal.calTowerDamage(range, WarDamageCal.towerMultiplier(this)) : 0;
 };
 
 /** 每房上一 tick 的集火目标。 */
 const lastAttackCreepMap: { [roomName: string]: any } = {};
-/** 特殊防守房的持续消耗状态（上一发实际掉血的目标等）。 */
-const w31Volley: { [roomName: string]: any } = {};
+/** 特殊防守房的实测消耗状态（上一发实际掉血的目标等）。 */
+const meleeDefenseVolley: { [roomName: string]: any } = {};
 
-/** 把原始伤害按目标 TOUGH 强化的减伤折算成“有效伤害”。 */
-function w31DamageAfterTough(creep: any, raw: number): number {
-    let effective = 0;
-    for (const p of creep.body || []) {
-        if (raw <= 0 || !(p.hits > 0)) continue;
-        const ratio = p.type === "tough" ? (global.BOOSTS?.tough?.[p.boost]?.damage || 1) : 1;
-        const used = Math.min(raw, p.hits / ratio);
-        raw -= used;
-        effective += used * ratio;
-    }
-    return effective + raw;
+/** 单塔对某单位的治疗量（考虑距衰与塔强化倍率）。 */
+function towerHealAt(tower: any, patient: any): number {
+    const d = tower.pos.getRangeTo?.(patient)
+        ?? Math.max(Math.abs(tower.pos.x - patient.pos.x), Math.abs(tower.pos.y - patient.pos.y));
+    // Heal falloff: 400 through range 5, 100 from range 20 onward.
+    return Math.floor((400 - 20 * Math.min(15, Math.max(0, d - 5))) * WarDamageCal.towerMultiplier(tower));
 }
 
 const pro = {
@@ -68,7 +65,7 @@ const pro = {
     lastHostileTimeMap: {} as { [roomName: string]: number },
 
     /** refreshRoom 时重建维修清单（按血量比例升序）。 */
-    update(room: Room): void {
+    update(room: any): void {
         pro.lastUpdateMap[room.name] = (pro.lastUpdateMap[room.name] || 0) - 1;
 
         let roadNeedRepair: { [tile: number]: number } | undefined;
@@ -83,30 +80,116 @@ const pro = {
         const specialDefense = global.StationDefense && StationDefense.specialConfig
             ? StationDefense.specialConfig(room) : null;
         const noRoadRepair = !!(specialDefense && specialDefense.noRoadRepair);
+        // 记录要修理的东西。
         // getStructures() 复用 prototype_room 的每 tick 扫描缓存：同一个
         // refreshRoom tick 里 Defense.update 也要全房结构，省一次重复扫描。
-        pro.needRepairsRoomMap[room.name] = room.getStructures()
-            .filter((e: any) => e.structureType != STRUCTURE_WALL && e.structureType != STRUCTURE_RAMPART)
-            .filter((e: any) => !(noRoadRepair && e.structureType == STRUCTURE_ROAD))
-            .filter((e: any) => e.hits / e.hitsMax < 0.8 && e.hits < 10000000)
-            .filter((e: any) => (!roadNeedRepair || roadNeedRepair[e.pos.x * 50 + e.pos.y]) || e.structureType != STRUCTURE_ROAD)
-            .sort((a: any, b: any) => a.hits / a.hitsMax - b.hits / b.hitsMax)
-            .map((e: any) => e.id);
+        const repairs: { id: string; ratio: number }[] = [];
+        for (const e of room.getStructures()) {
+            if (e.structureType == STRUCTURE_WALL || e.structureType == STRUCTURE_RAMPART) continue;
+            if (noRoadRepair && e.structureType == STRUCTURE_ROAD) continue;
+            if (e.hits >= 10000000) continue;
+            if (roadNeedRepair && e.structureType == STRUCTURE_ROAD
+                && !roadNeedRepair[e.pos.x * 50 + e.pos.y]) continue;
+            const ratio = e.hits / e.hitsMax;
+            if (ratio < 0.8) repairs.push({ id: e.id, ratio });
+        }
+        repairs.sort((a, b) => a.ratio - b.ratio);
+        pro.needRepairsRoomMap[room.name] = repairs.map((e) => e.id);
+    },
+
+    priorityMeleeSentry(room: any): any {
+        // Team combat runs before StationTower. Use the same tick-local patient for both
+        // paths so an earlier attack intent cannot consume the sentry's healing towers.
+        const defense = global.MeleeDefense;
+        if (!defense?.enabled?.(room)) return;
+        if (room._towerSentryPatient?.tick !== Game.time) {
+            // A healthy sentry exposed to fire needs a heal intent now, rather
+            // than a reaction after the first volley has already resolved.
+            let creep = defense.exposedSentry?.(room);
+            const gameAny: any = Game;
+            if (!creep && gameAny._injuredRoomTick?.[room.name] === Game.time) {
+                creep = room.find(FIND_MY_CREEPS, {
+                    filter: (c: any) => !c.spawning && c.hits < c.hitsMax
+                        && defense.isSentry?.(c),
+                }).minBy((c: any) => c.hits / c.hitsMax);
+            }
+            room._towerSentryPatient = { tick: Game.time, creep };
+        }
+        return room._towerSentryPatient.creep;
     },
 
     /** 每 tick 入口：战斗/维修。 */
-    exec(room: Room): void {
+    exec(room: any): void {
+        const meleeDefense = typeof global !== "undefined" ? global.MeleeDefense : undefined;
+        const meleeDefenseEnabled = meleeDefense?.enabled?.(room) === true;
+        const strictMeleeTowerWindow = meleeDefenseEnabled || !!room._siege
+            || !!global.StationDefense?.specialConfig?.(room)?.safeZone
+            || !!Memory.crossShardGarrisons?.[room.name]?.active;
+        if (!strictMeleeTowerWindow) delete room._meleeDefenseFocus;
         // Keep peaceful repair pacing (tower energy), separate from combat detection.
         const maintenanceTick = !pro.lastUpdateMap[room.name] || pro.lastUpdateMap[room.name] <= 0;
-        const scanTick = global.taskDispatchThrottle === false || maintenanceTick;
-        const hostileSnapshot = scanTick ? room.getHostileCreeps() : undefined;
+        const gameAny: any = Game;
+        const liveInjuredMark = gameAny._injuredRoomTick && gameAny._injuredRoomTick[room.name] === Game.time;
+        const towerReady = (tower: any): boolean => !tower._used && (!tower.store
+            || (tower.store[RESOURCE_ENERGY] || 0) >= 10);
+        // Local sentries depend on towers, unlike the self-healing garrison. Treat them
+        // before making any fire/repair decision, including the first tick after combat.
+        // ManagerCreeps already provides this mark, so idle rooms incur no new scan.
+        const localSentry = meleeDefenseEnabled && pro.priorityMeleeSentry(room);
+        // A marked defender needs an immediate hostile scan even on a
+        // throttled shard; peaceful rooms keep the normal cadence.
+        const scanTick = global.taskDispatchThrottle === false || maintenanceTick
+            || !!room._siege || !!localSentry || !!room._defenseHits || (strictMeleeTowerWindow && liveInjuredMark);
+        let hostiles: any = scanTick ? room.getHostileCreeps() : undefined;
         if (global.taskDispatchThrottle === false || (Game.time + room.hashCode()) % SAFE_MODE_CHECK_INTERVAL == 0) {
-            StationDefense.checkSafeMode(room, hostileSnapshot);
+            StationDefense.checkSafeMode(room, hostiles);
         }
         if (scanTick) {
-            let hostiles: any[] = hostileSnapshot || [];
+            if (hostiles.length) room._towerCombatTick = Game.time;
             if (maintenanceTick) pro.lastUpdateMap[room.name] = TOWER_SCAN_INTERVAL;
             if (global.WarDefenseCore && isCpuFeatureEnabled("combat")) WarDefenseCore.checkNeedDefense(room, hostiles);
+            if (localSentry) {
+                if (hostiles.length) pro.lastHostileTimeMap[room.name] = Game.time;
+                delete room._meleeDefenseFocus;
+                room._meleeDefenseHealTick = Game.time;
+                for (const tower of room.tower) if (towerReady(tower)) tower.heal(localSentry);
+                pro.lastUpdateMap[room.name] = 0; // Recheck immediately, even after a full heal.
+                return;
+            }
+            // Peaceful fast path: no hostiles and no melee-defense/siege window.
+            // Skip all combat targeting closures and maps; only heal injured
+            // creeps on the existing cadence and service maintenance repairs.
+            if (!hostiles.length && !strictMeleeTowerWindow) {
+                let injured: any = undefined;
+                const injuredMark = gameAny._injuredRoomTick && gameAny._injuredRoomTick[room.name];
+                if (injuredMark == Game.time || (pro.lastHostileTimeMap[room.name] || 0) + PEACEFUL_HEAL_WINDOW > Game.time) {
+                    const damaged = room.find(FIND_MY_CREEPS, { filter: (e: any) => e.hits < e.hitsMax })
+                        .concat(room.find(FIND_MY_POWER_CREEPS, { filter: (e: any) => e.hits < e.hitsMax }) as any);
+                    injured = damaged.minBy((e: any) => e.hits / e.hitsMax);
+                }
+                for (const tower of room.tower) {
+                    if (tower._used) continue;
+                    if (injured) {
+                        if (towerReady(tower)) tower.heal(injured);
+                        pro.lastUpdateMap[room.name] = 1;
+                        continue;
+                    }
+                    if (!maintenanceTick) continue;
+                    if (!pro.needRepairsRoomMap[room.name]) pro.needRepairsRoomMap[room.name] = [];
+                    let id = pro.towerRepairMap[tower.id] = pro.towerRepairMap[tower.id] || pro.needRepairsRoomMap[room.name].shift();
+                    let target: any = Game.getObjectById(id as any);
+                    if (!target || target.hits / target.hitsMax > 0.9) {
+                        id = pro.towerRepairMap[tower.id] = pro.needRepairsRoomMap[room.name].shift();
+                        target = Game.getObjectById(id as any);
+                    }
+                    if (target) {
+                        tower.repair(target);
+                        pro.lastUpdateMap[room.name] = 3 + PEACEFUL_REPAIR_EXTRA;
+                    }
+                }
+                pro.lastUpdateMap[room.name] -= 1;
+                return;
+            }
             if (hostiles.length) {
                 pro.lastUpdateMap[room.name] = 0;
                 hostiles = hostiles.slice().sort((a: any, b: any) =>
@@ -125,47 +208,96 @@ const pro = {
             // 外矿战斗全部发生在**外矿房**，主房的 lastHostileTimeMap 永远不会
             // 被打上，于是带伤从外矿回城的 keeper / 防守爬 / 搬运爬一只都奶不到。
             // 现在改用 ManagerCreeps.init 每 tick 在遍历 Game.creeps 时顺手打好的
-            // Game._injuredRoomTick[房名]：只有房里真的站着受伤的爬时才扫，
-            // 和平房依旧一次都不扫，而且对伤害来源完全免疫。
-            const gameAny = Game as any;
+            // Game._injuredRoomTick[房名]：只有房里真的站着受伤的爬时才做这两次
+            // 带 filter 的全房 find，和平房依旧一次都不扫，而且对伤害来源完全免疫。
             const injuredMark = gameAny._injuredRoomTick && gameAny._injuredRoomTick[room.name];
-            if (!hostiles.length
+            const squadAid = hostiles.length && !room.controller?.safeMode
+                ? global.CrossShardGarrison?.towerAssist?.(room) : undefined;
+            let healDuty: Set<any> | undefined;
+            if (squadAid?.patient && squadAid.deficit > 0) {
+                healDuty = new Set();
+                const patient = squadAid.patient;
+                let remaining = squadAid.deficit;
+                const towers = room.tower.filter(towerReady)
+                    .map((tower: any) => ({ tower, heal: towerHealAt(tower, patient) }))
+                    .sort((a: any, b: any) => b.heal - a.heal);
+                for (const { tower, heal } of towers) {
+                    if (remaining <= 0) break;
+                    if (!(heal > 0)) continue;
+                    healDuty.add(tower);
+                    remaining -= heal;
+                }
+            }
+            const urgentMeleeCombatHeal = strictMeleeTowerWindow && hostiles.length
+                && injuredMark === Game.time && !squadAid;
+            if ((!hostiles.length
                 && (injuredMark == Game.time
-                    || (pro.lastHostileTimeMap[room.name] || 0) + PEACEFUL_HEAL_WINDOW > Game.time)) {
-                const damaged = room.find(FIND_MY_CREEPS, { filter: (e: any) => e.hits < e.hitsMax })
-                    .concat(room.find(FIND_MY_POWER_CREEPS, { filter: (e: any) => e.hits < e.hitsMax }) as any) as any[];
-                injured = (damaged as any[]).minBy((e: any) => e.hits / e.hitsMax);
+                    || (pro.lastHostileTimeMap[room.name] || 0) + PEACEFUL_HEAL_WINDOW > Game.time))
+                || urgentMeleeCombatHeal) {
+                let damaged: any[] = room.find(FIND_MY_CREEPS, { filter: (e: any) => e.hits < e.hitsMax })
+                    .concat(room.find(FIND_MY_POWER_CREEPS, { filter: (e: any) => e.hits < e.hitsMax }) as any);
+                if (urgentMeleeCombatHeal) {
+                    const isGarrisoned = (creep: any): boolean => {
+                        const memory = creep.memory || {};
+                        return memory.garrisonRoom === room.name
+                            || (memory.tasks || []).some((task: any) => task?.taskName === "crossShardGarrison"
+                                && (task.garrisonRoom || task.roomName) === room.name);
+                    };
+                    const defenders = damaged.filter(isGarrisoned);
+                    if (defenders.length) damaged = defenders;
+                }
+                injured = damaged.minBy((e: any) => e.hits / e.hitsMax);
             }
 
             if (!lastAttackCreepMap[room.name]) lastAttackCreepMap[room.name] = {};
-            // 优先打奶妈：奶妈不死，坦克被奶住永远打不掉。对整个房间只找一次。
-            // ⚠️ 但必须加一道**打不打得穿**的闸（2026-11-25 shard2 E56S29）：
+            // 优先打奶妈：奶妈不死，坦克被奶住永远打不掉。对整个房间只找一次，
+            // 避免每座塔重复 find。
+            //
+            // ⚠️ 但「优先打奶妈」必须加一道**打不打得穿**的闸（2026-11-25 shard2 E56S29）：
             // 那只 Invader 带 25 个 HEAL（自愈 300 血/tick），而该房只有 1 座塔、
-            // 交战距离 21~30 格 ⇒ 每 tick 150 伤 ⇒ 永远打不死。原实现无条件把
-            // 每一发都喂给它，旁边小队一滴血不掉，把本房 4 只爬打到带伤。
-            // 只统计**本 tick 真的能开火**的塔：塔里至少 10 能量且没被占用。
-            const towerReady = (tower: any): boolean => !tower._used && (!tower.store
-                || (tower.store[RESOURCE_ENERGY] || 0) >= 10);
-            const strictW31TowerWindow = isHardenedDefenseRoom(room);
+            // 交战距离 21~30 格 ⇒ 每 tick 150 伤 ⇒ **永远打不死**。原实现无条件把
+            // 每一发都喂给它，旁边 2-ATTACK+3-RANGED 的小队成员一滴血不掉，把本房
+            // 4 只爬打到带伤。先在「打得死」的目标里选，一个都没有才退回老逻辑。
+            // 只统计**本 tick 真的能开火**的塔：塔里至少 10 能量，且没有被本 tick
+            // 被别的逻辑占用。空塔的 getDamageTo 会把“打得穿”算成假。
+            const meleeDamageCache = meleeDefenseEnabled && typeof meleeDefense?.damageOn === "function" ? new Map() : null;
+            const meleeDamageOn = (creep: any): number => {
+                if (!meleeDamageCache) return 0;
+                if (!meleeDamageCache.has(creep)) {
+                    const raw = meleeDefense.damageOn(room, creep);
+                    meleeDamageCache.set(creep, Number.isFinite(raw) && raw > 0 ? raw : 0);
+                }
+                return meleeDamageCache.get(creep);
+            };
+            const rawTowerDmgOn = (creep: any): number => room.tower.reduce((sum: number, tower: any) =>
+                sum + (towerReady(tower) && !healDuty?.has(tower) && tower.getDamageTo ? tower.getDamageTo(creep) : 0), 0);
+            // Every owned room faces boosted armor, even without a sentry plan.
+            // Apply TOUGH once to the combined volley, and reuse it for probes.
+            const damage: Map<any, number> | null = hostiles.length ? new Map() : null;
             const towerDmgOn = (creep: any): number => {
-                const raw = room.tower.reduce((sum: number, tower: any) =>
-                    sum + (towerReady(tower) && tower.getDamageTo ? tower.getDamageTo(creep) : 0), 0);
-                return strictW31TowerWindow ? w31DamageAfterTough(creep, raw) : raw;
+                if (!damage!.has(creep)) {
+                    const raw = rawTowerDmgOn(creep) + meleeDamageOn(creep)
+                        + (room._defenseHits?.get(creep) || 0);
+                    damage!.set(creep, WarDamageCal.afterTough(creep, raw));
+                }
+                return damage!.get(creep)!;
             };
             const selfHealOf = (creep: any): number => creep.getActiveBodyparts(HEAL) > 0
-                ? (creep.possibleHealDamage ? creep.possibleHealDamage(1, false) : creep.getActiveBodyparts(HEAL) * 12)
+                ? (creep.possibleHealDamage ? creep.possibleHealDamage(1, false, true) : creep.getActiveBodyparts(HEAL) * 12)
                 : 0;
             const healRange = (a: any, b: any): number => Math.max(Math.abs(a.pos.x - b.pos.x), Math.abs(a.pos.y - b.pos.y));
             // 有效自愈 = 自己的 HEAL + 敌对奶妈能提供的上限治疗：
             //   贴身 = direct heal（12/part），2~3 格 = ranged heal（4/part）。
-            // 之前只算贴身奶妈，3 格外的 ranged heal 被漏掉。
+            // 之前只算贴身的奶妈，3 格外的 ranged heal 被漏掉；五只 hydralisk
+            // 互相贴身奶时，单塔 570 伤看似 > 自愈，实际每 tick 被奶回去 576。
             const effectiveHeal = (creep: any): number => {
                 let heal = selfHealOf(creep);
                 for (const h of hostiles as any[]) {
                     if (h === creep || h.getActiveBodyparts(HEAL) <= 0) continue;
                     const range = healRange(h, creep);
                     if (range <= 1) heal += selfHealOf(h);
-                    else if (range <= 3) heal += h.possibleHealDamage ? h.possibleHealDamage(3, true) : h.getActiveBodyparts(HEAL) * 4;
+                    else if (range <= 3) heal += h.possibleHealDamage
+                        ? h.possibleHealDamage(3, true, true) : h.getActiveBodyparts(HEAL) * 4;
                 }
                 return heal;
             };
@@ -179,14 +311,14 @@ const pro = {
             };
             const totalTowerEnergy = room.tower.reduce((sum: number, tower: any) =>
                 sum + (tower.store ? (tower.store[RESOURCE_ENERGY] || 0) : Infinity), 0);
-            const safeMode = !!(room.controller && (room.controller.safeMode as number) > 0);
+            const safeMode = !!(room.controller && room.controller.safeMode > 0);
             let healer = hostiles.length ? hostiles.find((e: any) => e.getActiveBodyparts(HEAL) > 0) : undefined;
-            // 用户 2026-12-07（E53S21）：先打**落单的** —— 3 格内没有敌对奶妈支援、
-            // 且塔能破防的那只。两只大 healer 互相奶能拖很久，先点掉单独行动的 DPS，
-            // 粘性集火/优先奶妈只用于没有落单目标时。
+            // 用户 2026-12-07（E53S21）：先打**落单的**——3 格内没有敌对奶妈支援、
+            // 且塔能破防的那只。两只大 healer 互相奶能拖很久，先点掉单独行动的
+            // DPS 才不会被它一直输出；粘性集火/优先奶妈只用于没有落单目标时。
             const supported = (creep: any): boolean => hostiles.some((h: any) => h !== creep
                 && h.getActiveBodyparts(HEAL) > 0 && healRange(h, creep) <= 3);
-            const isolated = !safeMode && !strictW31TowerWindow
+            const isolated = !safeMode && !strictMeleeTowerWindow
                 ? hostiles.filter((c: any) => !supported(c) && canBreak(c))
                     .sort((a: any, b: any) => (threatOf(b) - threatOf(a)) || (a.hits - b.hits)
                         || String(a.id).localeCompare(String(b.id)))
@@ -196,45 +328,64 @@ const pro = {
             let focus: any = undefined;
             let holdFire = false;
             if (safeMode) {
-                // Safe Mode 期间敌人打不动我们，塔也不必烧电。
+                // Safe Mode 期间敌人打不动我们，塔也不必烧电；
+                // 等 sf 结束/我方小队接战后再恢复。
                 holdFire = true;
             } else if (healer && !canBreak(healer)) {
                 healer = undefined; // 打不穿的奶妈不是目标
             }
-            if (!holdFire && isolated.length) {
+            const previousMeleeTarget = strictMeleeTowerWindow && lastAttackCreepMap[room.name]
+                && hostiles.find((h: any) => h.id === lastAttackCreepMap[room.name].id);
+            // Finish an exposed frontliner before a supported backline
+            // healer. Require the kill even if every reachable heal lands.
+            const finish = !holdFire && (meleeDamageCache || room._defenseHits) && !injured && hostiles
+                .filter((c: any) => (meleeDamageOn(c) > 0 || room._defenseHits?.has(c))
+                    && towerDmgOn(c) >= c.hits + effectiveHeal(c))
+                .sort((a: any, b: any) => threatOf(b) - threatOf(a) || a.hits - b.hits)[0];
+            if (finish) {
+                focus = finish;
+            } else if (!holdFire && strictMeleeTowerWindow && previousMeleeTarget
+                && towerDmgOn(previousMeleeTarget) > 0 && canBreak(previousMeleeTarget)) {
+                // Keep a focus that remains breakable, rather than
+                // splitting a still-profitable volley as health rankings move.
+                focus = previousMeleeTarget;
+            } else if (!holdFire && isolated.length) {
                 // 粘性目标本身就在落单名单里时保持集火（不逐 tick 重排）；
                 // 只有它不再是落单目标（例如两只 healer 互相奶）才换。
                 focus = lastSticky && isolated.includes(lastSticky) ? lastSticky : isolated[0];
             } else if (!holdFire && healer) {
                 focus = healer;
             } else if (!holdFire && hostiles.length) {
-                // 用户 2026-12-04：打 Invader 不许每 tick 换目标 —— 上一 tick 的
-                // 目标还活着、仍打得到、且能破防（或全是 Invader）就集火到死。
-                const sticky = !strictW31TowerWindow && lastAttackCreepMap[room.name]
+                // 用户 2026-12-04（投到正常房，如 E41S29）：打 Invader 不许每 tick
+                // 换目标 —— 上一 tick 集火的目标还活着、仍打得到、且**能破防**
+                // 就一直集火到死，不重新排序。
+                // 用户 2026-12-09：伤害 < 回复（打不穿）就不要一直打，停火省电。
+                const sticky = !strictMeleeTowerWindow && lastAttackCreepMap[room.name]
                     && hostiles.find((h: any) => h.id === lastAttackCreepMap[room.name].id);
-                if (sticky && towerDmgOn(sticky) > 0
-                    && (canBreak(sticky) || hostiles.every((c: any) => c.owner && c.owner.username == "Invader"))) {
+                if (sticky && towerDmgOn(sticky) > 0 && canBreak(sticky)) {
                     focus = sticky;
                 } else {
-                    // 没有可击穿的奶妈：先打「正在伤害我们」的那只，威胁相同先补刀残血。
+                    // 没有（可击穿的）奶妈：先打「正在伤害我们」的那只，威胁相同时先补刀残血的。
                     focus = hostiles.filter(canBreak)
                         .sort((a: any, b: any) => (threatOf(b) - threatOf(a)) || (a.hits - b.hits)).head();
                 }
                 if (!focus) {
-                    // 全目标打不穿：
+                    // 全目标都打不穿：
                     // · NPC 治疗免费可预测 ⇒ 停火省电；
-                    // · 玩家部队治疗切换不完美 ⇒ 每 10 tick 换目标试探。
+                    // · 玩家部队的治疗目标切换不一定完美 ⇒ 每 10 tick 换一个
+                    //   目标试探；如果上次试探的目标确实掉了血，下一 tick 继续
+                    //   追打（说明治疗没跟上），否则回到轮换。
                     const last = lastAttackCreepMap[room.name];
                     const lastTarget = last && hostiles.find((h: any) => h.id === last.id);
                     if (lastTarget && last.hits > lastTarget.hits) {
+                        // 上一 tick 确实掉血 = 实际伤害压过了治疗，继续追打；
+                        // 否则打不穿就停火（NPC 与玩家一样，用户 2026-12-09）。
                         focus = lastTarget;
-                    } else if (hostiles.every((c: any) => c.owner && c.owner.username == "Invader")) {
-                        // 用户 2026-12-03：打 Invader 不要停火休息 —— 打不穿也持续集火。
-                        focus = hostiles.filter((c: any) => towerDmgOn(c) > 0)
-                            .sort((a: any, b: any) => effectiveHeal(a) - effectiveHeal(b)
-                                || a.hits - b.hits || String(a.id).localeCompare(String(b.id))).head();
-                    } else if (!hostiles.every(isNpc) && hostiles.length > 1
-                        && !strictW31TowerWindow
+                    } else if (!hostiles.every(isNpc)
+                        && hostiles.length > 1
+                        // Strict melee-defense rooms use their measured window,
+                        // not this every-ten-tick generic rotation.
+                        && !strictMeleeTowerWindow
                         && totalTowerEnergy >= TOWER_PROBE_ENERGY_FLOOR
                         && Game.time % TOWER_PROBE_INTERVAL === 0) {
                         const ordered = hostiles.slice().sort((a: any, b: any) =>
@@ -245,37 +396,50 @@ const pro = {
                 }
             }
 
-            // 特殊防守房用下面的实测窗口，不走通用的每 10 tick 轮换。
-            const squadFocus = hostiles.length && global.CrossShardGarrison?.towerFocus?.(room);
-            if (squadFocus && hostiles.includes(squadFocus)) {
+            // Strict melee-defense rooms use a measured window below, not the
+            // generic every-ten-tick guess. Urgent healing remains first.
+            // 用户 2026-12-09：打不穿（塔伤 ≤ 回复）就停火；只有实测掉血
+            // 才继续追打，不再无限消耗。
+
+            // The opt-in cross-shard garrison scores the same target for all
+            // RA defenders. Join that volley instead of splitting tower fire.
+            const squadFocus = hostiles.length && typeof global !== "undefined" && global.CrossShardGarrison?.towerFocus?.(room);
+            if (!safeMode && !finish && squadFocus && hostiles.includes(squadFocus)) {
                 // A W31 garrison focus is a preference, not permission to
-                // override Safe Mode or a target the towers cannot break.
-                if (!strictW31TowerWindow || (!safeMode && (canBreak(squadFocus)
+                // override Safe Mode or a target the towers cannot break. If
+                // it is breakable, join the squad; otherwise retain any
+                // already-proven tower focus (or keep fire held).
+                if (!strictMeleeTowerWindow || (!safeMode && (canBreak(squadFocus)
                     || (totalTowerEnergy >= 10 && global.CrossShardGarrison?.towerFocusIsBreakable?.(room, squadFocus))))) {
                     focus = squadFocus;
                     holdFire = false;
                 }
             }
 
+            // Do not spend a discretionary probe when the gate is about to fall.
+            const criticalGate = room._siege?.targets?.some((t: any) => t.damage && t.ttl < 30);
             let probeMode: string | undefined;
             let measuredShots = 0;
-            if (strictW31TowerWindow) {
-                if (safeMode || !hostiles.length) delete w31Volley[room.name];
+            if (strictMeleeTowerWindow) {
+                if (safeMode || !hostiles.length) delete meleeDefenseVolley[room.name];
                 else if (!injured && !focus) {
-                    const state = (w31Volley[room.name] ||= {});
+                    const state = (meleeDefenseVolley[room.name] ||= {});
                     const readyWith = (reserve: number): boolean => room.tower.filter((t: any) => towerReady(t)
                         && (t.store?.[RESOURCE_ENERGY] || 0) >= reserve).length >= 2;
                     const last = state.lastShot;
                     const observed = last?.tick === Game.time - 1
-                        && hostiles.find((c: any) => c.id === last.id && c.hits < last.hits);
-                    if (observed && readyWith(W31_FOLLOW_RESERVE)
-                        && (!squadFocus || observed === squadFocus) && towerDmgOn(observed) > selfHealOf(observed)) {
+                        && hostiles.find((c: any) => c.id === last.id && c.hits < last.hits && !isNpc(c));
+                    if (observed && readyWith(MELEE_FOLLOW_RESERVE)
+                        && (!squadFocus || observed === squadFocus)) {
                         focus = observed;
                         probeMode = "follow";
-                    } else if (readyWith(W31_PROBE_RESERVE)
-                        && (Game.time + room.hashCode()) % W31_PROBE_INTERVAL === 0) {
-                        // Probe only if a TOUGH-adjusted volley beats the target's self-heal.
-                        const possible = hostiles.filter((c: any) => !isNpc(c) && towerDmgOn(c) > selfHealOf(c)
+                    } else if (!criticalGate && readyWith(MELEE_PROBE_RESERVE)
+                        && (Game.time + room.hashCode()) % MELEE_PROBE_INTERVAL === 0) {
+                        // Probe against the target's own heal only. Enemy
+                        // support can make the normal model pessimistic even
+                        // when this measured volley can still realize damage.
+                        const possible = hostiles.filter((c: any) => !isNpc(c)
+                            && towerDmgOn(c) > selfHealOf(c)
                             && (!squadFocus || c === squadFocus))
                             .sort((a: any, b: any) => (towerDmgOn(b) - selfHealOf(b)) - (towerDmgOn(a) - selfHealOf(a))
                                 || a.hits - b.hits || String(a.id).localeCompare(String(b.id)));
@@ -285,31 +449,23 @@ const pro = {
                             probeMode = "probe";
                         }
                     }
-                    // 用户 2026-12-03：被打时不要停火 —— 打不穿也持续消耗，
-                    // 优先追上一 tick 确实掉血的目标，否则打治疗最弱/残血的。
-                    if (!focus) {
-                        const last = state.lastShot;
-                        const observed = last && last.tick === Game.time - 1
-                            && hostiles.find((c: any) => c.id === last.id && c.hits < last.hits);
-                        if (observed) {
-                            focus = observed;
-                            probeMode = "follow";
-                        } else {
-                            const attritable = hostiles.filter((c: any) => !isNpc(c))
-                                .sort((a: any, b: any) => effectiveHeal(a) - effectiveHeal(b)
-                                    || a.hits - b.hits || String(a.id).localeCompare(String(b.id)));
-                            if (attritable.length) {
-                                focus = attritable[0];
-                                probeMode = "attrite";
-                            }
-                        }
-                    }
+                    // Only a fresh probe whose HP actually fell is followed;
+                    // a zero-loss probe waits for the next 25-tick window.
                 }
             }
 
+            if (strictMeleeTowerWindow) {
+                if (!safeMode && !injured && focus) room._meleeDefenseFocus = focus;
+                else delete room._meleeDefenseFocus;
+            }
+
             room.tower.filter((e: any) => !e._used).forEach((tower: any) => {
+                if (healDuty?.has(tower)) {
+                    tower.heal(squadAid.patient);
+                    return;
+                }
                 if (injured) {
-                    tower.heal(injured);
+                    if (!strictMeleeTowerWindow || towerReady(tower)) tower.heal(injured);
                     pro.lastUpdateMap[room.name] = 1;
                     return;
                 }
@@ -319,8 +475,11 @@ const pro = {
                         const ret = tower.attack(focus);
                         if (probeMode && ret === 0) measuredShots++;
                         lastAttackCreepMap[room.name] = focus;
+                    } else if (towerReady(tower) && typeof global !== "undefined" && global.StationSiege?.towerRepair(room, tower)) {
+                        return;
                     } else if (holdFire) {
-                        // 打不穿：留着电，等目标走进 ≤5 格、奶妈离开，或 garrison 合火。
+                        // 打不穿：留着电，等目标进入 ≤5 格（600 伤）或奶妈离开，
+                        // 或 garrison 的 squadFocus 把多只爬的火力合起来。
                     }
                     return;
                 }
@@ -335,26 +494,32 @@ const pro = {
                 }
                 if (target) {
                     tower.repair(target);
+                    // HelperVisual.commonText(tower.room.name,target.hits/target.hitsMax,target)
                     // Peaceful repairs do not need to run every tick. Hostile
                     // rooms set the interval back to zero above.
-                    pro.lastUpdateMap[room.name] = 3;
+                    pro.lastUpdateMap[room.name] = 3 + PEACEFUL_REPAIR_EXTRA;
                 }
             });
             if (probeMode && measuredShots > 0) {
-                const state = (w31Volley[room.name] ||= {});
-                state.lastShot = { tick: Game.time, id: focus!.id, hits: focus!.hits };
+                const state = (meleeDefenseVolley[room.name] ||= {});
+                state.lastShot = { tick: Game.time, id: focus.id, hits: focus.hits };
                 if (probeMode === "probe") state.previousProbe = focus.id;
             }
         }
         pro.lastUpdateMap[room.name] -= 1;
     },
 
-    /** 房间当前是否有 Invader 活体（有敌时塔优先补能）。 */
-    invaderThreat(room: Room): boolean {
+    /** 房间当前是否有 Invader 活体（用户 2026-11-26：有敌时塔优先补能）。 */
+    invaderThreat(room: any): boolean {
         if (!room) return false;
-        if (global.CrossShardGarrison?.towerSupplyUrgent?.(room)) return true;
-        const hostiles = room.getHostileCreeps ? room.getHostileCreeps() : room.find(FIND_HOSTILE_CREEPS);
-        return (hostiles || []).some((c: any) => c && c.owner && c.owner.username == "Invader");
+        if (typeof global !== "undefined" && global.CrossShardGarrison?.towerSupplyUrgent?.(room)) return true;
+        const hostiles = room.getHostileCreeps
+            ? room.getHostileCreeps() : room.find(FIND_HOSTILE_CREEPS);
+        // A scout alone must not preempt hive logistics. Reuse the same
+        // emergency delivery pipeline for armed players and their support.
+        return (hostiles || []).some((c: any) => c?.owner && (c.owner.username === "Invader"
+            || c.owner.username !== "Source Keeper" && !c.spawning && c.body?.some((p: any) =>
+                p.hits > 0 && (p.type === "attack" || p.type === "ranged_attack" || p.type === "heal"))));
     },
 
     /** 给电量不足的塔生成补能任务（每塔一条 fillRes）。 */

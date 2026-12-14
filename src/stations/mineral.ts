@@ -134,16 +134,18 @@ const pro = {
         // 「便宜」时才停采（缺价默认采，有矿就采）。
         let mineralPrice = Number(StrategyMarketPrice
             && StrategyMarketPrice.getResTypeHistory(resType)) || 0;
-        const hist: any[] = (StrategyMarketPrice && StrategyMarketPrice.getHistory
+        const hist: any = (StrategyMarketPrice && StrategyMarketPrice.getHistory
             ? StrategyMarketPrice.getHistory(resType) : []) || [];
         let tw = 0;
         let tv = 0;
-        hist.forEach(e => {
-            if (!e || !(e.avgPrice > 0)) return;
-            const v = Math.max(1, e.volume || 0);
-            tw += e.avgPrice * v;
-            tv += v;
-        });
+        if (Array.isArray(hist)) {
+            hist.forEach((e: any) => {
+                if (!e || !(e.avgPrice > 0)) return;
+                const v = Math.max(1, e.volume || 0);
+                tw += e.avgPrice * v;
+                tv += v;
+            });
+        }
         mineralPrice = Math.max(mineralPrice, tv > 0 ? tw / tv : 0);
         const mine = energyPrice <= 0 || mineralPrice > energyPrice / 2;
         const custom = Memory.mineralSettings && Memory.mineralSettings[resType];

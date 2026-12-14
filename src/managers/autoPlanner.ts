@@ -296,7 +296,7 @@ const managerAutoPlanner = {
         if (roomAny._constructIntents && roomAny._constructIntents[intentKey]) return false;
         if ((roomAny._construct_builed || 0) >= (roomAny._blueprintTierSiteCeiling ?? Infinity)) return false;
         if (struct === STRUCTURE_ROAD && managerAutoPlanner.roadWorkTiles(room).has(pos.y * 50 + pos.x)) return false;
-        if ((room.constructionSite as any).length + (roomAny._construct_builed || 0) < SITE_LIMIT) {
+        if ((room.constructionSite as any).length + (roomAny._construct_builed || 0) < SITE_LIMIT || roomAny._recoveryPlacement) {
             const head = pos.lookFor(LOOK_STRUCTURES).filter((e: any) => e.structureType == struct).head();
             const site = pos.lookFor(LOOK_CONSTRUCTION_SITES).filter((e: any) => e.structureType == struct).head();
             if (!head && !site) {
@@ -542,15 +542,28 @@ const managerAutoPlanner = {
         const start = roomAny._construct_builed || 0;
         const gameAny = Game as any;
         const used = gameAny._blueprintTierSiteCount ?? (gameAny._blueprintTierSiteCount = Object.keys(Game.constructionSites || {}).length);
-        const budget = Math.min(100 - used, SITE_LIMIT - sites.length - start);
+        const recovery = (room.level as number) >= 6 && (!room.spawn?.length || !room.storage || !room.terminal);
+        const backlog = recovery && sites.length + start >= 10;
+        // A full queue of extensions must never exclude the first storage
+        // or terminal. Only missing core sites can exceed this room's quota.
+        const budget = Math.min((global.MAX_CONSTRUCTION_SITES || 100) - used,
+            backlog ? 3 : 10 - sites.length - start);
         if (budget <= 0) return { state: "queued", placed: 0 };
-        const priority = ["spawn", "extension", "tower", "storage", "container", "link", "terminal", "extractor",
-            "lab", "factory", "observer", "powerSpawn", "nuker", "road"];
+        const priority = backlog ? ["spawn", "extension", "terminal", "storage", "tower"]
+            : recovery ? ["spawn", "extension", "terminal", "storage", "tower", "container", "link",
+                "extractor", "lab", "factory", "observer", "powerSpawn", "nuker", "road"]
+            : ["spawn", "extension", "tower", "storage", "container", "link", "terminal", "extractor",
+                "lab", "factory", "observer", "powerSpawn", "nuker", "road"];
         let pending = false;
         let queued = false;
+        if (backlog) roomAny._recoveryPlacement = true;
         roomAny._blueprintTierSiteCeiling = start + budget;
         try {
             for (const type of priority) {
+                if (recovery && type !== "spawn" && !room.find(FIND_MY_SPAWNS).length) {
+                    queued = true;
+                    break;
+                }
                 // Keep low-RCL bootstrap focus on the first spawn until it has been built.
                 if (type === "extension" && !room.find(FIND_MY_SPAWNS).length) {
                     queued = !!map.spawn;
@@ -579,7 +592,10 @@ const managerAutoPlanner = {
                 if (missing <= 0) continue;
                 const before = roomAny._construct_builed || 0;
                 if (before - start >= budget) { queued = true; break; }
-                managerAutoPlanner.tryCreateStructs(room, map, type);
+                const cap = backlog && type === "extension" ? Math.min(limit, (room.extension?.length || 0) + 5)
+                    : backlog && type === "tower" ? 1 : limit;
+                if (backlog && existing.length >= cap) continue;
+                managerAutoPlanner.tryCreateStructs(room, map, type, cap);
                 const added = (roomAny._construct_builed || 0) - before;
                 if (added < missing) {
                     if (added || (roomAny._construct_builed || 0) - start >= budget) queued = true;
@@ -588,10 +604,11 @@ const managerAutoPlanner = {
             }
         } finally {
             delete roomAny._blueprintTierSiteCeiling;
+            if (backlog) delete roomAny._recoveryPlacement;
             gameAny._blueprintTierSiteCount += (roomAny._construct_builed || 0) - start;
         }
         const placed = (roomAny._construct_builed || 0) - start;
-        return { placed, state: queued ? "queued" : pending ? "blocked" : "complete" };
+        return { placed, state: queued || backlog ? "queued" : pending ? "blocked" : "complete" };
     },
 
     /** 高等级房例行扩建：extension 缺口优先，其次道路检查与其余建筑。 */

@@ -22,7 +22,6 @@
  * 寻路与 deletePathInRoom 接口。未启用项（move / findClosestByPath / flee / autoVisual）保留空实现。
  */
 
-import { HARDENED_DEFENSE_ROOM } from "../config/rooms";
 
 /***************************************
  *  模块参数
@@ -553,9 +552,9 @@ function checkRoom(room: any, path: any, startIdx: any): boolean {
     return true;
 }
 
-/** 特殊防守房里被禁止推拉的平民（W31N51 的 safeZone 逻辑在 StationDefense 里）。 */
-function lockedW31Civilian(creep: any): any {
-    return creep.room?.name === HARDENED_DEFENSE_ROOM && global.StationDefense?.isCivilianMoveRestricted?.(creep);
+/** 被禁止推拉的平民（safeZone 逻辑在 StationDefense 里，不再限定单房）。 */
+function lockedCivilian(creep: any): any {
+    return global.StationDefense?.isCivilianMoveRestricted?.(creep);
 }
 
 /**
@@ -576,7 +575,7 @@ function trySwap(creep: any, pos: any, bypassHostileCreeps: any, ignoreCreeps: a
             if (c.my) {
                 // originMove 绕过了 Creep 的公共占位检查；不能把有任务的平民先推走。
                 // 本 tick 已被核弹撤离接管的单位也不许被推（v0.78.580）。
-                if (c._nukeEvacHandled === Game.time || c.memory.dontPullMe || lockedW31Civilian(c)) {
+                if (c._nukeEvacHandled === Game.time || c.memory.dontPullMe || lockedCivilian(c)) {
                     return ERR_INVALID_TARGET;
                 }
                 if (creepMoveCache[c.name] != Game.time && originMove.call(c, getDirection(pos, creep.pos)) == ERR_NO_BODYPART && creep.pull) {
@@ -661,12 +660,12 @@ function routeReduce(temp: any, item: any): any {
 
 /** 不可对穿的过路人判定（敌对、设了 dontPullMe、特殊房平民）。 */
 function bypassHostile(creep: any): boolean {
-    return !creep.my || creep.memory.dontPullMe || lockedW31Civilian(creep);
+    return !creep.my || creep.memory.dontPullMe || lockedCivilian(creep);
 }
 
 /** 不可对穿的自己人判定（自己人但设了 dontPullMe 或特殊房平民）。 */
 function bypassMy(creep: any): boolean {
-    return creep.my && (creep.memory.dontPullMe || lockedW31Civilian(creep));
+    return creep.my && (creep.memory.dontPullMe || lockedCivilian(creep));
 }
 
 let bypassRoomName: any, bypassCostMat: any, bypassIgnoreCondition: any, userCostCallback: any, costMat: any, route: any;
@@ -770,6 +769,10 @@ function findTemporalPath(creep: any, toPos: any, ops: any): boolean {
         route = route.reduce(routeReduce, { [creep.pos.roomName]: 1 });     // key in Object 比 Array.includes 快
         PathFinderOpts.roomCallback = bypassRoomCallbackWithRoute;
     } else {
+        // 同房目标的搜索范围固定在本房间：PathFinder 缺省 maxRooms=16，
+        // 而 roomCallback 对任何房间都有效 ⇒ 会解出「出房绕行再回来」的路线。
+        // 调用方显式传 maxRooms 时仍然尊重。
+        PathFinderOpts.maxRooms = PathFinderOpts.maxRooms || 1;
         PathFinderOpts.maxOps = ops.maxOps;
         PathFinderOpts.roomCallback = bypassRoomCallback;
     }
@@ -865,6 +868,9 @@ function findPath(fromPos: any, toPos: any, ops: any): any {
         route = route.reduce(routeReduce, { [fromPos.roomName]: 1 });   // key in Object 比 Array.includes 快
         PathFinderOpts.roomCallback = roomCallbackWithRoute;
     } else {
+        // 同上：同房目标的搜索范围固定在本房间。PathFinder 缺省 maxRooms=16，
+        // 而 roomCallback 对任何房间都有效 ⇒ 会解出「出房绕行再回来」的路线。
+        PathFinderOpts.maxRooms = PathFinderOpts.maxRooms || 1;
         PathFinderOpts.maxOps = ops.maxOps;
         PathFinderOpts.roomCallback = roomCallback;
     }

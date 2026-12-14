@@ -1,12 +1,49 @@
 /**
- * 防守站（原 modules/station_defense.js，global.StationDefense）——第 1 部分。
+ * 防守站（原 modules/station_defense.js，global.StationDefense）。
  *
- * 内容：修墙、核弹撤离/防护、特殊防守房（W31N51）的 safeZone 与警戒孵化白名单。
+ * 内容：修墙、核弹撤离/防护、特殊防守房（W31N51）的 safeZone 与警戒孵化白名单、
+ * 以及 W31 平民移动围栏（moveTo / move / pull 包装）。
  * 塔的集火/维修在 station_tower；战斗队伍在 war_* / team*。
- *
- * 本文件先落配置与判定函数，exec/update 等主流程分轮追加，全部完成前不挂载。
  */
-import { specialDefenseConfig, SpecialDefenseConfig } from "../config/rooms";
+import { SPECIAL_DEFENSE, specialDefenseConfig } from "../config/rooms";
+
+/**
+ * W31N51 外墙与核弹相关的补充配置（原 JS 模块内 SPECIAL_DEFENSE 的扩展字段，
+ * config/rooms.ts 的 SpecialDefenseConfig 暂未收录）。
+ */
+const PERIMETER_DEFENSE: {
+    [shard: string]: {
+        [roomName: string]: { perimeterHitBonus: number; perimeterTiles: Set<string> };
+    };
+} = {
+    shard2: {
+        W31N51: {
+            perimeterHitBonus: 10000000,
+            // Live perimeter gates; core building and controller covers
+            // are not perimeter, even when listed in structMap.rampart.
+            perimeterTiles: new Set(["31,31", "35,31", "36,31", "37,31", "45,28"]),
+        },
+    },
+};
+
+const mergedSpecialDefense: { [key: string]: any } = {};
+
+/** 取某房间的特殊防守配置（房间名或 Room 对象），合并外墙扩展字段。 */
+function specialDefense(room: any): any {
+    const roomName = typeof room === "string" ? room : room && room.name;
+    if (!roomName) return undefined;
+    const base: any = specialDefenseConfig(roomName);
+    if (!base) return undefined;
+    const shard = Game.shard && Game.shard.name;
+    const extra = shard && PERIMETER_DEFENSE[shard] && PERIMETER_DEFENSE[shard][roomName];
+    if (!extra) return base;
+    const key = shard + "/" + roomName;
+    return mergedSpecialDefense[key] || (mergedSpecialDefense[key] = Object.assign({}, base, extra));
+}
+
+function shardHasSpecialDefense(): boolean {
+    return !!(Game.shard && SPECIAL_DEFENSE[Game.shard.name]);
+}
 
 /**
  * 核弹落地前多少 tick 必须全员撤离（无视 rampart）。
@@ -17,12 +54,12 @@ const NUKE_EVAC_LEAD = 250;
 const NUKE_EVAC_GRACE = 3;
 /** 避难停靠点到 (25,25) 的距离上限：保证离每个出口至少 3 格。 */
 const NUKE_EVAC_PARK_RANGE = 21;
-/**
- * 引擎真实核弹伤害：中心格 10M、5×5 环 5M（保护目标 = 伤害 × 1.2，由
- * repairTargetForWall 叠加到 RCL 目标上；多弹叠在同一格时自动升到 24M/12M）。
- */
+/** 落点中心 10M，5x5 环 5M；同格多发伤害叠加，rampart 先吸收。 */
 const NUKE_DAMAGE_CENTER = 10000000;
 const NUKE_DAMAGE_RING = 5000000;
+// Covers up to 150k natural rampart decay during a full 50k-tick flight,
+// plus a margin. Keep the bonus separate from routine repair targets.
+const PERIMETER_NUKE_MARGIN = 200000;
 
 const SAFE_ZONE_ALERT_TICKS = 50;
 const SAFE_ZONE_ALERT_MEMORY = "_w31SafeZoneUntil";
@@ -33,36 +70,24 @@ const SAFE_ZONE_CIVILIAN_ROLES = new Set([
     "worker", "carrier", "upgrader", "harvester", "minRoomWorker",
     "outerHarvestEnergyCarrier", "harvestEnergyKeeper", "harvestEnergyOuterKeeper",
     "harvestMineralKeeper", "harvestMineralOuterKeeper", "reserver", "crossShardBuilder",
+    "outerOccupier", "crossTrade", "PBCarrier", "carrierDeposits", "harDeposits", "npcSalvage",
 ]);
 
 /** 警戒期允许孵化的角色（内部运营 + 防守/战斗队）。 */
 const SAFE_ZONE_ALERT_SPAWN_ROLES = new Set([
     "carrier", "worker",
     "team", "raL1", "raL2", "raL3", "raL4", "raL5",
-    "outerHarvestDefenser", "atk2", "heal2",
+    "outerHarvestDefenser", "meleeSentry", "atk2", "heal2",
 ]);
 
-const pro: any = {
-    stationName: "stationDefense",
-    SPECIAL_DEFENSE: undefined as any,
-    specialConfig: specialDefenseConfig,
-
-    /** 房间是否有带武装的敌对 creep（缓存到房间对象，按 tick 失效）。 */
-    armedHostiles(room: any): any[] {
-        if (!room) return [];
-        const cache = room._stationArmedHostiles;
-        if (cache && cache.tick === Game.time) return cache.list;
-        const hostiles = room.getHostileCreeps ? room.getHostileCreeps() : room.find(FIND_HOSTILE_CREEPS);
-        const armed = (hostiles || []).filter((h: any) => h
-            && typeof h.getActiveBodyparts == "function"
-            && (h.getActiveBodyparts(ATTACK) > 0 || h.getActiveBodyparts(RANGED_ATTACK) > 0));
-        room._stationArmedHostiles = { tick: Game.time, list: armed };
-        return armed;
-    },
-};
-
-
-
+function roomNukes(room: any): any[] {
+    if (!room || typeof room.find != "function" || typeof FIND_NUKES === "undefined") return [];
+    if (room._nukeScanTick !== Game.time) {
+        room._nukeScanTick = Game.time;
+        room._nukeScan = room.find(FIND_NUKES) || [];
+    }
+    return room._nukeScan;
+}
 
 /** 该墙吃到的核弹总伤害（中心格 10M、5×5 环 5M，多弹叠加；不在圈内返回 0）。 */
 function nukeDamageOn(wall: any, nukes: any[]): number {
@@ -76,17 +101,81 @@ function nukeDamageOn(wall: any, nukes: any[]): number {
     return dmg;
 }
 
-/**
- * 房间里的核弹（无 FIND_NUKES 的旧环境返回空数组）。
- * 结果按 tick 缓存在房间对象上，同一 tick 多处调用不再重复 find。
- */
-function roomNukes(room: any): any[] {
-    if (!room || typeof room.find != "function" || typeof FIND_NUKES === "undefined") return [];
-    if (room._nukeScanTick !== Game.time) {
-        room._nukeScanTick = Game.time;
-        room._nukeScan = room.find(FIND_NUKES) || [];
+function isPerimeterCover(cfg: any, wall: any): boolean {
+    return !!(wall?.pos && cfg?.perimeterTiles?.has(wall.pos.x + "," + wall.pos.y));
+}
+
+function perimeterRepairTarget(cfg: any, wall: any, base: number, damage: number,
+    outer: boolean = isPerimeterCover(cfg, wall)): number {
+    return Math.min(wall?.hitsMax ?? Infinity, base + damage + (outer ? cfg.perimeterHitBonus : 0));
+}
+
+function needsNukeCover(wall: any, damage: number, margin = 0): boolean {
+    return damage > 0 && wall.hits - damage < margin;
+}
+
+// For W31N51, one priority rule serves spawn demand, normal work and the
+// siege safe-zone override. Keep stickiness only within the same priority.
+function selectPerimeterRepair(room: any, candidates: any[], pinnedId: any, margin = 1): any {
+    if (!candidates || !candidates.length) return undefined;
+    const cfg = specialDefense(room);
+    const nukes = roomNukes(room);
+    const base = pro.wallHitsTarget(room);
+    let best: any;
+    let pinned: any;
+    for (const candidate of candidates) {
+        const wall = typeof candidate === "string" ? Game.getObjectById(candidate as any) : candidate;
+        if (!wall) continue;
+        const outer = isPerimeterCover(cfg, wall);
+        const damage = nukeDamageOn(wall, nukes);
+        if (wall.hits >= perimeterRepairTarget(cfg, wall, base, damage, outer) * margin) continue;
+        const effectiveHits = wall.hits - damage;
+        const rank = needsNukeCover(wall, damage, PERIMETER_NUKE_MARGIN) ? 0 : outer ? 1 : 2;
+        const entry = { wall, effectiveHits, rank };
+        if (wall.id === pinnedId) pinned = entry;
+        if (!best || rank < best.rank || (rank === best.rank && effectiveHits < best.effectiveHits)) best = entry;
     }
-    return room._nukeScan;
+    if (pinned && pinned.rank === best.rank && pinned.effectiveHits <= best.effectiveHits + 250000)
+        return pinned.wall;
+    return best?.wall;
+}
+
+/**
+ * 核弹 5×5 内需要补 rampart 的重要建筑格。
+ *
+ * 只返回「有重要建筑、无 rampart、无工地」的格子 —— 引擎不允许同格再放工地，
+ * 主体工地建完后下一 tick 自动补上。
+ * 核弹抗伤不包含塔（用户 2026-12-04 确认：不划算）——塔重建仅 5,000 能量，
+ * 而抗一发核弹的 rampart 要 5M hits（5 万能量）且撑完自己归零。
+ * 注意：常规镀金（rampartCover）仍保留塔 —— 那是防御价值，不是核弹保险。
+ */
+function nukeBlastRampartPositions(room: any, nukes: any[]): { x: number; y: number }[] {
+    const out: { x: number; y: number }[] = [];
+    if (!room || typeof room.lookForAt != "function" || !nukes || !nukes.length) return out;
+    const important: { [type: string]: boolean } = {};
+    for (const t of [STRUCTURE_SPAWN, STRUCTURE_TERMINAL, STRUCTURE_STORAGE,
+        STRUCTURE_POWER_SPAWN, STRUCTURE_FACTORY, STRUCTURE_NUKER, STRUCTURE_LAB]) {
+        important[t] = true;
+    }
+    const seen = new Set<number>();
+    for (const n of nukes) {
+        for (let dx = -2; dx <= 2; dx++) {
+            for (let dy = -2; dy <= 2; dy++) {
+                const x = n.pos.x + dx;
+                const y = n.pos.y + dy;
+                if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+                const key = x * 50 + y;
+                if (seen.has(key)) continue;
+                seen.add(key);
+                const structures: any[] = room.lookForAt(LOOK_STRUCTURES, x, y) || [];
+                if (!structures.some((e: any) => e.my && important[e.structureType])) continue;
+                if (structures.some((e: any) => e.structureType === STRUCTURE_RAMPART)) continue;
+                if ((room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y) || []).length) continue;
+                out.push({ x, y });
+            }
+        }
+    }
+    return out;
 }
 
 /**
@@ -215,91 +304,6 @@ function nukeShelterCanPark(room: any, pos: any): boolean {
     return !open.length;
 }
 
-/**
- * 核弹 5×5 内需要补 rampart 的重要建筑格。
- *
- * 只返回「有重要建筑、无 rampart、无工地」的格子 —— 引擎不允许同格再放工地，
- * 主体工地建完后下一 tick 自动补上。
- * 核弹抗伤不包含塔（用户 2026-12-04 确认：不划算）——塔重建仅 5,000 能量，
- * 而抗一发核弹的 rampart 要 5M hits（5 万能量）且撑完自己归零。
- * 注意：常规镀金（rampartCover）仍保留塔 —— 那是防御价值，不是核弹保险。
- */
-function nukeBlastRampartPositions(room: any, nukes: any[]): { x: number; y: number }[] {
-    const out: { x: number; y: number }[] = [];
-    if (!room || typeof room.lookForAt != "function" || !nukes || !nukes.length) return out;
-    const important: { [type: string]: boolean } = {};
-    for (const t of [STRUCTURE_SPAWN, STRUCTURE_TERMINAL, STRUCTURE_STORAGE,
-        STRUCTURE_POWER_SPAWN, STRUCTURE_FACTORY, STRUCTURE_NUKER, STRUCTURE_LAB]) {
-        important[t] = true;
-    }
-    const seen = new Set<number>();
-    for (const n of nukes) {
-        for (let dx = -2; dx <= 2; dx++) {
-            for (let dy = -2; dy <= 2; dy++) {
-                const x = n.pos.x + dx;
-                const y = n.pos.y + dy;
-                if (x < 1 || x > 48 || y < 1 || y > 48) continue;
-                const key = x * 50 + y;
-                if (seen.has(key)) continue;
-                seen.add(key);
-                const structures: any[] = room.lookForAt(LOOK_STRUCTURES, x, y) || [];
-                if (!structures.some(e => e.my && important[e.structureType])) continue;
-                if (structures.some(e => e.structureType === STRUCTURE_RAMPART)) continue;
-                if ((room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y) || []).length) continue;
-                out.push({ x, y });
-            }
-        }
-    }
-    return out;
-}
-
-/**
- * 修墙：按任务目标 repair，站位优先选“朝主房一侧”，避免修墙工跑到墙外。
- * 同 tick 多只修墙工由 repairWallClaim 分配不同目标（避免互相堵路）。
- */
-Creep.prototype.repairWall = function (this: any): void {
-    if (this.store[RESOURCE_ENERGY] == 0) {
-        return this.popTask();
-    }
-    const task = this.lastTask && this.lastTask();
-    if (task && task.taskName === "repairWall"
-        && pro.repairWallClaim && !pro.repairWallClaim(this, task)) {
-        // 同一面墙已有别人在修，且没有第二面可去：在 storage 附近等，
-        // 不要继续往同一格挤（用户 2026-11-30：worker 互相堵路）。
-        const home = this.room && (this.room.storage || this.room.controller);
-        if (home) this.moveTo(home, { range: 1, reusePath: 10 });
-        return;
-    }
-    const obj: any = this.lastTaskObj();
-    const code = this.repair(obj);
-    if (!obj || obj.hits >= obj.hitsMax) {
-        return this.popTask();
-    }
-    // repair 的作用距离是 3；如果从矿房外绕过来，moveTo(obj,{range:3}) 会停在
-    // 墙外侧。这里优先选一个「朝主房一侧」的站位，避免修墙工跑到墙外。
-    const stand = pro.repairWallApproachPos ? pro.repairWallApproachPos(this, obj) : null;
-    if (stand && (code == ERR_NOT_IN_RANGE || !this.pos.isEqualTo(stand))) {
-        const ret = this.moveTo(stand, { range: 0, reusePath: 20, visualizePathStyle: { stroke: "#fffa00" } });
-        if (typeof ERR_NO_PATH == "undefined" || ret !== ERR_NO_PATH) {
-            if (this.ticksToLive % 3) this.memory.dontPullMe = false;
-            return;
-        }
-        delete this.memory.repairWallStand;
-    }
-    if (code == ERR_NOT_IN_RANGE) {
-        // repair 的作用距离是 3：走到 3 格内即可，不需要贴到目标格上。
-        this.moveTo(obj, { range: 3, reusePath: 20, visualizePathStyle: { stroke: "#fffa00" } });
-    }
-    if (this.ticksToLive % 3) {
-        this.memory.dontPullMe = false;
-    }
-};
-
-/** 移动被安全区拦截时返回的错误码（兼容旧环境无 ERR_NO_PATH）。 */
-function blockedMoveCode(): number {
-    return typeof ERR_NO_PATH === "undefined" ? -2 : ERR_NO_PATH;
-}
-
 /** 是否是平民角色（警戒时需要回撤到 safeZone）。 */
 function isCivilian(creep: any): boolean {
     return !!(creep && creep.memory && SAFE_ZONE_CIVILIAN_ROLES.has(creep.memory.role));
@@ -307,13 +311,16 @@ function isCivilian(creep: any): boolean {
 
 /** 取房间记忆（房间对象不可见时退回 Memory.rooms）。 */
 function roomMemory(roomName: string, room: any): any {
-    return (room && room.memory) || (Memory.rooms && Memory.rooms[roomName]) || (room && (room.memory = {}));
+    return (room && room.memory)
+        || (Memory.rooms && Memory.rooms[roomName])
+        || (room && (room.memory = {}));
 }
 
-/** safeZone 警戒是否生效（特殊防守房 + 50 tick 内见过武装敌人）。 */
+/** safeZone 警戒是否生效（特殊防守房 + 50 tick 内见过武装敌人，或 siege 紧急态势）。 */
 function safeZoneAlertActive(room: any, roomName?: string): boolean {
     roomName = roomName || (room && room.name);
-    if (!specialDefenseConfig(roomName as any)) return false;
+    if (global.StationSiege?.get(room)) return true;
+    if (!specialDefense(roomName as any)) return false;
     const memory = roomMemory(roomName as string, room);
     if (room && pro.armedHostiles(room).length) {
         memory[SAFE_ZONE_ALERT_MEMORY] = Game.time + SAFE_ZONE_ALERT_TICKS;
@@ -350,28 +357,40 @@ function safeZoneForCreep(creep: any): any {
         setPullProtection(creep, false);
         return null;
     }
+    if (!shardHasSpecialDefense() && !global.StationSiege?.get(creep.room)) {
+        if (creep.memory[SAFE_ZONE_PULL_MEMORY]) setPullProtection(creep, false);
+        return null;
+    }
     const currentName = (creep.room && creep.room.name) || (creep.pos && creep.pos.roomName);
     const homeName = creep.memory.roomName;
     const currentRoom = currentName && (Game.rooms && Game.rooms[currentName]
         || (creep.room && creep.room.name === currentName ? creep.room : undefined));
     const homeRoom = homeName && Game.rooms && Game.rooms[homeName];
-    const roomName = specialDefenseConfig(currentName) ? currentName
-        : (specialDefenseConfig(homeName) ? homeName : undefined);
+    const siege = global.StationSiege?.get(currentRoom);
+    if (siege) {
+        if (specialDefense(currentName)) currentRoom.memory[SAFE_ZONE_ALERT_MEMORY] = Game.time + SAFE_ZONE_ALERT_TICKS;
+        setPullProtection(creep, true);
+        return { roomName: currentName, room: currentRoom, cfg: { safeZone: siege.zone }, siege };
+    }
+    const roomName = specialDefense(currentName) ? currentName
+        : (specialDefense(homeName) ? homeName : undefined);
     if (!roomName || !safeZoneAlertActive(roomName === currentName ? currentRoom : homeRoom, roomName)) {
         setPullProtection(creep, false);
         return null;
     }
     setPullProtection(creep, true);
-    return { roomName, cfg: specialDefenseConfig(roomName), room: roomName === currentName ? currentRoom : homeRoom };
+    return { roomName, cfg: specialDefense(roomName), room: roomName === currentName ? currentRoom : homeRoom };
 }
 
 /** 平民是否被限制移动（警戒期且房间有武装敌人）。 */
 function civilianMoveRestricted(creep: any): boolean {
     if (!isCivilian(creep)) return false;
+    if (global.StationSiege?.get(creep.room)) return true;
+    if (!shardHasSpecialDefense()) return false;
     const currentName = (creep.room && creep.room.name) || (creep.pos && creep.pos.roomName);
     const homeName = creep.memory.roomName;
-    const roomName = specialDefenseConfig(currentName) ? currentName
-        : (specialDefenseConfig(homeName) ? homeName : undefined);
+    const roomName = specialDefense(currentName) ? currentName
+        : (specialDefense(homeName) ? homeName : undefined);
     if (!roomName) return false;
     const room = roomName === currentName
         ? (creep.room || (Game.rooms && Game.rooms[roomName]))
@@ -389,6 +408,7 @@ function civilianMoveRestricted(creep: any): boolean {
 
 /** safeZone 锚点：storage 在区内就用 storage，否则用区域中心。 */
 function safeZoneAnchor(info: any): RoomPosition | null {
+    if (info?.siege) return info.siege.anchor;
     const zone = info && info.cfg && info.cfg.safeZone;
     if (!zone) return null;
     const room = info.room;
@@ -408,25 +428,38 @@ function isInZone(info: any, pos: any): boolean {
         && pos.y >= zone.minY && pos.y <= zone.maxY);
 }
 
+function safeLabLogistics(creep: any, room: any, task: any, obj: any, inside: (pos: any) => boolean): boolean {
+    if (creep.memory.role !== "carrier" || !task || obj?.pos?.roomName !== room.name || !inside(obj.pos)) return false;
+    const job = task.taskName;
+    if (obj.structureType === STRUCTURE_LAB) return job === "carryRes" || job === "fillRes";
+    if (obj.id && obj.id === room.memory.stationLab?.unboostContainer) {
+        return job === "carryAllTask" || (job === "carryRes"
+            && creep.memory.tasks?.some((leaf: any) => leaf.taskName === "carryAllTask" && leaf.id === obj.id));
+    }
+    if (obj !== room.storage && obj !== room.terminal) return false;
+    if (task.labLogistics) return job === "fillAllTask" || job === "fillRes";
+    if (job === "fillRes") return !!creep.memory.tasks?.some((leaf: any) =>
+        leaf.labLogistics && leaf.taskName === "fillAllTask" && leaf.id === obj.id);
+    if (job !== "carryRes") return false;
+    if (task.regFun === "registerCarryBoostRes" || task.regFun === "registerStationLabCarry") return true;
+    // fillRes can push an ordinary withdrawal from storage/terminal. Let it
+    // finish only if its pending delivery is to a Lab in the safe zone.
+    return !!creep.memory.tasks?.some((leaf: any) => {
+        if (leaf.taskName !== "fillRes" || leaf.resType !== task.resType) return false;
+        const lab: any = Game.getObjectById(leaf.id as any);
+        return lab?.structureType === STRUCTURE_LAB && lab.pos?.roomName === room.name && inside(lab.pos);
+    });
+}
+
 /** 到 safeZone 的切比雪夫距离（区内为 0）。 */
 function distanceToZone(zone: any, pos: any): number {
     return Math.max(zone.minX - pos.x, 0, pos.x - zone.maxX, zone.minY - pos.y, pos.y - zone.maxY);
 }
 
-assignDefenseHelpers(pro);
-function assignDefenseHelpers(api: any): void {
-    (api as any).safeZoneForCreep = safeZoneForCreep;
-    (api as any).civilianMoveRestricted = civilianMoveRestricted;
-    (api as any).safeZoneAnchor = safeZoneAnchor;
-    (api as any).isInZone = isInZone;
-    (api as any).distanceToZone = distanceToZone;
-    (api as any).nukeDamageOn = nukeDamageOn;
-    (api as any).nukeBlastRampartPositions = nukeBlastRampartPositions;
-    (api as any).isCivilian = isCivilian;
+/** 移动被安全区拦截时返回的错误码（兼容旧环境无 ERR_NO_PATH）。 */
+function blockedMoveCode(): number {
+    return typeof ERR_NO_PATH === "undefined" ? -2 : ERR_NO_PATH;
 }
-
-// TODO(part2)：exec/update、塔防联动、safeZoneTick、核弹撤离与孵化白名单主流程。
-
 
 /**
  * 警戒期民用爬的区内后勤：带能量先补 hive（其次塔），空手回核心取能。
@@ -486,24 +519,39 @@ function nextRoomPosition(pos: any, direction: number): { x: number; y: number; 
     if (!delta) return null;
     const x = pos.x + delta[0];
     const y = pos.y + delta[1];
-    // W31 safe-zone bounds are well inside the room; any border crossing is
+    // Protected bounds are inside the room. Any border crossing is
     // therefore always an unsafe step while a civilian is protected.
     if (x < 0 || x > 49 || y < 0 || y > 49) return null;
     return { x, y, roomName: pos.roomName };
 }
 
-Object.assign(pro, {
-    specialConfig(room: any): SpecialDefenseConfig | undefined {
-        return specialDefenseConfig(room);
+const pro: any = {
+    stationName: "stationDefense",
+
+    /** 房间是否有带武装的敌对 creep（缓存到房间对象，按 tick 失效）。 */
+    armedHostiles(room: any): any[] {
+        if (!room) return [];
+        const cache = room._stationArmedHostiles;
+        if (cache && cache.tick === Game.time) return cache.list;
+        const hostiles = room.getHostileCreeps ? room.getHostileCreeps() : room.find(FIND_HOSTILE_CREEPS);
+        const list = (hostiles || []).filter((c: any) => c
+            && typeof c.getActiveBodyparts == "function"
+            && (c.getActiveBodyparts(ATTACK) > 0 || c.getActiveBodyparts(RANGED_ATTACK) > 0));
+        room._stationArmedHostiles = { tick: Game.time, list };
+        return list;
+    },
+
+    specialConfig(room: any): any {
+        return specialDefense(room);
     },
 
     repairWorkerBoost(room: any): boolean {
-        const cfg = specialDefenseConfig(room);
+        const cfg = specialDefense(room);
         return !!(cfg && cfg.repairWorkerBoost);
     },
 
     repairWorkerCap(room: any): number {
-        const cfg: any = specialDefenseConfig(room);
+        const cfg: any = specialDefense(room);
         // 用户 2026-12-04：W31N51 在 nuke 存在期间 worker 默认三只
         // （直到不存在 nuke 才回普通规则）。
         if (cfg && roomNukes(room).length) return 3;
@@ -511,12 +559,16 @@ Object.assign(pro, {
     },
 
     minUpgraderCount(room: any): number {
-        const cfg: any = specialDefenseConfig(room);
+        const cfg: any = specialDefense(room);
         return (cfg && cfg.minUpgraders) || 0;
     },
 
     safeZoneActive(room: any): boolean {
         return safeZoneAlertActive(room, room && room.name);
+    },
+
+    safeZoneForCreep(creep: any): any {
+        return safeZoneForCreep(creep);
     },
 
     /** 移动引擎在推/拉前只读检查用。 */
@@ -525,7 +577,9 @@ Object.assign(pro, {
     },
 
     inSafeZone(room: any, pos: any): boolean {
-        const cfg = specialDefenseConfig(room);
+        const siege = global.StationSiege?.get(room);
+        if (siege) return !!pos && siege.safe(pos);
+        const cfg = specialDefense(room);
         const zone = cfg && cfg.safeZone;
         if (!zone || !pos) return false;
         return pos.x >= zone.minX && pos.x <= zone.maxX && pos.y >= zone.minY && pos.y <= zone.maxY;
@@ -538,6 +592,11 @@ Object.assign(pro, {
      */
     safeZoneTick(creep: any): boolean {
         if (!creep || !creep.room || creep.spawning) return false;
+        if (!shardHasSpecialDefense() && !global.StationSiege?.get(creep.room)) {
+            if (creep.memory?.role === "crossShardBuilder" && global.StrategyBuildCrossShard?.holdRelief?.(creep)) return true;
+            return false;
+        }
+        if (creep.memory?.role === "crossShardBuilder" && global.StrategyBuildCrossShard?.holdRelief?.(creep)) return true;
         const info = safeZoneForCreep(creep);
         if (!info || !info.cfg || !info.cfg.safeZone) return false;
         const room = info.room;
@@ -551,9 +610,45 @@ Object.assign(pro, {
             creep.moveTo(anchor, { range: 1, reusePath: 0 });
             return true;
         }
+        if (info.siege && StationSiege.civilian(creep, info.siege)) return true;
+        if (info.siege) {
+            // Safe internal logistics and lab tasks can run normally. Reject
+            // exposed targets, including salvage and stale tasks across rooms.
+            const task = creep.lastTask?.();
+            const target = creep.lastTaskObj?.()?.pos || (task?.x != null ? task : null);
+            if ((!target || inside(target)) && !global.StationWork?.recoverySite?.(room, inside)) return false;
+            if (task?.taskName === "boostCreepBodyPart" || task?.taskName === "recycleCreep") return false;
+            if (role !== "worker" && role !== "crossShardBuilder" && (!target || inside(target))) return false;
+        }
         if (!inside(creep.pos)) {
             creep.moveTo(anchor, { range: 1, reusePath: 0 });
             return true;
+        }
+        if (role === "worker" || role === "crossShardBuilder") {
+            const core = global.StationWork?.recoverySite?.(room, inside);
+            if (core && creep.store?.[RESOURCE_ENERGY] > 0) {
+                // A loaded worker can build inside the fence even while the
+                // ordinary task stack is suspended. Do not drain it on a lab wall.
+                const rc = creep.build(core);
+                if (rc === ERR_NOT_IN_RANGE) creep.moveTo(core, { range: 3, reusePath: 0, maxRooms: 1 });
+                return true;
+            }
+            if (core) {
+                // No storage may remain after a breach. Reuse local salvage
+                // without crossing the fence, or wait inside for a safe route.
+                const stock = [room.storage, room.terminal, ...(room.container || [])]
+                    .find((s: any) => s?.store?.[RESOURCE_ENERGY] > 0 && inside(s.pos));
+                const source = stock || (room._recoverySalvage ??= [
+                    ...room.find(FIND_DROPPED_RESOURCES), ...room.find(FIND_RUINS), ...room.find(FIND_TOMBSTONES)
+                ].find((s: any) => inside(s.pos) && (s.store?.[RESOURCE_ENERGY] > 0
+                    || s.resourceType === RESOURCE_ENERGY && s.amount > 0)) || false);
+                if (source) {
+                    if (creep.pos.getRangeTo(source.pos) > 1) creep.moveTo(source, { range: 1, maxRooms: 1, reusePath: 3 });
+                    else if (source.store) creep.withdraw(source, RESOURCE_ENERGY);
+                    else creep.pickup(source);
+                }
+                return true;
+            }
         }
         if (role === "worker") {
             // 修墙工空仓时先回核心 storage 取能，避免站在 rampart 边空转。
@@ -572,14 +667,10 @@ Object.assign(pro, {
             if (hiveStarved && safeZoneLogistics(creep, info, room)) return true;
             const ramparts = room.find(FIND_MY_STRUCTURES, {
                 filter: (s: any) => s.structureType === STRUCTURE_RAMPART && s.hits < s.hitsMax && inside(s.pos),
-            }).sort((a: any, b: any) => a.hits - b.hits);
-            if (ramparts.length) {
-                // 用户 2026-12-03：允许同修一面墙，但每只 worker 固定自己的目标
-                // （按 hits 排序取名字槽会让目标随血量每 tick 互换 → 反复横跳），
-                // 站位由 repairWallApproachPos 分配成不同格子。
-                const pinned = creep.memory.repairWallTarget
-                    && ramparts.find((r: any) => r.id === creep.memory.repairWallTarget);
-                const rampart: any = pinned || ramparts[0];
+            });
+            const rampart = selectPerimeterRepair(room, ramparts, creep.memory.repairWallTarget);
+            if (rampart) {
+                // 允许同修一面墙，站位仍由 repairWallApproachPos 分开。
                 creep.memory.repairWallTarget = rampart.id;
                 const base = room.storage || room.controller;
                 const coreSide = !!(base && base.pos
@@ -596,8 +687,8 @@ Object.assign(pro, {
         }
         const task = creep.lastTask && creep.lastTask();
         const obj = creep.lastTaskObj && creep.lastTaskObj();
-        // 警戒期运营**只考虑补墙、填 hive、填塔**：这里只放行「向区内塔/spawn/
-        // extension 的 fillRes」，其余任务一律转区内后勤或回 anchor。
+        if (safeLabLogistics(creep, room, task, obj, inside)) return false;
+        // 其余只放行区内塔/spawn/extension 的 fillRes，不放开区外搬运。
         const defensiveFill = !!(task && task.taskName === "fillRes" && obj && obj.pos
             && inside(obj.pos) && (obj.structureType === STRUCTURE_TOWER
                 || obj.structureType === STRUCTURE_SPAWN
@@ -629,8 +720,17 @@ Object.assign(pro, {
     prepareNukeEvacuation(rooms: any[]): boolean {
         let active = Memory.nukeEvacuation;
         const hadEvacuation = !!active;
+        // Incoming nukes have a 250-tick warning; on shard3 save-cpu mode a
+        // staggered 5-tick scan per room avoids 14 room.find(FIND_NUKES)
+        // calls every tick while keeping the same evacuation lead.
+        const staggered = typeof isSaveCpu !== "undefined" && isSaveCpu;
         for (const room of rooms) {
-            const until = nukeEvacUntil(room);
+            let until: number;
+            if (staggered && (Game.time + (room.hashCode ? room.hashCode() : 0)) % 5 !== 0) {
+                until = active ? active[room.name] || 0 : 0;
+            } else {
+                until = nukeEvacUntil(room);
+            }
             if (until > Game.time) {
                 if (!active) active = Memory.nukeEvacuation = {};
                 active[room.name] = until;
@@ -652,15 +752,14 @@ Object.assign(pro, {
         if (!room) return false;
         const nukes = roomNukes(room);
         if (!nukes.length) return false;
-        const map = (pro.needRepairWallMap || {})[room.name];
+        const map = pro.needRepairWallMap[room.name];
         if (!map || !map.length) return false;
-        // 用户 2026-12-04：不设保护阈值 —— 任一核弹覆盖墙
-        // `hits - nuke.damage < 0`（还吃不下一发总伤害）就算抢修中。
+        const margin = specialDefense(room)?.perimeterTiles ? PERIMETER_NUKE_MARGIN : 0;
         for (const id of map) {
-            const w: any = Game.getObjectById(id);
+            const w: any = Game.getObjectById(id as any);
             if (!w || !w.pos) continue;
             const dmg = nukeDamageOn(w, nukes);
-            if (dmg && w.hits < dmg) return true;
+            if (needsNukeCover(w, dmg, margin)) return true;
         }
         return false;
     },
@@ -738,9 +837,9 @@ Object.assign(pro, {
     spawnAllowedDuringAlert(room: any, role: string): boolean {
         // 核弹撤离期间整房停孵：孵出来的单位落地时一样会被抹掉。
         if (pro.nukeEvacActive(room)) return false;
-        if (!specialDefenseConfig(room)) return true;
+        if (!specialDefense(room) && !global.StationSiege?.get(room)) return true;
         if (!safeZoneAlertActive(room, room && room.name)) return true;
-        return SAFE_ZONE_ALERT_SPAWN_ROLES.has(role);
+        return SAFE_ZONE_ALERT_SPAWN_ROLES.has(role) || role === "lowLevelDefense";
     },
 
     /** 本房能量够不够养一只修墙 worker（只看 storage，terminal 是市场储备）。 */
@@ -748,9 +847,9 @@ Object.assign(pro, {
         if (!room) return false;
         if (!room.storage) return false; // 还没起 storage 的房：先发展经济，别修墙
         let floor: number = pro.repairWallEnergyFloor;
-        const special = specialDefenseConfig(room);
-        if (special && (special as any).repairEnergyFloor !== undefined) {
-            floor = Math.min(floor, (special as any).repairEnergyFloor);
+        const special: any = specialDefense(room);
+        if (special && special.repairEnergyFloor !== undefined) {
+            floor = Math.min(floor, special.repairEnergyFloor);
         }
         // 核弹在途：修墙=保命，能量地板降到 5k，30k 地板会在半程把修墙工补员掐断。
         if (special && roomNukes(room).length) floor = Math.min(floor, 5000);
@@ -767,55 +866,40 @@ Object.assign(pro, {
     wallHitsTarget(room: any): number {
         if (!room) return 0;
         let target = pro.levelWallHits[room.level] || 0;
-        const special = specialDefenseConfig(room);
-        if (special && (special as any).minWallHits && (room.level as number) >= 6) {
-            target = Math.max(target, (special as any).minWallHits);
+        const special: any = specialDefense(room);
+        if (special && special.minWallHits && (room.level as number) >= 6) {
+            target = Math.max(target, special.minWallHits);
         }
         return target;
     },
 
     HitsCPUSave: 100 * 1000000,
-});
 
-Object.defineProperty(pro, "repairWallEnergyFloor", {
-    get(): number {
-        return Number(Memory.marketSettings && Memory.marketSettings.repairWallEnergyFloor) || 100000;
-    },
-    configurable: true,
-});
-
-// pro.needRepairWallMap / repairWallApproachPos 在后续分段补全。
-pro.needRepairWallMap = pro.needRepairWallMap || {};
-
-export { pro as stationDefense };
-
-Object.assign(pro, {
     /**
      * 修墙工编制上限。
      *
-     * 能量不足 → **一只都不派**（见 repairWallEnergyFloor 的推导）；Rampart work
-     * is intentionally sparse near the target. Once a wall reaches the 99.9%
-     * maintenance threshold, no replacement is made; the remaining worker
-     * expires naturally and a later small deficit starts one new maintenance
-     * worker. This avoids permanent repair traffic just to keep RCL8 ramparts
-     * near 300M hits.
+     * 能量不足 → **一只都不派**；接近目标后只保留零星维护，不再为了把 RCL8
+     * rampart 顶在 3 亿附近而持续修墙。
      */
     getRepairWorkerLimit(room: any): number {
         if (!pro.repairWallAffordable(room)) return 0;
         const energy = room.storage ? (room.storage.store[RESOURCE_ENERGY] || 0) : 0;
-        const head = pro.needRepairWallMap[room.name];
-        const wall: any = head && Game.getObjectById(head.head());
-        const target = pro.wallHitsTarget(room);
-        const special = specialDefenseConfig(room);
+        const wall: any = pro.firstWallNeedingRepair(room);
+        const target = wall ? pro.repairTargetForWall(room, wall) : pro.wallHitsTarget(room);
+        const special: any = specialDefense(room);
         if (special) {
+            const nukes = roomNukes(room);
+            // Only urgent blast cover and perimeter work can justify
+            // replacing multiple repair workers in W31N51.
+            if (wall?.pos && special.perimeterTiles && !isPerimeterCover(special, wall)
+                && !needsNukeCover(wall, nukeDamageOn(wall, nukes), PERIMETER_NUKE_MARGIN)) return 1;
+            if (nukes.length) return 3;
             if (!wall || !target) return 1;
-            // 核弹抢修期间（核弹墙未达标）：修墙工多两只；upgrader 完全不受影响。
-            const nukeExtra = pro.nukeRepairActive(room) ? 2 : 0;
             // 警戒期间 spawn 要同时补 carrier 和修墙工：修墙编制降到 2 只，
             // 其余 spawn 窗口留给 carrier（用户 2026-12-03）。
-            if (safeZoneAlertActive(room, room.name)) return 2 + nukeExtra;
+            if (safeZoneAlertActive(room, room.name)) return 2;
             // 用户 2026-12-03：数量走普通公式（缺口大 2 / 平时 1），不再特批 4 只。
-            return (wall.hits < target * 0.6 ? 2 : 1) + nukeExtra;
+            return wall.hits < target * 0.6 ? 2 : 1;
         }
         if (!wall || !target || energy < 1000000) return 1;
         // Two workers are reserved for a material defensive deficit, never
@@ -825,35 +909,52 @@ Object.assign(pro, {
 
     /**
      * 「本房有墙要修」（生产侧，带能量闸）。
-     *
      * ⚠️ 修墙阈值只控制生产、不控制动作（用户 2026-11-07：「要么别 spawn
-     * 要么正常工作」）：穷房不许开启修墙战役；已经出生的 worker 只看墙是否
-     * 低于目标，storage 中途跌穿也不再打断它。
+     * 要么正常工作」）。
      */
     needBuildWall(room: any): boolean {
         if (!pro.repairWallAffordable(room)) return false;
-        const head = pro.needRepairWallMap[room.name];
-        if (!head) return false;
-        const wall: any = Game.getObjectById(head.head());
-        const target = pro.wallHitsTarget(room);
-        return !!(wall && (wall.hits < target * 0.999
-            || (isSaveCpu && Game.cpu.bucket > 8000 && (room.level as number) == 8 && wall.hits < pro.HitsCPUSave)));
+        if (!pro.needRepairWallMap[room.name]) return false;
+        let wall: any = pro.firstWallNeedingRepair(room, 0.999);
+        return !!wall
+            || (isSaveCpu && Game.cpu.bucket > 8000 && (room.level as number) == 8
+                && (wall = Game.getObjectById(pro.needRepairWallMap[room.name].head()))
+                && wall && wall.hits < pro.HitsCPUSave);
     },
 
     /** 动作侧：**没有能量闸**（见 needBuildWall 说明）。 */
     needBuildWallWorkerFree(room: any): boolean {
-        const head = pro.needRepairWallMap[room.name];
-        if (!head) return false;
-        const wall: any = Game.getObjectById(head.head());
-        return !!(wall && wall.hits < pro.wallHitsTarget(room));
+        if (!pro.needRepairWallMap[room.name]) return false;
+        return !!pro.firstWallNeedingRepair(room);
+    },
+
+    /**
+     * 常规维护目标加本墙受到的核弹总伤害，保持爆炸后的基础耐久。
+     * W31N51 另按墙的位置加外墙目标差，并受结构实际 hitsMax 限制。
+     */
+    repairTargetForWall(room: any, wall: any): number {
+        const base = pro.wallHitsTarget(room);
+        const damage = nukeDamageOn(wall, roomNukes(room));
+        const cfg: any = specialDefense(room);
+        return cfg?.perimeterTiles ? perimeterRepairTarget(cfg, wall, base, damage) : base + damage;
+    },
+
+    /** needRepairWallMap 里第一面「低于自身修复目标」的墙（map 头可能已达标）。 */
+    firstWallNeedingRepair(room: any, margin?: number): any {
+        const map = pro.needRepairWallMap[room.name];
+        if (!map || !map.length) return undefined;
+        if (specialDefense(room)?.perimeterTiles) return selectPerimeterRepair(room, map, undefined, margin);
+        const ratio = margin || 1;
+        for (let i = 0; i < map.length; i++) {
+            const w: any = Game.getObjectById(map[i]);
+            if (w && w.hits < pro.repairTargetForWall(room, w) * ratio) return w;
+        }
+        return undefined;
     },
 
     /**
      * 修墙站位：优先选 rampart **朝主房一侧**、且在 repair 范围 3 内的格子。
-     *
-     * 用户 2026-11-30：W31N51 的修墙工从北侧外围绕到 (45,28) 的 rampart，
-     * 停在墙外修。moveTo(obj,{range:3}) 只保证距离，不保证方向；这里用
-     * storage/controller 作为「主房侧」参照，已经在主房侧的爬不再折腾。
+     * 用 storage/controller 作为「主房侧」参照，已经在主房侧的爬不再折腾。
      */
     repairWallApproachPos(creep: any, obj: any): RoomPosition | null {
         if (!creep || !creep.pos || !obj || !obj.pos) return null;
@@ -926,47 +1027,40 @@ Object.assign(pro, {
 
     /**
      * 目标不再去重（用户 2026-12-03）：允许几只 worker 同修一面 rampart，
-     * 各自保留自己的修墙任务与站位；此前的「同墙只留名字序第一只、其余改派/
-     * 等待」会在 W31N51 造成目标每 tick 互换 → 反复横跳。
+     * 各自保留自己的修墙任务与站位。
      */
     repairWallClaim(creep: any, task: any): boolean {
         if (creep && creep.memory && task && task.id) creep.memory.repairWallTarget = task.id;
         return true;
     },
 
-    /**
-     * 该墙的修复目标：`对应 RCL 的墙目标 + 本墙吃到的核弹总伤害`（用户 2026-12-04
-     * 「减去 nuke.damage 之后仍 > 对应 RCL 需要的 ram，都要修」）。
-     * 例：W31 RCL7 目标 29M；中心吃 2 发（20M）⇒ 49M，环 1 发（10M）⇒ 39M。
-     */
-    repairTargetForWall(room: any, wall: any): number {
-        const base = pro.wallHitsTarget(room);
-        const nukes = roomNukes(room);
-        if (!nukes.length) return base;
-        return base + nukeDamageOn(wall, nukes);
-    },
-
-    /** needRepairWallMap 里第一面「低于自身修复目标」的墙（map 头可能已达标）。 */
-    firstWallNeedingRepair(room: any, margin?: number): any {
-        const map = pro.needRepairWallMap[room.name];
-        if (!map || !map.length) return undefined;
-        const ratio = margin || 1;
-        for (let i = 0; i < map.length; i++) {
-            const w: any = Game.getObjectById(map[i]);
-            if (w && w.hits < pro.repairTargetForWall(room, w) * ratio) return w;
+    retargetPerimeterRepair(creep: any, task: any, wall: any): any {
+        const room = creep.room;
+        if (!wall || !specialDefense(room)?.perimeterTiles || task.roomName !== room.name
+            || (wall.structureType !== STRUCTURE_RAMPART && wall.structureType !== STRUCTURE_WALL)) return wall;
+        // Retarget a loaded worker without waiting for it to spend a full
+        // carry on safe interior cover after an urgent/outer job appears.
+        const next = selectPerimeterRepair(room, pro.needRepairWallMap[room.name], task.id);
+        if (next && next.id !== task.id) {
+            Object.assign(task, { id: next.id, x: next.pos.x, y: next.pos.y });
+            delete creep.memory.repairWallStand;
+            return next;
         }
-        return undefined;
+        return wall.hits < pro.repairTargetForWall(room, wall) ? wall : null;
     },
 
     /** 生成修墙任务（核弹期按「hits - nuke.damage」优先最危险的墙）。 */
     generatorRepairTask(room: any, creep: any): any[] {
         const map = pro.needRepairWallMap[room.name];
         if (!map || !map.length) return [];
-        // 用户 2026-12-04：候选 = `hits < 对应 RCL 目标 + nuke.damage`（每墙各自算），
-        // 排序由 `hits - nuke.damage`（全部在途核弹伤害求和）升序决定 —— 核弹墙
-        // 扣完伤害仍不足 RCL 需求的，负有效值自然排最前。
+        if (specialDefense(room)?.perimeterTiles) {
+            const wall = selectPerimeterRepair(room, map, creep?.memory?.repairWallTarget);
+            if (!wall) return [];
+            if (creep?.memory) creep.memory.repairWallTarget = wall.id;
+            return [UtilsTask.task(wall, "repairWall", "registerUsed")];
+        }
         const nukes = roomNukes(room);
-        const candidates = (map.map((id: string) => Game.getObjectById(id)) as any[])
+        const candidates = (map.map((id: string) => Game.getObjectById(id as any)) as any[])
             .filter((w: any) => w && w.hits < pro.repairTargetForWall(room, w));
         if (!candidates.length) return [];
         // 修墙目标 = `ram.hits - nuke.damage` 最小的那面；记住的墙若明显不是最小
@@ -982,6 +1076,8 @@ Object.assign(pro, {
         if (creep && creep.memory) creep.memory.repairWallTarget = wall.id;
         return [UtilsTask.task(wall, "repairWall", "registerUsed")];
     },
+
+    needRepairWallMap: {} as { [roomName: string]: string[] },
 
     /**
      * 建墙/镀金规划：按蓝图补 rampart/wall 工地，8 级后给重要建筑镀金。
@@ -1000,8 +1096,25 @@ Object.assign(pro, {
         const hasConSite = room.find(FIND_CONSTRUCTION_SITES).length > 0;
         const needRepairs: any[] = [];
 
+        // Index existing structures once so per-tile checks don't create a
+        // RoomPosition + lookFor call for every wall/rampart blueprint tile.
+        let structureIndex: any;
+        if (typeof room.getStructures === "function") {
+            structureIndex = Object.create(null);
+            for (const s of room.getStructures()) {
+                if (!s.pos) continue;
+                const key = s.pos.x + "," + s.pos.y + ":" + s.structureType;
+                if (!structureIndex[key]) structureIndex[key] = s;
+            }
+        }
+
         function createWallOrRampart(pos: RoomPosition, structType: string, force = false): any {
-            const existing = pos.lookFor(LOOK_STRUCTURES).filter((e: any) => e.structureType == structType).head();
+            let existing: any;
+            if (structureIndex) {
+                existing = structureIndex[pos.x + "," + pos.y + ":" + structType];
+            } else {
+                existing = pos.lookFor(LOOK_STRUCTURES).filter((e: any) => e.structureType == structType).head();
+            }
             if (!existing && (force || !hasConSite) && !created) {
                 if (OK == pos.createConstructionSite(structType as BuildableStructureConstant)) created = true;
             }
@@ -1052,10 +1165,9 @@ Object.assign(pro, {
         const nukeHitsMap: any = {};
         if (nukes.length) {
             flat.forEach((e: any) => nukes.forEach((n: any) => {
-                if (e.hits != e.hitsMax) {
-                    if (e.pos.isEqualTo(n)) nukeHitsMap[e.id] = (nukeHitsMap[e.id] || 0) + 10000000;
-                    else if (e.pos.inRangeTo(n, 3)) nukeHitsMap[e.id] = (nukeHitsMap[e.id] || 0) + 5000000;
-                }
+                const dist = Math.max(Math.abs(e.pos.x - n.pos.x), Math.abs(e.pos.y - n.pos.y));
+                if (dist === 0) nukeHitsMap[e.id] = (nukeHitsMap[e.id] || 0) + 10000000;
+                else if (dist <= 2) nukeHitsMap[e.id] = (nukeHitsMap[e.id] || 0) + 5000000;
             }));
         }
         pro.needRepairWallMap[room.name] = flat
@@ -1064,31 +1176,37 @@ Object.assign(pro, {
     },
 
     /**
-     * 安全模式：只有“带 5 个以上 boosted HEAL 的玩家部队 + 本房已有损失”才开。
+     * 安全模式：只有“带 5 个以上 boosted HEAL 且带进攻部件”的玩家部队 + 本房已有损失才开。
      * NPC（Invader / Source Keeper）不拆建筑，永不触发；援建中的低级跨片房不自动开。
      */
     checkSafeMode(room: any, hostiles?: any[]): void {
         // 援建中的低级跨 shard 房不自动开 safe mode：invader 不拆建筑，远程援建房
         // 被 NPC 打也不值得消耗 safe mode（用户政策：低 RCL 只援建、少反应）。
-        if (Memory.crossShardBuilds && Memory.crossShardBuilds[room.name]) return;
+        if (Memory.crossShardBuilds && Memory.crossShardBuilds[room.name]
+            && !(room.controller.level >= 6)) return;
         const hostileList: any[] = hostiles || room.getHostileCreeps();
-        let dangerous = false;
+        // 强化奶量本身不构成威胁：纯治疗/纯坦克爬（无攻击、无拆除部件）拆不了
+        // 建筑。只有同房同时存在进攻部件时，≥5 个强化 HEAL 才说明这是能扛着
+        // 塔火拆房的强化小队。
+        let armed = false;
+        let boostedHeal = false;
         for (const hostile of hostileList) {
             const owner = hostile.owner && hostile.owner.username;
             // NPC（Invader / Source Keeper）不拆建筑，永不触发 safe mode。
             if (owner == "Invader" || owner == "Source Keeper") continue;
-            let boostedHeal = 0;
+            if (hostile.getActiveBodyparts(ATTACK) > 0 || hostile.getActiveBodyparts(RANGED_ATTACK) > 0
+                || hostile.getActiveBodyparts(WORK) > 0) armed = true;
+            let count = 0;
             for (const part of hostile.body) {
-                if (part.type == HEAL && part.boost && ++boostedHeal >= 5) {
-                    dangerous = true;
+                if (part.type == HEAL && part.boost && ++count >= 5) {
+                    boostedHeal = true;
                     break;
                 }
             }
-            if (dangerous) break;
         }
-        if (!dangerous) return;
+        if (!armed || !boostedHeal) return;
         const MyRuinCnt = room.find(FIND_RUINS, {
-            filter: (e: any) => e.structure.owner && e.structure.owner.username == (room.controller.owner && room.controller.owner.username)
+            filter: (e: any) => e.structure.owner && e.structure.owner.username == room.controller.owner.username
                 && e.structure.structureType != STRUCTURE_ROAD
                 && e.structure.structureType != STRUCTURE_CONTAINER
                 && e.structure.structureType != STRUCTURE_RAMPART
@@ -1098,12 +1216,66 @@ Object.assign(pro, {
         if (!MyRuinCnt) return;
         room.controller.activateSafeMode();
     },
+};
+
+Object.defineProperty(pro, "repairWallEnergyFloor", {
+    get(): number {
+        return Number(Memory.marketSettings && Memory.marketSettings.repairWallEnergyFloor) || 100000;
+    },
+    configurable: true,
 });
+
+/**
+ * 修墙：按任务目标 repair，站位优先选“朝主房一侧”，避免修墙工跑到墙外。
+ * 同 tick 多只修墙工由 repairWallClaim 分配不同目标（避免互相堵路）。
+ */
+Creep.prototype.repairWall = function (this: any): void {
+    if (this.store[RESOURCE_ENERGY] == 0) {
+        return this.popTask();
+    }
+    const core = global.StationWork?.recoverySite?.(this.room);
+    if (core && this.memory?.role === "worker" && !pro.safeZoneActive(this.room)) {
+        this.popTask().addTask(UtilsTask.task(core, "buildConst", "registerStationBuild"));
+        return this.execLastTask();
+    }
+    const task = this.lastTask && this.lastTask();
+    let obj: any = this.lastTaskObj();
+    if (task?.taskName === "repairWall" && pro.retargetPerimeterRepair)
+        obj = pro.retargetPerimeterRepair(this, task, obj);
+    if (!obj || obj.hits >= obj.hitsMax) return this.popTask();
+    if (task && task.taskName === "repairWall"
+        && pro.repairWallClaim && !pro.repairWallClaim(this, task)) {
+        // 同一面墙已有别人在修，且没有第二面可去：在 storage 附近等，
+        // 不要继续往同一格挤（用户 2026-11-30：worker 互相堵路）。
+        const home = this.room && (this.room.storage || this.room.controller);
+        if (home) this.moveTo(home, { range: 1, reusePath: 10 });
+        return;
+    }
+    const code = this.repair(obj);
+    // repair 的作用距离是 3；如果从矿房外绕过来，moveTo(obj,{range:3}) 会停在
+    // 墙外侧。这里优先选一个「朝主房一侧」的站位，避免修墙工跑到墙外。
+    const stand = pro.repairWallApproachPos ? pro.repairWallApproachPos(this, obj) : null;
+    if (stand && (code == ERR_NOT_IN_RANGE || !this.pos.isEqualTo(stand))) {
+        const ret = this.moveTo(stand, { range: 0, reusePath: 20, visualizePathStyle: { stroke: "#fffa00" } });
+        if (typeof ERR_NO_PATH == "undefined" || ret !== ERR_NO_PATH) {
+            if (this.ticksToLive % 3) this.memory.dontPullMe = false;
+            return;
+        }
+        delete this.memory.repairWallStand;
+    }
+    if (code == ERR_NOT_IN_RANGE) {
+        // repair 的作用距离是 3：走到 3 格内即可，不需要贴到目标格上。
+        this.moveTo(obj, { range: 3, reusePath: 20, visualizePathStyle: { stroke: "#fffa00" } });
+    }
+    if (this.ticksToLive % 3) {
+        this.memory.dontPullMe = false;
+    }
+};
 
 global.StationDefense = pro;
 
 // BetterMove (loaded before prototype_creep) normally serves its cached path and
-// calls the engine's captured move() internally. Install the narrow W31 guard
+// calls the engine's captured move() internally. Install the civilian guard
 // after it so in-zone civilians use native moveTo with a fresh fenced route, and
 // every public move intent is checked once more before it reaches the engine.
 if (!(Creep.prototype as any)._w31SafeZoneMoveWrapped) {
@@ -1144,6 +1316,7 @@ if (!(Creep.prototype as any)._w31SafeZoneMoveWrapped) {
             if (roomName !== info.roomName || result === false || currentRoomName !== info.roomName) return result;
             const zone = info.cfg.safeZone;
             const fenced = result && result.clone ? result.clone() : new PathFinder.CostMatrix();
+            if (info.siege) return StationSiege.cost(info.siege, fenced, currentPos);
             const currentInside = isInZone(info, currentPos);
             for (let y = 0; y < 50; y++) {
                 for (let x = 0; x < 50; x++) {
@@ -1227,6 +1400,8 @@ if (!(Creep.prototype as any)._w31SafeZoneMoveWrapped) {
             }
             const next = nextRoomPosition(this.pos, direction);
             if (!next) return blockedMoveCode();
+            if (info.siege) return StationSiege.allowed(info.siege, this.pos, next)
+                ? nativeMove.apply(this, arguments as any) : blockedMoveCode();
             if (isInZone(info, this.pos)) {
                 if (!isInZone(info, next)) return blockedMoveCode();
             } else {
@@ -1258,3 +1433,5 @@ if (!(Creep.prototype as any)._w31SafeZoneMoveWrapped) {
     }
     (Creep.prototype as any)._w31SafeZoneMoveWrapped = true;
 }
+
+export { pro as stationDefense };

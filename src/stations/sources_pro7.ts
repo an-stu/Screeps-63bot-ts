@@ -71,6 +71,8 @@ export const sourceMethods7: any = {
         // 单元测试的 room 桩 / 无视野伪 room：一律不退役
         if (typeof room.find != "function") return false;
         if (pro.defenseLairs(room).length) { delete creep.memory.idleSince; return false; }
+        // 有可拆的 core = 有活干，别按“闲置”退役（用户 2026-12-06）。
+        if (pro.defenderCoreTarget(room)) { delete creep.memory.idleSince; return false; }
         const hostiles = pro.defenseHostiles(room).filter((h: any) => pro.outerHostileIsThreat(h));
         if (hostiles.length) { delete creep.memory.idleSince; return false; }
         // 超编立刻退：按 ttl 最长者留一只，其余立刻回收。

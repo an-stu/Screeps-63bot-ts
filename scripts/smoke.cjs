@@ -336,7 +336,7 @@ if (decoded[0].x !== 10 || decoded[0].y !== 49 || decoded[1].x !== 0 || decoded[
 }
 if (typeof sandbox.global.UtilsTask.taskData !== "function") throw new Error("global.UtilsTask 未挂载");
 if (typeof sandbox.global.HelperError.catchError !== "function") throw new Error("global.HelperError 未挂载");
-if (!/^0\.78\.5[0-9][0-9]/.test(sandbox.global.RUNTIME_PROFILE.version)) throw new Error("RUNTIME_PROFILE 版本异常: " + sandbox.global.RUNTIME_PROFILE.version);
+if (!/^0\.78\.\d{3}(-ts)?$/.test(sandbox.global.RUNTIME_PROFILE.version)) throw new Error("RUNTIME_PROFILE 版本异常: " + sandbox.global.RUNTIME_PROFILE.version);
 if (typeof sandbox.global.Logger.log !== "function") throw new Error("global.Logger 未挂载");
 sandbox.global.Logger.log("Core", "smoke log");
 const uf = new sandbox.global.UnionFind(4);
@@ -609,7 +609,9 @@ if (typeof sandbox.global.TalkAll !== "function") throw new Error("TalkAll 缺�
 if (typeof sandbox.global.StrategyBuildCrossShard.exec !== "function") throw new Error("StrategyBuildCrossShard 缺失");
 if (typeof sandbox.global.missionFunc.spawnCrossShardBuilder !== "function") throw new Error("missionFunc.spawnCrossShardBuilder 缺失");
 if (typeof sandbox.global.RaL1Siege.tick !== "function") throw new Error("RaL1Siege 缺失");
-if (typeof sandbox.global.RaL1Watch.exec !== "function") throw new Error("RaL1Watch 缺失");
+if (typeof sandbox.global.StationSiege.prepare !== "function") throw new Error("StationSiege 缺失");
+if (typeof sandbox.global.MeleeDefense.exec !== "function") throw new Error("MeleeDefense 缺失");
+if (typeof sandbox.global.MeleeDefenseLegacy.migrate !== "function") throw new Error("MeleeDefenseLegacy 缺失");
 if (typeof sandbox.global.StrategyClaimCrossShard.exec !== "function") throw new Error("StrategyClaimCrossShard 缺失");
 if (typeof sandbox.global.OuterInvaderDefense.run !== "function") throw new Error("OuterInvaderDefense 缺失");
 if (typeof sandbox.global.OuterInvaderPlan.choose !== "function") throw new Error("OuterInvaderPlan 缺失");

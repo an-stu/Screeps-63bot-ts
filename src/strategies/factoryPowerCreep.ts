@@ -5,6 +5,73 @@
  * creepName = "OPF"+level（例如 OPF1/OPF2），由 `OPF_x` 旗标指定目标房。
  */
 
+/** 判断一个 powerSpawn 是否是目标房当前可用的自有 PowerSpawn。 */
+function ownedPowerSpawn(powerSpawn: any, roomName: string): boolean {
+    if (!powerSpawn || powerSpawn.my === false) return false;
+    if (powerSpawn.structureType && typeof STRUCTURE_POWER_SPAWN !== "undefined"
+        && powerSpawn.structureType !== STRUCTURE_POWER_SPAWN) return false;
+    if (powerSpawn.room?.my === false || (powerSpawn.room?.name && powerSpawn.room.name !== roomName)) return false;
+    return typeof powerSpawn.isActive !== "function" || powerSpawn.isActive();
+}
+
+/**
+ * 校验一个 OPF 旗标与目标房的 PowerCreep / PowerSpawn 是否配套，返回上下文。
+ * 旗标名、PC 名/角色/房间、分片、主房、双方 powerSpawn 都必须一致。
+ */
+function opfContext(flag: any): { pc: any; room: any; powerSpawn: any; roomName: string } | undefined {
+    const parts = typeof flag?.getNameSplit === "function" ? flag.getNameSplit() : null;
+    if (!Array.isArray(parts) || parts[0] !== "OPF" || !parts[1]
+        || (flag.name && !["OPF" + parts[1], "OPF_" + parts[1]].includes(flag.name))) return;
+    const pc: any = (Game.powerCreeps as any)?.[parts[1]];
+    if (!pc || pc.my === false || (pc.name && pc.name !== parts[1])
+        || (pc.memory?.role && pc.memory.role !== "OPF")) return;
+
+    const flagRoom = flag.room;
+    const roomName: string = flag.pos?.roomName || flagRoom?.name;
+    if (!roomName || flagRoom?.my !== true || (flagRoom.name && flagRoom.name !== roomName)
+        || (pc.memory?.roomName && pc.memory.roomName !== roomName)) return;
+
+    const localShard = Game.shard?.name
+        || (typeof LOCAL_SHARD_NAME !== "undefined" ? LOCAL_SHARD_NAME : undefined);
+    const pcShard = pc.shard
+        || (typeof LOCAL_SHARD_NAME !== "undefined" ? LOCAL_SHARD_NAME : localShard);
+    if (localShard && pcShard && localShard !== pcShard) return;
+
+    const room = pc.ticksToLive
+        ? (typeof pc.mainRoom === "function" ? pc.mainRoom() : undefined)
+        : ((typeof pc.mainRoom === "function" && pc.mainRoom()) || flagRoom);
+    if (!room || room.my === false || (room.name && room.name !== roomName)) return;
+    const powerSpawn = room.powerSpawn;
+    const flagPowerSpawn = flagRoom.powerSpawn;
+    if (!ownedPowerSpawn(powerSpawn, roomName) || !ownedPowerSpawn(flagPowerSpawn, roomName)
+        || (powerSpawn.id && flagPowerSpawn.id && powerSpawn.id !== flagPowerSpawn.id)) return;
+    return { pc, room, powerSpawn, roomName };
+}
+
+/** 把唯一一条 renewMainRoom 任务压到任务栈末尾（已在末尾则不重复加）。 */
+function queueRenewal(pc: any): void {
+    pc.memory ||= {};
+    if (!Array.isArray(pc.memory.tasks)) pc.memory.tasks = [];
+    const tasks: any[] = pc.memory.tasks;
+    const renewals = tasks.filter(task => task?.taskName === "renewMainRoom").length;
+    if (renewals === 1 && tasks[tasks.length - 1]?.taskName === "renewMainRoom") return;
+    if (renewals) pc.memory.tasks = tasks.filter(task => task?.taskName !== "renewMainRoom");
+    pc.addRenewMainRoomTask();
+}
+
+/** MIN_CPU 下任务循环暂停：就地执行 renew / moveTo，不往栈里塞爬不动的续命任务。 */
+function renewDuringMinCpu(pc: any, powerSpawn: any): void {
+    // The ordinary PowerCreep task loop is paused under MIN_CPU. Keep its
+    // recoverable work on the stack, but do not queue a renew task it cannot run.
+    if (pc.memory?.tasks?.some((task: any) => task?.taskName === "renewMainRoom"))
+        pc.memory.tasks = pc.memory.tasks.filter((task: any) => task?.taskName !== "renewMainRoom");
+    if (pc.pos?.isNearTo?.(powerSpawn) && typeof pc.renew === "function") {
+        const result = pc.renew(powerSpawn);
+        if (result !== ERR_NOT_IN_RANGE) return;
+    }
+    pc.moveTo?.(powerSpawn, { reusePath: 25 });
+}
+
 const pro = {
     /** 取该房的工厂 PC（按 `OPF_x` 旗标名找 Game.powerCreeps）。 */
     getPowerCreep(room: any, flag?: any): any {
@@ -38,18 +105,28 @@ const pro = {
         const room = flag.room;
         if (!room || !room.my) return hint("不是自己的房间");
         if (!room.powerSpawn) return hint("没有 PowerSpawn");
-        const pc = Game.powerCreeps[flag.getNameSplit()[1]];
-        if (!pc) return hint("没有创建 PowerCreep");
+        const context = opfContext(flag);
+        if (!context) return hint("OPF 旗子与本房 PowerCreep/PowerSpawn 不匹配");
+        const { pc, room: mainRoom, powerSpawn, roomName } = context;
+        const evacuating = !!global.StationDefense?.nukeEvacActive?.(mainRoom);
         // spawnCooldownTime is the timestamp when spawning becomes available.
-        if (!pc.ticksToLive && (!pc.spawnCooldownTime || pc.spawnCooldownTime <= Date.now())) {
-            pc.spawnPowerCreep(room.powerSpawn, "OPF", flag.pos.roomName);
+        if (!pc.ticksToLive) {
+            if (!evacuating && (!pc.spawnCooldownTime || pc.spawnCooldownTime <= Date.now()))
+                pc.spawnPowerCreep(powerSpawn, "OPF", roomName);
+            return;
         }
-        if (!pc.ticksToLive) return;
+        // 续命优先于停车、取 ops 和一切普通 power 工作。普通模式把一条可续的任务推到栈顶；
+        // MIN_CPU 下 execLastTask 暂停，就地执行 intent。
+        if (!evacuating && typeof pc.needRenewInRoom === "function" && pc.needRenewInRoom()) {
+            if (typeof MIN_CPU !== "undefined" && MIN_CPU) renewDuringMinCpu(pc, powerSpawn);
+            else queueRenewal(pc);
+            return;
+        }
         // 先把免费的 ops 生成用了（瞬时、不占任务栈）：ops 归零的 PC 多半就是因为
         // 所在房 ops < 200、needGetOps 永远轮不到，而 GENERATE_OPS 本可白产。
         if (pc.needGenerateOps()) pc.generateOps();
-        const mainRoom = pc.mainRoom();
-        if (!mainRoom) return;
+        if (mainRoom.name === "W31N55" && Game.shard?.name === "shard3"
+            && pc.serviceReliefSpawn?.(mainRoom)) return;
         // needPower 纯读；会改任务栈的停车抢占分支要么提前 return、要么不进 isFree 链。
         const factoryNeedsPower = !!(global.StationFactory && mainRoom.factory
             && pc.powers[PWR_OPERATE_FACTORY] && StationFactory.needPower(mainRoom));
@@ -67,8 +144,7 @@ const pro = {
         }
         if (pc.isFree()) {
             let obj: any = undefined;
-            if (pc.needRenewInRoom()) pc.addRenewMainRoomTask();
-            else if (pc.needGetOps()) pc.getRoomOps();
+            if (pc.needGetOps()) pc.getRoomOps();
             else if ((obj = pc.needOpExt())) pc.addTask(UtilsTask.task(obj, "OpExt"));
             else if (mainRoom.storage && (obj = pc.needOpStorage(mainRoom.storage))) pc.addTask(UtilsTask.task(obj, "OpStorage"));
             else if ((obj = pc.needOpSource())) pc.addTask(UtilsTask.task(obj, "OpSource"));

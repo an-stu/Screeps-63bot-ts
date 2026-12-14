@@ -43,19 +43,34 @@ const roomMemory = (name: any): any => Memory.rooms[name] || (Memory.rooms[name]
 const hasUnclearedGroup = (intel: any, visible: any): boolean => intel?.units?.length >= 2
     && (visible || intel.until > Game.time || intel.units.some((u: any) => u?.until > Game.time));
 
-/** 是否是已验证过的双只组合（纯 RA 对 / 轻 hybrid 对 / 强化战士+纯奶对），且两只都还没过期。 */
+/** 是否是已验证过的双只组合（纯 RA 对 / 轻 hybrid 对 / 强化战士+纯奶对等），且两只都还没过期。 */
 const testedGroup = (intel: any): boolean => !intel.mixed && !intel.unknown
     && intel.units.every((u: any) => u?.until > Game.time)
     && (OuterInvaderPlan.isTestedRangerPair?.(intel.units)
         || OuterInvaderPlan.isTestedHybridPair?.(intel.units)
-        || OuterInvaderPlan.isTestedFighterHealerPair?.(intel.units));
+        || OuterInvaderPlan.isTestedFighterHealerPair?.(intel.units)
+        || OuterInvaderPlan.isTestedBoostedHybridRangerPair?.(intel.units)
+        // 用户 2026-12-07：其余多怪组合也按严格 profile 验证放行。
+        || OuterInvaderPlan.isTestedMeleePair?.(intel.units)
+        || OuterInvaderPlan.isTestedRangedHybridPair?.(intel.units)
+        || OuterInvaderPlan.isTestedRangedHealerPair?.(intel.units));
 
 /** 方案是否属于「已验证可单人应对双只」的几种 key（强化混编+纯奶只对已验证组合放行）。 */
 const testedGroupPlan = (plan: any, intel: any): boolean => plan?.bodies?.length === 1
     && (plan.key === "two-ranged" || plan.key === "two-boosted-ranged-large" || plan.key === "two-light-hybrid"
         // 强化混编攻击手 + 纯奶：仅对已验证组合放行（2026-12-04 E42S29）
         || (plan.key === "boosted-melee-plus-healer"
-            && !!OuterInvaderPlan.isTestedFighterHealerPair?.(intel?.units)));
+            && !!OuterInvaderPlan.isTestedFighterHealerPair?.(intel?.units))
+        // 用户 2026-12-07（E52S29）：强化 hybrid + 无强化 ranger 的已验证反制。
+        || (plan.key === "boosted-hybrid-pair-kiter"
+            && !!OuterInvaderPlan.isTestedBoostedHybridRangerPair?.(intel?.units)
+            // 回合上限：排除 68/95 回合的马拉松组合（模拟矩阵里的长战样本）。
+            && plan.rounds <= 30)
+        // 用户 2026-12-07：其余已验证多怪组合对应的方案一并放行。
+        || (plan.key === "two-melee" && !!OuterInvaderPlan.isTestedMeleePair?.(intel?.units))
+        || (plan.key === "melee-plus-healer" && !!OuterInvaderPlan.isTestedFighterHealerPair?.(intel?.units))
+        || (plan.key === "ranged-plus-hybrid" && !!OuterInvaderPlan.isTestedRangedHybridPair?.(intel?.units))
+        || (plan.key === "ranged-plus-healer" && !!OuterInvaderPlan.isTestedRangedHealerPair?.(intel?.units)));
 
 /** 在场单位是否仍被已派出的方案完全覆盖（逐只比对攻/远/奶/移速与强化）。 */
 const liveGroupStillCovered = (op: any, intel: any): boolean => op?.names?.length > 0 && testedGroupPlan(op.choice?.plan, intel)
@@ -448,6 +463,40 @@ function garrison(creep: any): any {
 }
 
 /**
+ * 用户 2026-12-06（shard2 E52S26 现场：驻守爬看着 invader core 发呆）：
+ * 驻守时若房间里有**已部署的 1 级以下** invader core（不刷怪、没有塔），
+ * 直接上去拆 —— 不必等 coreBuster 走完 150+ tick 的路。2 级起 core 有塔和
+ * 刷怪，交给 coreBuster 的 T3 专队，驻守爬硬啃会被打穿。
+ * 返回 true = 本 tick 已在处理 core（攻击或接近），调用方不要再 garrison。
+ */
+function strikeIdleCore(creep: any): boolean {
+    if (!creep || !creep.room || typeof creep.getActiveBodyparts !== "function") return false;
+    const room: any = creep.room;
+    if (room._idleCoreTick !== Game.time) {
+        room._idleCoreTick = Game.time;
+        room._idleCore = (room.find(FIND_STRUCTURES) || []).find((s: any) =>
+            s && s.structureType === STRUCTURE_INVADER_CORE
+            && !(s.ticksToDeploy > 0) && (s.level || 0) <= 1) || null;
+    }
+    const core = room._idleCore;
+    if (!core || !core.pos) return false;
+    const melee = creep.getActiveBodyparts(ATTACK) > 0;
+    const ranged = creep.getActiveBodyparts(RANGED_ATTACK) > 0;
+    if (!melee && !ranged) return false;
+    const dist = range(creep.pos, core.pos);
+    // 引擎：attack 与 heal 同 tick 冲突（heal 优先、attack 被跳过）。
+    // 近战够得着的这一 tick 只打不奶；其余时候照常自愈。
+    if (melee && dist <= 1) {
+        creep.attack(core);
+        return true;
+    }
+    if (ranged && dist <= 3) creep.rangedAttack(core);
+    else creep.moveTo(core, { range: melee ? 1 : 3, reusePath: 3 });
+    if (creep.hits < creep.hitsMax) creep.heal(creep);
+    return true;
+}
+
+/**
  * 驻军遇新危险直接打（打不过由外矿策略另派对应配置）；没危险就地驻守。
  * 已打完/被替换、不在当前订单编制里的防守爬都走这里，所以既不离开房间也不回收。
  */
@@ -456,7 +505,8 @@ function engageOrGarrison(creep: any, task: any): boolean {
     const enemies = hostileCreeps(creep.room)
         .filter((c: any) => isInvader(c) && dangerous(OuterInvaderPlan.profile(c)));
     if (!enemies.length) {
-        if (!garrison(creep)) recycle(creep, task, false);
+        // 先拆旁边的低级 core（用户 2026-12-06），没 core 才原地驻守。
+        if (!strikeIdleCore(creep) && !garrison(creep)) recycle(creep, task, false);
         return true;
     }
     const target = (typeof creep.pos.findClosestByRange === "function"
@@ -498,6 +548,8 @@ function healInPlace(creep: any): void {
 function tryGarrison(creep: any, task: any): boolean {
     if (!creep || !creep.room || !task || creep.room.name !== task.roomName) return false;
     if (liveInvaderDanger(creep.room)) return false;
+    // 有可拆的低级 core 就先拆（用户 2026-12-06），别原地驻守干等专队。
+    if (strikeIdleCore(creep)) return true;
     if (!garrison(creep)) recycle(creep, task, false);
     return true;
 }
@@ -819,6 +871,8 @@ function run(creep: any, task: any): any {
     if (atMine && (!intel || !intel.unknown && !intel.mixed && intel.units.length === 0)) {
         // 胜利后原地驻守，不回收、不离开房间；驻守必须找得到不堵路的站位，找不到就回收；
         // 只原地治疗，不追伤员（追人会一直移动）。
+        // 用户 2026-12-06（E52S26）：房里还有已部署的低级 core 时先拆它。
+        if (strikeIdleCore(creep)) return;
         healInPlace(creep);
         if (!garrison(creep)) recycle(creep, task, false);
         return;

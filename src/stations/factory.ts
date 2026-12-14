@@ -20,6 +20,7 @@ const STAT_CLEAR = "clear";
 const STAT_FILL = "fill";
 const STAT_PRODUCE = "produce";
 const FACTORY_SLEEP_TIME = 20;
+const FACTORY_MIN_ENERGY = 50000; // 用户 2026-12-08：本房工厂门槛从 10 万降到 5 万
 /** 无等级合成的批次。 */
 const BASE_BATCH_SIZE = 30;
 /** 压缩原矿时每房每种至少保留量（lab 做化合物还要用）。 */
@@ -150,8 +151,8 @@ const pro = {
 
     /** 是否需要给工厂上 OP（只有高级商品且能量充裕才消耗 ops）。 */
     needPower(room: any): boolean {
-        // 能量不充裕时不消耗 ops 给工厂上电，等 surplus 恢复再开。
-        if (!StationHive.isEnergyAbundant()) return false;
+        // 用户 2026-12-08：不用账号级 isEnergyAbundant —— 任一房缺能会把所有
+        // 有 PC 的工厂一起拖住（E34S29 20 万能量也不工作）。上电只看本房条件。
         if (!room.factory || room.factory.cooldown) return false;
         const sm = room.memory[pro.stationName];
         return !!(sm && sm.produce
@@ -213,7 +214,7 @@ const pro = {
         // 动态平衡：只有本房 >=10 万能量时才做高级商品合成。
         // 原来还叠加了账号级 isEnergyAbundant()，会把「别处一房缺能」变成
         // 「本房工厂停产」——本房能量充足就应当继续生产。
-        if (StationCarry.roomMassStoreCnt(room, RESOURCE_ENERGY) < 100000) return undefined;
+        if (StationCarry.roomMassStoreCnt(room, RESOURCE_ENERGY) < FACTORY_MIN_ENERGY) return undefined;
         const flag: any = room.find(FIND_FLAGS, { filter: (e: any) => e.name.indexOf("OPF") >= 0 }).head();
         if (!flag) return undefined;
         const split = flag.getNameSplit();
@@ -261,7 +262,7 @@ const pro = {
     /** 无等级合成：基础商品 + 压缩 bar（含利润率门槛）+ 电池。 */
     noLevel(room: any): any {
         // 动态平衡：只有本房 >=10 万能量时才做基础商品/压缩合成（同 highLevel）。
-        if (StationCarry.roomMassStoreCnt(room, RESOURCE_ENERGY) < 100000) return undefined;
+        if (StationCarry.roomMassStoreCnt(room, RESOURCE_ENERGY) < FACTORY_MIN_ENERGY) return undefined;
         for (const com of BASE_DEPOSITS) {
             if (StationCarry.roomMassStoreCnt(room, com) >= BASE_BATCH_SIZE) {
                 const produce = BASE_COMMODITIES_MAP[com];
@@ -344,16 +345,8 @@ const pro = {
         if (!sm) sm = room.memory[pro.stationName] = {};
         if (!sm.lastCooldown) sm.lastCooldown = Game.time;
         if (!sm.stat) sm.stat = STAT_CLEAR;
-        // 能量不充裕时，把尚未真正开始的 FILL / 未上电 PRODUCE 退回 clear，
-        // 否则会卡在 produce + !powered 状态，等待永远不会来的 OP。
-        if (!StationHive.isEnergyAbundant()
-            && (sm.stat == STAT_FILL || (sm.stat == STAT_PRODUCE && !sm.powered))) {
-            sm.stat = STAT_CLEAR;
-            sm.produce = undefined;
-            sm.powered = false;
-            sm.lastCooldown = Game.time;
-            return;
-        }
+        // 用户 2026-12-08：不再用账号级 isEnergyAbundant 重置 FILL/PRODUCE；
+        // 本房阈值由 noLevel/highLevel 的 FACTORY_MIN_ENERGY 控制。
         if (sm.lastCooldown <= Game.time) {
             if (sm.stat == STAT_CLEAR) { // 清理阶段
                 sm.powered = false;

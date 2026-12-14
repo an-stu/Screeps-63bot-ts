@@ -14,8 +14,9 @@ const AVOID_ROOMS: string[] = ["W35N50", "W34N50", "W33N50", "W33N60", "W32N60",
 /** 历史遇袭过的房间：省 CPU 时也直接按 L2 强化准备。 */
 const HOSTILE_ROOMS: string[] = ['W30N53', "W30N51", "W30N52", "W30N54", "W30N55", 'W36N50', 'W37N50'];
 
-/** 少于这个 power 的窝不去打（用户 2026-10-08 从 5000 提到 6000）。 */
-const MIN_POWER = 6000;
+// 少于这个量的不去挖（用户 2026-10-08 从 5000 提到 6000；
+// 用户 2026-12-08：shard2 降到 4000）。
+const MIN_POWER = (typeof Game !== "undefined" && Game.shard && Game.shard.name === "shard2") ? 4000 : 6000;
 /** 第一次看到的剩余消失时间少于此值不采集（不够跑一趟）。 */
 const MIN_DECAY = 4200;
 /** 出兵房 storage 存着的 power 超过这么多就不再开新任务。 */
@@ -26,6 +27,21 @@ const ROOM_MAX_POWER_CNT = 300000;
  * 加上最高 300 的行军时间，750 tick × 600 = 450000。
  */
 const CARRY_WAIT_HITS = 450000;
+
+// 用户 2026-12-09：Zortea 特殊房（E29S31 五格内）的 PB 采集小队才用 T3 TOUGH 坦克；
+// deposit 与 PB 独立，deposit 守卫不用这套（deposit 一律 10A11M1H / 远程守卫）。
+const ZORTEA_CORE_ROOM = "E29S31";
+const ZORTEA_SPECIAL_RADIUS = 5;
+
+/** 房名是否在 Zortea 特殊房（E29S31 直线距离 ≤5）范围内；线性距离算不了时按否处理。 */
+function isZorteaSpecialRoom(roomName: string): boolean {
+    if (!roomName || !Game.map || !Game.map.getRoomLinearDistance) return false;
+    try {
+        return Game.map.getRoomLinearDistance(ZORTEA_CORE_ROOM, roomName) <= ZORTEA_SPECIAL_RADIUS;
+    } catch (e) {
+        return false;
+    }
+}
 
 /** 强化档位：0 不强化、1 只 damage、2 L1（damage1+attack1）、3 L2（damage2+attack1）。 */
 const NO_BOOST = 0;
@@ -456,6 +472,41 @@ const pro: any = {
             index: index
         };
     },
+    /** Zortea 坦克的 TOUGH 强化：T3 优先，配不出退回 T2/T1。 */
+    zorteaTopBoostLevel(room: any, action: string, parts: number): number {
+        if (!global.StationLab || !StationLab.boostAbleLevel) return -1;
+        for (let level = 2; level >= 0; level--) {
+            if (StationLab.boostAbleLevel(room, action, parts, level, level) >= 0) return level;
+        }
+        return -1;
+    },
+
+    /**
+     * Zortea 特殊房 PB 采集小队 —— 坦克：
+     * 2×XGHO2 TOUGH + 25M + 23A，不带 HEAL（专职奶跟队）；先清敌再打 PB。
+     * 这套体型只给 PB 的 Zortea 小队，deposit 一律 10A11M1H。
+     */
+    PBZorteaTankSpawnData(room: any, memory: any): any {
+        const tasks = [UtilsTask.taskData("AttackerPB", "registerAttackerPB", memory)];
+        const body = ManagerCreeps.calcBodyPart([[TOUGH, 2], [MOVE, 25], [ATTACK, 23]]);
+        const dmgLevel = pro.zorteaTopBoostLevel(room, "damage", 2);
+        const toughRes: any = dmgLevel >= 0 ? BOOST_RES["damage"][dmgLevel] : null;
+        if (toughRes && StationLab.boostAble(room, { [toughRes]: 30 * 2 }))
+            tasks.push(StationLab.generatorBoostResTask({ [toughRes]: 30 * 2 }, room).head());
+        return { body, tasks };
+    },
+
+    /**
+     * Zortea 特殊房 PB 采集小队 —— 奶：1R19H20M，只奶坦克，不主动打 PB。
+     * 用户 2026-12-09：奶妈禁止任何强化（LO/LHO2/XLHO2 都不贴）—— 只针对
+     * Zortea 这套坦克小队；普通 PB / 外矿的 T1/T2/T3 强化车队不受影响。
+     */
+    PBZorteaHealerSpawnData(room: any, memory: any): any {
+        const tasks = [UtilsTask.taskData("HealerPB", "registerHealerPB", memory)];
+        const body = ManagerCreeps.calcBodyPart([[RANGED_ATTACK, 1], [MOVE, 20], [HEAL, 19]]);
+        return { body, tasks };
+    },
+
     /** 攻击手体型 + 强化任务：不强化 20A+20M；只强化 damage 是 21A+22M+2T；L1/L2 是 20A+24M+5T。 */
     PBAttackSpawnData(room: any, memory: any, boostType: number): any {
         const tasks = [UtilsTask.taskData("AttackerPB", "registerAttackerPB", memory)];
@@ -517,12 +568,16 @@ const pro: any = {
     /** 把一波（攻击手 + 奶妈）压进 directSpawnQueue；已有队列就不重复建。 */
     spawnPBTeam(room: any, flag: any, boostLevel: number): boolean {
         if (flag.memory.directSpawnQueue) return false;
+        const memory = pro.taskData(flag, flag.memory.index || 0);
+        // 用户 2026-12-09：Zortea 五格内的 PB 采集队改用 T3 TOUGH 坦克 + 专职奶；
+        // 其余 PB 任务保持原有攻击手 + 奶妈组合。
+        const spawnList = isZorteaSpecialRoom(flag.memory.roomName || flag.pos.roomName)
+            ? [pro.PBZorteaTankSpawnData(room, memory), pro.PBZorteaHealerSpawnData(room, memory)]
+            : [pro.PBAttackSpawnData(room, memory, boostLevel),
+                pro.PBHealSpawnData(room, memory, boostLevel)];
         flag.memory.directSpawnQueue = {
             createdAt: Game.time,
-            spawnList: [
-                pro.PBAttackSpawnData(room, pro.taskData(flag, flag.memory.index || 0), boostLevel),
-                pro.PBHealSpawnData(room, pro.taskData(flag, flag.memory.index || 0), boostLevel)
-            ]
+            spawnList,
         };
         return true;
     },

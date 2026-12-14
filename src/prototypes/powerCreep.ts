@@ -114,7 +114,7 @@ PowerCreep.prototype.storageOnCapacityCliff = function (this: any): boolean {
 PowerCreep.prototype.needOpStorage = function (this: any, storage: StructureStorage | undefined): StructureStorage | false {
     const pcPower = this.powers[PWR_OPERATE_STORAGE];
     if (!storage) return false;
-    const effect = storage.effects && storage.effects.find((e: any) => e.power == PWR_OPERATE_STORAGE);
+    const effect = storage.effects && storage.effects.find((e: any) => (e.effect ?? e.power) === PWR_OPERATE_STORAGE);
     // **付不起就别挂任务**（2026-11-12 W31N55）：usePower 的 ops 成本是 100，
     // 而 OpStorage 对 ERR_NOT_ENOUGH_RESOURCES 是「弹栈交给别人」—— 不在这里拦，
     // 就会每 3 tick 挂一次、下一 tick 必然失败弹掉，PC 整个周期都耗在这条注定
@@ -203,44 +203,59 @@ PowerCreep.prototype.OpSource = function (this: any): void {
 
 /** 房间是否有 powerBank 任务旗标（持久化查询，避免每 tick find）。 */
 PowerCreep.prototype.hasPBInRoom = function (this: PowerCreep, room: Room): boolean {
-    if (!global.ManagerFlags) return false;
+    if (!global.ManagerFlags || (global.isCpuFeatureEnabled && !isCpuFeatureEnabled("powerBank"))) return false;
     const flags = ManagerFlags.getFlagsByPrefix("powerBank") || [];
     return flags.some((f: Flag) => f.getRoomName(1) === room.name);
 };
 
-/** 是否该给 spawn 放 OP_SPAWN（只在 spawn 全忙/PB 房时花 ops）。 */
-PowerCreep.prototype.needOpSpawn = function (this: any): StructureSpawn | false {
-    const pcPower = this.powers[PWR_OPERATE_SPAWN];
-    if (!pcPower || pcPower.cooldown > 0) return false;
-    // ops 很贵：至少保留 200 ops（两次效果）。
-    if ((this.store[RESOURCE_OPS] || 0) < 200) return false;
-    // **容量悬崖上的房，OP_STORAGE 的 100 ops 要先扣出来**（2026-11-12 W31N55）：
-    // 一次 OP_SPAWN 花 100 ops ≈ 这只 PC 900 tick 的全部 ops 收入，换来的只是
-    // 缩短 10~40% 孵化时间；而同房 OP_STORAGE 断档 = storage 永久卡死（见
-    // storageOnCapacityCliff 的说明）。所以悬崖边上必须留出 200 + 100 才允许花。
-    if (this.storageOnCapacityCliff()
-        && (this.store[RESOURCE_OPS] || 0) < 200 + POWER_INFO[PWR_OPERATE_STORAGE].ops) return false;
-    const room = this.mainRoom();
-    if (!room || !room.my) return false;
-    // 什么时候值得花这笔 ops：
-    //  1) PB 任务房：为了快速把抢 PB 的爬生出来。
-    //  2) 出兵压力大的房：所有 spawn 都忙说明确实在排队。
-    // 这是通用规则，与具体房间无关。
-    if (!this.hasPBInRoom(room)) {
-        const spawns: StructureSpawn[] = room.spawn || [];
-        const busy = spawns.filter((s: StructureSpawn) => s.spawning).length;
-        if (!spawns.length || busy < spawns.length) return false;
+// Operate Spawn 只影响新 creeps 的 needTime（孵化开始时已确定），不会缩短
+// 已经在进行的孵化。优先选下一个空闲、未带 OP_SPAWN 效果的位置。
+function spawnPowerActive(spawn: any): boolean {
+    return !!(spawn.effects && spawn.effects.some((e: any) => (e.effect ?? e.power) === PWR_OPERATE_SPAWN
+        && (e.ticksRemaining == null || e.ticksRemaining > 0)));
+}
+
+function spawnOpsFloor(pc: any): number {
+    return 200 + (pc.storageOnCapacityCliff() ? POWER_INFO[PWR_OPERATE_STORAGE].ops : 0);
+}
+
+function garrisonQueue(room: any): boolean {
+    return Object.values(Memory.crossShardGarrisons || {}).some((cfg: any) => {
+        if (!cfg?.active || !cfg.dispatchEnabled || cfg.spawnRoom !== room.name
+            || (cfg.originShard && cfg.originShard !== Game.shard.name) || !cfg.remote?.open) return false;
+        const age = Date.now() - cfg.remote.observedAt;
+        return age >= 0 && age <= 150000 && (cfg.dispatchError === "waiting spawn capacity"
+            || (cfg.wave && Object.keys(cfg.roster || {}).length < (cfg.formation === "A1H1" ? 2 : 4)));
+    });
+}
+
+function nextSpawn(pc: any, room: any): any {
+    const spawns = room?.spawn;
+    if (!room?.my || !spawns?.length || room.controller?.isPowerEnabled === false) return false;
+    const occupied = (s: any): boolean => !!(s.spawning || room.spawnedMap?.[s.id]);
+    if (!spawns.every(occupied) && !garrisonQueue(room) && !pc.hasPBInRoom(room)) return false;
+    let best: any;
+    let delay = Infinity;
+    for (const s of spawns) {
+        if (s.my === false || spawnPowerActive(s) || s.isActive?.() === false) continue;
+        const wait = s.spawning?.remainingTime ?? (occupied(s) ? 150 : 0);
+        if (wait < delay) { best = s; delay = wait; }
     }
-    const freeSpawns = (room.spawn || []).filter((s: any) => !s.effects || !s.effects.some((e: any) => e.power == PWR_OPERATE_SPAWN));
-    if (!freeSpawns.length) return false;
-    const spawning = freeSpawns.filter((s: StructureSpawn) => s.spawning);
-    return spawning[0] || freeSpawns[0];
+    return best || false;
+}
+
+/** 是否该给 spawn 放 OP_SPAWN（只在 spawn 全忙/PB/驻军排队时花 ops）。 */
+PowerCreep.prototype.needOpSpawn = function (this: any): StructureSpawn | false {
+    const power = this.powers[PWR_OPERATE_SPAWN];
+    if (!power || power.cooldown > 0 || (this.store[RESOURCE_OPS] || 0) < spawnOpsFloor(this)) return false;
+    return nextSpawn(this, this.mainRoom());
 };
 
 PowerCreep.prototype.OpSpawn = function (this: any): void {
-    const pcPower = this.powers[PWR_OPERATE_SPAWN];
+    const power = this.powers[PWR_OPERATE_SPAWN];
     const spawn = this.lastTaskObj();
-    if (!pcPower || pcPower.cooldown > 0 || !spawn) {
+    if (!power || power.cooldown > 0 || !spawn || spawnPowerActive(spawn)
+        || (this.store[RESOURCE_OPS] || 0) < spawnOpsFloor(this)) {
         this.popTask().execLastTask();
         return;
     }
@@ -249,7 +264,43 @@ PowerCreep.prototype.OpSpawn = function (this: any): void {
         return;
     }
     const code = this.usePower(PWR_OPERATE_SPAWN, spawn);
-    if (code != ERR_NOT_IN_RANGE) this.popTask().execLastTask();
+    if (code !== ERR_NOT_IN_RANGE) this.popTask().execLastTask();
+};
+
+// OPF 的常规任务栈在 MIN_CPU 下休眠：这里只按既有的 3 tick 节奏处理本房救援队列，
+// 绝不抢占仍在执行的任务。
+(PowerCreep.prototype as any).serviceReliefSpawn = function (this: any, room: any): boolean {
+    const power = this.powers[PWR_OPERATE_SPAWN];
+    if (!power || power.cooldown > 25 || this.room !== room || this.memory.roomName !== room.name
+        || this.needRenewInRoom() || global.StationDefense?.nukeEvacActive?.(room)) return false;
+    const tasks = this.memory.tasks || [];
+    if (tasks.length && (tasks.length !== 1 || tasks[0].taskName !== "goToNearPop")) return false;
+    const target = nextSpawn(this, room);
+    if (!target) return false;
+    const ops = this.store[RESOURCE_OPS] || 0;
+    const floor = spawnOpsFloor(this);
+    const due = room.storage && this.needOpStorage(room.storage);
+    if (due) return false;
+    let action: string;
+    let code: number;
+    if (ops < floor) {
+        const amount = Math.min(floor + POWER_INFO[PWR_OPERATE_SPAWN].ops - ops,
+            this.store.getFreeCapacity(RESOURCE_OPS));
+        const from = [room.storage, room.terminal].find((s: any) => s && s.store[RESOURCE_OPS] >= floor - ops);
+        if (!from || amount < floor - ops) return false;
+        if (tasks.length) this.popTask();
+        action = "withdraw";
+        code = this.withdraw(from, RESOURCE_OPS, Math.min(amount, from.store[RESOURCE_OPS]));
+        if (code === ERR_NOT_IN_RANGE) this.moveTo(from, { range: 1, maxRooms: 1, reusePath: 5 });
+    } else {
+        if (power.cooldown > 0) return false;
+        if (tasks.length) this.popTask();
+        action = "operate";
+        code = this.usePower(PWR_OPERATE_SPAWN, target);
+        if (code === ERR_NOT_IN_RANGE) this.moveTo(target, { range: 3, maxRooms: 1, reusePath: 5 });
+    }
+    this.memory.spawnService = { tick: Game.time, action, spawn: target.name, level: power.level, code };
+    return true;
 };
 
 /** 是否该给 tower 放 OP_TOWER（只在被攻击时花 10 ops/100t）。 */

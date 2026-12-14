@@ -344,9 +344,10 @@ const pro: any = {
     exec(room: any): void {
         // 外矿优先级低于本房核心：没有正常 keeper/carrier 时暂停一切外矿派发。
         if (!pro.homeCoreReady(room)) return;
+        const harFlags = ManagerFlags.getFlagsByPrefix("har");
+        if (!harFlags.length) return;
         if (room._outerPassTick === Game.time) return;
         room._outerPassTick = Game.time;
-        const harFlags = ManagerFlags.getFlagsByPrefix("har");
         const rows = pro.orderOuterMines(room, harFlags);
         // 拆核专队不受经济闸门影响（用户 2026-12-02）。invaderCoreBlocks 会把整行矿
         // 从 rows 剔掉，所以必须在 rows 判空之前派发：只剩 core 矿时 rows 为空。

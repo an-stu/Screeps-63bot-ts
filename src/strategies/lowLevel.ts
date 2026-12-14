@@ -19,8 +19,23 @@ function isTaskDispatchThrottled(): boolean {
     return typeof (taskDispatchThrottle as any) == "undefined" ? true : !!taskDispatchThrottle;
 }
 
-/** 就近敌人：攻击并贴近；没有敌人时解除「别拉我」标记。 */
+/** 重建中的殖民地：RCL≥6 但 storage 已丢（被人打掉/未重建）。 */
+function rebuildingColony(room: any): boolean {
+    return ((room?.controller?.level ?? room?.level) ?? 0) >= 6 && !room?.storage?.my;
+}
+
+/** 就近敌人：重建中的殖民地贴脸打人并回锚点；否则攻击并贴近，没敌人时解除「别拉我」标记。 */
 (Creep.prototype as any).lowLevelDefense = function (this: any): void {
+    const home: any = Game.rooms?.[this.memory.roomName];
+    if (rebuildingColony(home)) {
+        const adjacent = this.pos.findInRange(FIND_HOSTILE_CREEPS, 1)[0];
+        if (adjacent) this.attack(adjacent);
+        this.memory.dontPullMe = false;
+        const anchor = home.spawn?.[0] || home.controller;
+        if (anchor && !adjacent && !this.pos.inRangeTo(anchor, 2))
+            this.moveTo(anchor, { range: 2, maxRooms: this.room.name === this.memory.roomName ? 1 : 2 });
+        return;
+    }
     const em = this.pos.findClosestByPath(FIND_HOSTILE_CREEPS);
     if (em) {
         this.attack(em);
@@ -42,6 +57,8 @@ const pro: any = {
 
     /** 按本房能量容量算防守爬体型（1 ATTACK + 3 MOVE 为一组）并孵化。 */
     trySpawnLowLevelDefense(room: any): void {
+        // 丢 storage 的 RCL7 房只选得出 300 能量的新手防守（3M+1A），打不过强化双人组。
+        if (rebuildingColony(room)) return;
         const totalEnergy = room.getEnergyCapacityAvailable(room);
         const attackNeed = BODYPART_COST[ATTACK] + 3 * BODYPART_COST[MOVE];
         const cnt = Math.floor(totalEnergy / attackNeed);
@@ -78,8 +95,48 @@ const pro: any = {
         });
     },
 
+    /**
+     * 重建中的殖民地补 worker：目标 3 只（aid 被阻断且容量 <800 时 6 只）。
+     * 有空闲 spawn 且无敌方武装爬时按低级 worker 体型自孵；只要还缺人就返回 true。
+     */
+    rebuildStaff(room: any): boolean {
+        const blocked = Memory.crossShardGarrisons?.[room.name]?.aidBlockedRooms?.length;
+        const target = blocked && room.getEnergyCapacityAvailable() < 800 ? 6 : 3;
+        const count = room.creeps("worker", false).filter((c: any) => c.spawning || (c.ticksToLive ?? 1500) > 75).length;
+        if (count >= target) return false;
+        if (room.spawn.some((s: any) => !s.spawning) && !room.find(FIND_HOSTILE_CREEPS)
+            .some((c: any) => c.getActiveBodyparts(ATTACK) || c.getActiveBodyparts(RANGED_ATTACK))) {
+            const body = StationWork.getLowLevelWorkerBodyConfig(room);
+            if (body.length && Utils.getBodyEnergyNeed(body) <= (room.currentEnergyAvailable ?? room.getEnergyAvailable()))
+                StationHive.trySpawn(room, room.name, body, "worker", []);
+        }
+        return true;
+    },
+
     /** 给空闲 worker 派「可释放的直采」任务，顺带记下已在干活的矿点。 */
     assignDirectHarvest(room: any, sources: any, workers: any): void {
+        if (rebuildingColony(room) && Memory.crossShardBuilds?.[room.name]) {
+            // 重建中的援建房：terminal 有能量先搬能量；否则按矿点可走位与距离挑最优空闲矿点，
+            // 每矿的可分配人数上限为该矿周围可走格数。直接把 worker 派过去，不再走分配表。
+            const orders = workers.map((c: any) => c.headTask?.()).filter((t: any) => t?.taskName === "harvestEnergy");
+            const mines = sources.filter((s: any) => s.energy > 0).map((s: any) => ({
+                s, limit: s.pos.walkableAroundCnt(),
+                n: orders.filter((t: any) => t.id === s.id).length
+            }));
+            for (const c of workers) {
+                if (!c.isFree() || !c.storeEmpty()) continue;
+                if (room.terminal?.my && room.terminal.store[RESOURCE_ENERGY] >= 100) {
+                    c.addTask(UtilsTask.task(room.terminal, "carryRes", undefined, { resType: RESOURCE_ENERGY }));
+                    continue;
+                }
+                const score = (m: any): number => m.n * 20 + c.pos.getRangeTo(m.s);
+                const best = mines.filter((m: any) => m.n < m.limit).sort((a: any, b: any) => score(a) - score(b))[0];
+                if (!best) continue;
+                best.n++;
+                c.addTask(StationSources.generatorReleaseAbleHarTask(room.memory[StationSources.stationName][best.s.id]));
+            }
+            return;
+        }
         if (!sources.length) return;
         const assigned = new Set<any>();
         const available: any[] = [];
@@ -195,12 +252,18 @@ const pro: any = {
             // RCL<3 跨 shard 援建房：建设交给跨 shard 建筑爬，本地只产防守爬（用户政策）。
             if (Memory.crossShardBuilds && Memory.crossShardBuilds[room.name]) {
                 // 本地产爬已停，但在场的本地 worker 不能挂机：空手直采，
-                // 满载按 hive > 工地 > 升级 的顺序分配（2026-11-18）。
+                // 满载按「重建工地 / hive / 工地 / 升级」分配（2026-11-18；12-07 加重建工地）。
                 const localWorkers: any = room.creeps("worker");
+                const rebuilding = rebuildingColony(room);
+                const hiring = rebuilding && pro.rebuildStaff(room);
+                let fillers = localWorkers.filter((c: any) => c.headTask?.()?.taskName === "fillHive").length;
                 pro.assignDirectHarvest(room, pro.directHarvestSources(room), localWorkers);
                 localWorkers.filter((e: any) => e.isFree()).forEach((creep: any) => {
                     if (creep.storeEmpty()) return;
-                    if (StationHive.HiveNeedToFill(room)) creep.addTask(StationHive.generatorFillHiveTask(room, creep));
+                    if (rebuilding && StationWork.recoverySite(room) && !room.isDownGrade()
+                        && (!hiring || fillers >= 2 || !StationHive.HiveNeedToFill(room)))
+                        creep.addTask(StationWork.generatorBuildTask(creep));
+                    else if (StationHive.HiveNeedToFill(room)) { fillers++; creep.addTask(StationHive.generatorFillHiveTask(room, creep)); }
                     else if (StationWork.constructionNeedBuild(room) && !room.isDownGrade()) creep.addTask(StationWork.generatorBuildTask(creep));
                     else creep.addTask(StationUpgrade.generatorUpgradeTask(room));
                 });
@@ -375,7 +438,21 @@ const pro: any = {
                 // hive 满且升级容器 >300 时允许第 2 只，把富余能量转成升级速度（用户 2026-11-18）。
                 const surplus = !StationHive.HiveNeedToFill(room)
                     && (upgradeContainer.store[RESOURCE_ENERGY] || 0) > 300;
-                if (upgCnt == 0 || (upgCnt < 3 && (upgCnt < loadedFree - 1 || (surplus && upgCnt < 2)))) {
+                // 用户 2026-12-07（E41S19）：能量明显溢出时动态放宽 upgrader 数量。
+                // 默认上限 3（3×6WORK≈18/tick ≈ 本房收入）；房内容器能量积压
+                // 超过 1500 / 3000 时放宽到 4 / 5 只，把溢出的能量转成升级进度。
+                // 仍受 hive 缺能闸、spawn 与「本 tick 付得起」约束。
+                let containerStock = 0;
+                try {
+                    const structures = room.getStructures ? room.getStructures()
+                        : (typeof FIND_STRUCTURES !== "undefined" ? room.find(FIND_STRUCTURES) : []);
+                    for (const s of structures) {
+                        if (s.structureType === STRUCTURE_CONTAINER && s.store)
+                            containerStock += s.store[RESOURCE_ENERGY] || 0;
+                    }
+                } catch (e) { containerStock = 0; }
+                const maxUpg = containerStock > 3000 ? 5 : containerStock > 1500 ? 4 : 3;
+                if (upgCnt == 0 || (upgCnt < maxUpg && (upgCnt < loadedFree - 1 || surplus))) {
                     StationUpgrade.spawnUpgrader(room);
                 }
             }
@@ -483,6 +560,9 @@ const pro: any = {
             workers.filter((e: any) => !e.storeEmpty() && e.isFree()).forEach((creep: any) => {
                 if (invaderThreat && fillTowerTasks.length) {
                     creep.addTask(fillTowerTasks.shift());
+                } else if (rebuildingColony(room) && !downgradeUrgent && StationWork.recoverySite?.(room)
+                    && (room.creeps("carrier").length || !StationHive.HiveNeedToFill(room))) {
+                    creep.addTask(StationWork.generatorBuildTask(creep));
                 } else if (StationHive.HiveNeedToFill(room)) {
                     creep.addTask(StationHive.generatorFillHiveTask(room, creep));
                 } else if (StationWork.constructionNeedBuild(creep.mainRoom()) && !room.isDownGrade()) {

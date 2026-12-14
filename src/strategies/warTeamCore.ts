@@ -33,9 +33,22 @@ const teamPathCache: any = {};
     if (this.spawning) return;
     const flag: any = this.headTaskFlag();
     if (flag) {
+        // Lab timeout must not admit a partially boosted 1W3H. Cancel its pending
+        // departure and recycle the incomplete wave; the template may retry later.
+        if (flag.memory.requireFullT3 && !flag.memory.fullT3Ready) {
+            // execRegFun visits every task in the stack, including the future
+            // combat registration while Lab boosting is still the active task.
+            if (this.lastTask()?.taskName === 'boostCreepBodyPart') return;
+            const complete = this.body?.length === 50 && this.body.every((p: any) => p.boost?.startsWith('X'));
+            if (flag.memory.boostFailedAt || !complete) {
+                if (!flag.memory.boostFailedAt && this.memory.boostDoneTime === Game.time) return;
+                flag.memory.boostFailedAt ||= Game.time;
+                this.popTask().addTask(UtilsTask.taskData('recycleCreep'));
+                return;
+            }
+        }
         if (!flag._creeps) flag._creeps = [];
-        // 理论上每 tick 只调用一次，不需要检测自己是否已在里面
-        flag._creeps.push(this);
+        if (!flag._creeps.includes(this)) flag._creeps.push(this);
 
         if (!flag.memory.creeps) flag.memory.creeps = [];
         if (!flag.memory.creeps.contains(this.id)) flag.memory.creeps.push(this.id);
@@ -55,10 +68,10 @@ global.warMap = warMap;
 /** 队形/寻路/攻击的动作库：同时供 ManageTeam 与外部（global.WarTeamCore.action）调用。 */
 const action: any = {
     /** 打开后每 tick 画寻路与方阵连线（HelperVisual），线上排查用。 */
-    debugShow: true,
+    debugShow: false,
 
     /** 按爬的即时伤害从高到低排序；伤害相同时按 id 字典序，保证排序稳定。 */
-    sortTeamByDamage: (creeps: any[]): any[] => creeps.map((e: any) => [e, e.possibleDamage()])
+    sortTeamByDamage: (creeps: any[]): any[] => creeps.map((e: any) => [e, e.possibleDamage(true, 1, false, true)])
         .sort((a: any[], b: any[]) => a[1] == b[1] ? a[0].id.localeCompare(b[0].id) : b[1] - a[1])
         .map((a: any[]) => a[0]),
 
@@ -115,7 +128,10 @@ const action: any = {
         directC = POS_MARK[(POS_MARK_INDEX[directB] + 2) % 4];
 
         // 位置已确定，开始按伤害交换站位
-        const damageMap = flag._creeps.map((e: any) => [e.id, e.possibleDamage()]).toMap();
+        // A dismantler cannot damage a creep. Give the contact tile to
+        // the melee attacker when clearing the remaining guards.
+        const fightingCreep = flag._targets?.some((t: any) => t.body && t.pos.isEqualTo(targetPos));
+        const damageMap = flag._creeps.map((c: any) => [c.id, c.possibleDamage(!fightingCreep, 1, false, true)]).toMap();
         const switchPos = function (dir: any, others: any[]): void {
             const currentCreep = flag._directCreeps[dir]; // 这个角可能没人
             const currentDamage = flag._directCreeps[dir] ? damageMap[flag._directCreeps[dir].id] : 0;
@@ -302,8 +318,10 @@ const action: any = {
         if ((flee1Tick && !pathMode) && action.checkCachePathOK(flag))
             return action.directionByCachePath(flag);
 
-        // 不是自己的房间、贴边 1 格内、且目标是 spawn 时启用「清 spawn」模式
-        const forceSpawn = (flag.room && !flag.room.my && creeps.find((e: any) => Game.map.getRoomLinearDistance(e.room.name, flag.room.name) <= 1) && goals.find((e: any) => e.structureType == STRUCTURE_SPAWN));
+        // 不是自己的房间且贴边 1 格内有 spawn/tower 时启用「清 spawn」模式
+        const forceSpawn = flag.room && !flag.room.my
+            && creeps.some((c: any) => Game.map.getRoomLinearDistance(c.room.name, flag.room.name) <= 1)
+            && goals.some((s: any) => s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_TOWER);
         const checkAttackingStructs = (): any => creeps.every((e: any) => !e.pos.isBorder()) && goals.find((e: any) => creeps.find((c: any) => e.pos.isNearTo(c))); // 已经贴住建筑就不重算路径
         if ((flee1Tick && !pathMode) && (flag.memory.lastCalPath + 10 > Game.time || (forceSpawn && creeps.head().ticksToLive % 30 && checkAttackingStructs()))) {
             if (flag._creeps.head().ticksToLive % 7 == 0) return action.getSmallMove(flag);
@@ -312,7 +330,8 @@ const action: any = {
         const newGoals: any[] = [];
 
         const needFlee = pathMode == "flee" ? 1 : 0;
-        goals.forEach((e: any) => e._range = (!needFlee || !e.body) ? 1 : (e.getActiveBodyparts(RANGED_ATTACK) ? 5 : (e.getActiveBodyparts(ATTACK) ? 3 : 1)));
+        const reach = !pathMode && action.checkRanged(flag) ? 3 : 1;
+        goals.forEach((e: any) => e._range = (!needFlee || !e.body) ? reach : (e.getActiveBodyparts(RANGED_ATTACK) ? 5 : (e.getActiveBodyparts(ATTACK) ? 3 : 1)));
 
         const visited: any = {};
         let rangePlus = pathMode == "avoid" ? 2 : (pathMode == "flee" ? 7 : 0);
@@ -353,7 +372,7 @@ const action: any = {
                         avoidHostile,
                         creeps.length >= 3,
                         forceSpawn,
-                        pathMode ? 50 : 5
+                        pathMode ? 50 : 5, pathMode === "flee"
                     );
                 },
                 flee: pathMode == "flee",
@@ -374,163 +393,143 @@ const action: any = {
         flag.memory.targetPos = ret.path.last();
         return startPos.getDirectionTo(ret.path.shift());
     },
-    /**
-     * 估算小队能不能被奶住（返回 true = 扛不住，需要 flee/avoid）。
-     *
-     * 按当前 / 下一 tick / 下两 tick 三档累计「近战集火 + 远程集火 + tower + mass 固定伤害」，
-     * 再用实际治疗量模拟一遍扣血。
-     */
-    canHoldHeal(flag: any, tick: number): boolean {
+    // Predict each possible focus separately: a tower cannot fire at all
+    // four members at once. Forecasting must never submit an intent.
+    incoming(flag: any, tick: number): any[] {
+        const { power, afterTough, distance, support } = WarDamageCal;
         const creeps = flag._creeps;
-        const hostileCreepsByRoom: any = {};
-        const hostileTowersByRoom: any = {};
-        const getHostiles = (room: any): any => hostileCreepsByRoom[room.name]
-            || (hostileCreepsByRoom[room.name] = room.getHostileCreeps());
-        const getTowers = (room: any): any => hostileTowersByRoom[room.name]
-            || (hostileTowersByRoom[room.name] = room.getHostileStructures().filter((e: any) => e.structureType == STRUCTURE_TOWER));
-
-        // 先算出每只爬这一 tick 会被谁打到、吃多少伤害
-        creeps.forEach((creep: any) => {
-            const roomHostiles = getHostiles(creep.room);
-            creep._ra_touch = roomHostiles // 远程攻击
-                .filter((e: any) => e.pos.inRangeTo(creep, 3 + tick) && e.getPartCnt(RANGED_ATTACK) > 0
-                    && e.touchAbleNTickInRange(creep, tick, 3, 1));
-            creep._atk_ra_touch = roomHostiles // 近战，或者贴脸 mass
-                .filter((e: any) => e.pos.inRangeTo(creep, 1 + tick) && (e.getPartCnt(ATTACK) > 0 || e.getPartCnt(RANGED_ATTACK) > 0)
-                    && e.touchAbleNTickInRange(creep, tick, 1, 1));
-            let possibleMaxDmg = 0; // 被集火伤害
-            creep._ra_touch.forEach((e: any) => { // ra 集火
-                if (e._ra_dmg == undefined) e._ra_dmg = e.possibleRangeDamage(1, false, true);
-                possibleMaxDmg += e._ra_dmg;
-            });
-            creep._atk_ra_touch.forEach((e: any) => { // 近战集火
-                // 满血互锤双倍伤害
-                if (e._atk_dmg == undefined) e._atk_dmg = e.possibleAttackDamage(1, true) * ((creep.getPartCnt(ATTACK) && creep.hits == creep.hitsMax) ? 1 : 2);
-                possibleMaxDmg += e._atk_dmg;
-            });
-
-            let towerDmg = 0;
-            const towers = getTowers(creep.room);
-            if (towers.find((e: any) => e.store[RESOURCE_ENERGY] >= 10)) {
-                towerDmg = towers.map((e: any) => e.getDamageTo(creep)).sum();
+        const hostileCreepsByRoom: any = flag._hostileCreepsByRoom ||= {};
+        const hostileTowersByRoom: any = flag._hostileTowersByRoom ||= {};
+        return creeps.map((c: any) => {
+            const room = c.room;
+            const enemies = hostileCreepsByRoom[room.name] ||= room.getHostileCreeps();
+            const towers = hostileTowersByRoom[room.name] ||= room.getHostileStructures()
+                .filter((t: any) => t.structureType === STRUCTURE_TOWER && t.store[RESOURCE_ENERGY] >= 10);
+            const tower = towers.reduce((sum: number, t: any) => sum + t.getDamageTo(c), 0);
+            let raw = tower;
+            for (const enemy of enemies) {
+                const d = distance(c, enemy);
+                if (d > 3 + tick || enemy.spawning) continue;
+                const p = power(enemy);
+                const reaches = (r: number): boolean => d <= r || (d <= r + tick && !enemy.fatigue
+                    && enemy.touchAbleNTickInRange(c, tick, r, 1));
+                if (p.ranged && reaches(3)) raw += p.ranged;
+                if (p.melee && reaches(1)) raw += p.melee;
             }
-
-            creep._fixed_dmg = 0; // 固定伤害（只有被 mass 才有）
-            creep._tower_dmg = towerDmg; // 塔伤
-            creep._fired_dmg = possibleMaxDmg; // 被集火伤害
+            const damage = afterTough(c, raw), available = support(c, creeps);
+            const remaining = Math.min(c.hitsMax, c.hits - damage + available);
+            // A second volley sees only the armor actually left after healing.
+            const unsafe = raw > 0 && (remaining <= 0 || damage > available
+                && afterTough(c, raw, remaining) > available);
+            return { c, raw, tower, damage, missing: c.hitsMax - c.hits, unsafe };
         });
-
-        let uniqueAllDamage = 0; // 被火集的伤害合计
-        // mass 伤害计算
-        _.uniq(creeps.map((creep: any) => creep._atk_ra_touch).flat()).filter((e: any) => e.getPartCnt(RANGED_ATTACK) > 0).forEach((e: any) => {
-            if (e._ra_dmg == undefined) e._ra_dmg = e.possibleRangeDamage(1, false, true);
-            if (e._atk_dmg == undefined) e._atk_dmg = e.possibleRangeDamage(1, false, true);
-            uniqueAllDamage += e._atk_dmg; // 被 atk 集火
-            creeps.forEach((o: any) => o._fixed_dmg += o.pos.getRangeTo(e) <= 1 ? 1 : 0.4); // 近身按 mass 处理
-        });
-        _.uniq(creeps.map((creep: any) => creep._ra_touch).flat()).forEach((e: any) => { // 被 ra 集火
-            if (e._ra_dmg == undefined) e._ra_dmg = e.possibleRangeDamage(1, false, true);
-            uniqueAllDamage += e._ra_dmg;
-        });
-
-        // 第一次被打的最大值
-        creeps.forEach((creep: any) => {
-            const maxDamage = creep._fixed_dmg + creep._tower_dmg + creep._fired_dmg; // 最大受到的火集伤害
-            creep._need_heal_dmg = creep.hitsMax - creep.hits + creep.possibleDamageHeedRealHeal(maxDamage, true); // 假设被集火后真正掉了多少血
-            creep._showDamage = creep._need_heal_dmg;
-            creep._showDamageTick = tick;
-        });
-        // 尝试奶回来
-        creeps.forEach((healer: any) => { healer._heal_be_attack = healer.possibleHealDamage(1, false, healer.hits); });
-        creeps.forEach((healer: any) => {
-            const near = creeps.filter((e: any) => e.pos.isNearTo(healer));
-            if (!near.length) return;
-            const needHeal = near.maxBy((e: any) => e._need_heal_dmg); // 当前 tick 最需要奶的
-            if (needHeal._need_heal_dmg > 0) {
-                healer.heal(needHeal);
-                needHeal._need_heal_dmg -= healer._heal_be_attack; // 打残后奶回来的
-                if (needHeal._need_heal_dmg < 0) needHeal._need_heal_dmg = 0;
-            }
-        });
-
-        // 第二 tick 被打时的需求
-        creeps.forEach((creep: any) => {
-            const maxDamage = creep._fixed_dmg + creep._tower_dmg + creep._fired_dmg; // 最大受到的火集伤害
-            creep._need_heal_dmg_2t = creep._need_heal_dmg + creep.hitsMax - creep.hits + creep.possibleDamageHeedRealHeal(maxDamage, creep.hits + creep._need_heal_dmg);
-        });
-
-        // 第二 tick 的奶量（按自己掉血后的有效治疗）
-        creeps.forEach((healer: any) => { healer._heal_be_attack_2t = healer.possibleHealDamage(1, false, healer.hits - healer._need_heal_dmg); });
-        const firedHealer = creeps.maxBy((healer: any) => healer._heal_be_attack_2t - healer._heal_be_attack); // 被火集减少最多奶量的那个
-        firedHealer._heal_be_attack = firedHealer._heal_be_attack_2t;
-        creeps.forEach((healer: any) => {
-            const needHeal = creeps.maxBy((e: any) => e._need_heal_dmg_2t);
-            if (needHeal._need_heal_dmg_2t > 0) {
-                needHeal._need_heal_dmg_2t -= healer._heal_be_attack; // 打残后奶回来的
-                if (needHeal._need_heal_dmg_2t < 0) needHeal._need_heal_dmg_2t = 0;
-            }
-        });
-
-        const allHealDmg = creeps.map((creep: any) => creep._heal_be_attack).sum();
-        return creeps.map((creep: any) => creep._need_heal_dmg_2t).sum() / 2 + creeps.map((creep: any) => creep._fixed_dmg).sum() > allHealDmg // 现在的伤害能不能奶回来
-            || creeps.find((creep: any) => creep.possibleHealHoldRealDamage(allHealDmg, creep.hitsMax - creep.hits - (creep._need_heal_dmg_2t + creep._fixed_dmg)) < creep._fixed_dmg + creep._tower_dmg + creep._fired_dmg); // 之后被打能不能奶回来
     },
-
-    /**
-     * 自动选目标攻击：远程集火/贴脸 mass、近战平 A、工兵拆建筑，并顺带调用自家塔。
-     * @param list 候选目标（已经过滤过自己，可能含建筑和爬）
-     */
-    autoAttack(flag: any, creep: any, list: any[]): void {
-        const posHashSet = _.values(flag._targets_select).map((e: any) => e.pos.hashCode()).toSet();
-        const tmpList = list.filter((e: any) => (posHashSet.has(e.pos.hashCode()) || e.name) // 优先打 select 过的
-            && (e.structureType == STRUCTURE_RAMPART || !e.pos.coverRampart()) && e.hits); // 过滤掉打不到的建筑
-        list = tmpList.length ? tmpList : list.filter((e: any) => (e.structureType == STRUCTURE_RAMPART || !e.pos.coverRampart()) && e.hits);
-        if (creep.getActiveBodyparts(RANGED_ATTACK)) {
-            const target = list.filter((e: any) => e.pos.getRangeTo(creep) <= 3).sort((a: any, b: any) => a.hits - b.hits).head();
-            if (target && !creep._usingRangeAttack) {
-                creep._usingRangeAttack = true;
-                flag._attackingTarget = target;
-
-                if (!list.find((e: any) => !e.structureType) &&
-                    list.filter((e: any) => e.owner)
-                        .map((e: any) => creep.pos.getRangeTo(e)).map((r: number) => r <= 1 ? 10 : (r == 2 ? 4 : (r == 3 ? 1 : 0)))
-                        .sum() > 10) { // 只找到建筑且收益高于 ra 时，只用 mass
-                    creep.rangedMassAttack(); // 贴脸 mass
-                } else if (!target.owner || creep.pos.getRangeTo(target) > 1) // rampart 里的不能 mass
-                    creep.rangedAttack(target); // 远程集火
-                else
-                    creep.rangedMassAttack(); // 贴脸 mass
-            }
-        }
-        if (creep._usingHeal) return; // 执行过治疗就没法再攻击
-        if (creep.getActiveBodyparts(ATTACK)) {
-            list.filter((e: any) => e.pos.getRangeTo(creep) <= 1).sort((a: any, b: any) => a.hits - b.hits).find((target: any): boolean => {
-                const attackBack = (target.body && target.possibleAttackDamage(1, true)) || 0;
-                if (!creep._usingAttack && creep.possibleDamageHeedRealHeal(attackBack * 2, true) < creep.hits) { // 打得过才锤人
-                    flag._attackingTarget = target;
-                    creep.attack(target);
-                    return creep._usingAttack = true;
+    healTeam(flag: any, forecast: any[]): void {
+        const { power, distance } = WarDamageCal;
+        const patients = forecast.map((f: any) => ({ ...f, need: f.missing + f.damage }));
+        // Mobile defenders frequently mark a patient before the battery
+        // fires. Attribute their shots once, to a reachable wounded unit
+        // or healer. Keep the conservative per-member forecast for retreat.
+        for (const [roomName, enemies] of Object.entries(flag._hostileCreepsByRoom || {}) as [string, any][]) {
+            if (!flag._hostileTowersByRoom?.[roomName]?.length) continue;
+            for (const enemy of enemies) {
+                if (enemy.spawning) continue;
+                const p = power(enemy);
+                if (!p.ranged && !p.melee) continue;
+                let focus: any, best = -1, incoming = 0;
+                for (const patient of patients) {
+                    const d = distance(enemy, patient.c);
+                    const raw = (d <= 3 ? p.ranged : 0) + (d <= 1 ? p.melee : 0);
+                    if (!raw) continue;
+                    const score = patient.missing + power(patient.c).heal / HEAL_POWER + (patient.marked || 0);
+                    if (score > best) { focus = patient; best = score; incoming = raw; }
                 }
-                return false;
-            });
+                if (focus) focus.marked = (focus.marked || 0) + incoming;
+            }
         }
-        if (creep.getActiveBodyparts(WORK)) {
-            const target = list.filter((e: any) => e.structureType && e.pos.getRangeTo(creep) <= 1).sort((a: any, b: any) => a.hits - b.hits).head();
+        // Spend direct heals first. A ranged heal consumes the ranged shot.
+        const healers = flag._creeps.filter((c: any) => power(c).heal)
+            .sort((a: any, b: any) => power(b).heal - power(a).heal);
+        for (const healer of healers) {
+            let best: any, score = 0, amount = 0, ranged: boolean | undefined;
+            for (const patient of patients) {
+                if (patient.need <= 0) continue;
+                const d = distance(healer, patient.c);
+                if (d > 3) continue;
+                const heal = d <= 1 ? power(healer).heal : power(healer).rangedHeal;
+                // A full-health frontliner under six close towers can lose
+                // all its armor in a single tick. Estimate focus from unmitigated
+                // tower pressure, missing HP and active healing potential.
+                const emergency = patient.need >= patient.c.hitsMax;
+                const priority = (emergency ? 100000 : 0) + (patient.tower
+                    ? patient.tower + power(patient.c).heal / HEAL_POWER
+                        + patient.missing + (patient.marked || 0)
+                        - (d > 1 ? power(healer).heal - heal : 0)
+                    : Math.min(patient.need, heal) + patient.missing + patient.need / 10);
+                if (priority > score) {
+                    best = patient; score = priority; amount = heal; ranged = d > 1;
+                }
+            }
+            if (!best) continue;
+            const result = ranged ? healer.rangedHeal(best.c) : healer.heal(best.c);
+            if (result !== OK) continue;
+            best.need -= amount;
+            healer._usingHeal = true;
+            if (ranged) healer._usingRangeAttack = true;
+        }
+    },
+    // Rank only hittable tiles. A private rampart inherits the objective
+    // underneath it. Roads and containers never draw fire off a live tower.
+    structures(flag: any, creep: any): any[] {
+        const selected = flag._targets_select || [];
+        const priority: any = { tower: 1, spawn: 2, rampart: 3, constructedWall: 4, road: 8, container: 8 };
+        const tiles = new Map<number, any>();
+        for (const s of creep.pos.findInRange(FIND_STRUCTURES, 3)) {
+            if (!s.hits || s.my || s.structureType === "powerBank" || s.structureType === "controller") continue;
+            const key = s.pos.x * 50 + s.pos.y;
+            const score = selected.some((t: any) => t.pos.isEqualTo(s.pos)) ? 0 : priority[s.structureType] ?? 5;
+            const previous = tiles.get(key);
+            if (!previous) tiles.set(key, { target: s, score });
+            else {
+                if (s.structureType === STRUCTURE_RAMPART
+                    || previous.target.structureType !== STRUCTURE_RAMPART && score < previous.score) previous.target = s;
+                previous.score = Math.min(previous.score, score);
+            }
+        }
+        return [...tiles.values()].sort((a: any, b: any) => a.score - b.score || a.target.hits - b.target.hits)
+            .map((t: any) => t.target);
+    },
+    autoAttack(flag: any, creep: any, list: any[]): void {
+        if (!list.length) return;
+        const { distance, power } = WarDamageCal;
+        const p = power(creep);
+        if (p.ranged && !creep._usingRangeAttack) {
+            const target = list.find((t: any) => distance(creep, t) <= 3);
             if (target) {
-                creep._usingAttack = true;
-                flag._attackingTarget = target;
-                creep.dismantle(target); // WORK 的优先级比 ATTACK 高
-            }
-            if (!flag._attackingTarget) {
-                flag._attackingTarget = list.filter((e: any) => e.pos.getRangeTo(creep) <= 1).sort((a: any, b: any) => a.hits - b.hits).head();
+                // At range one splash retains full primary damage. Neutral
+                // walls and roads require a single-target intent.
+                const splash = distance(creep, target) === 1 && target.owner && list.length > 1;
+                const code = splash ? creep.rangedMassAttack() : creep.rangedAttack(target);
+                if (code === OK) {
+                    creep._usingRangeAttack = true;
+                    flag._attackingTarget ||= target;
+                }
             }
         }
-        if (flag._attackingTarget && flag._creeps.head().room.my) {
-            flag._creeps.head().room.tower.filter((e: any) => !e._used).forEach((e: any) => {
-                e.attack(flag._attackingTarget);
-                e._used = true;
-            });
+        if (creep._usingHeal || creep._usingAttack || !(p.work || p.melee)) return;
+        const target = list.find((t: any) => (p.melee || t.structureType) && distance(creep, t) <= 1);
+        if (!target) return;
+        const code = target.structureType && p.work > p.melee ? creep.dismantle(target) : creep.attack(target);
+        if (code === OK) {
+            creep._usingAttack = true;
+            flag._attackingTarget ||= target;
+            if (creep.room.my && !target.structureType && creep.lastTask()?.taskName === "defenseAttacker") {
+                const hits = creep.room._defenseHits ||= new Map();
+                hits.set(target, (hits.get(target) || 0) + p.melee);
+            }
         }
+        // Room towers belong to StationTower (sentry rescue, safe mode and
+        // shared focus). Never spend a tower intent from a travelling squad.
     },
 
     /** 4 人满血方阵、2 个近战手，且周围只有 1 个不在 rampart 里的近战敌人时，可以正面反打。 */
@@ -547,27 +546,24 @@ const action: any = {
         return true;
     },
 
-    /** 每只爬就近打 3 格内、不在 rampart 里的敌人（含 power creep）。 */
-    attackCreepsTeam(flag: any): any {
-        const creeps = flag._creeps;
-        if (!creeps) return false;
-        creeps.forEach((e: any) => {
-            const targetCreepList: any[] = []; // 可以打的
-            e.pos.findInRange(FIND_HOSTILE_CREEPS, 3).concat(e.pos.findInRange(FIND_HOSTILE_POWER_CREEPS, 3)).filter((c: any) => {
-                const checkRam = c.pos.lookFor(LOOK_STRUCTURES).find((s: any) => s.structureType == STRUCTURE_RAMPART);
-                if (!checkRam) targetCreepList.push(c);
-            });
-            action.autoAttack(flag, e, targetCreepList);
-        });
-    },
-
-    /** 不在自家房间时顺手拆 3 格内建筑（按伤害从高到低排序后依次处理）。 */
-    attackStructureTeam(flag: any): any {
-        const creeps = action.sortTeamByDamage(flag._creeps).reverse();
-        if (!creeps) return false;
-        creeps.forEach((e: any) => {
-            if (!e.room.my) action.autoAttack(flag, e, e.pos.findInRange(FIND_STRUCTURES, 3).filter((s: any) => s.hits));
-        });
+    /** 按当前可输出成员的齐射评分给敌人排序（含 power creep，排除孵化中/lp136/掩体下）。 */
+    combatTargets(members: any[]): any[] {
+        const room = members[0].room;
+        const enemies = room.getHostileCreeps().concat(room.find(FIND_HOSTILE_POWER_CREEPS));
+        const { power, distance, volleyScore } = WarDamageCal;
+        const scored: any[] = [];
+        for (const enemy of enemies) {
+            if (enemy.spawning || enemy.owner?.username === "lp136") continue;
+            let raw = 0;
+            for (const c of members) {
+                const d = distance(c, enemy), p = power(c);
+                if (d <= 3 && !c._usingRangeAttack) raw += p.ranged;
+                if (d <= 1 && !c._usingHeal) raw += p.melee;
+            }
+            if (raw && !enemy.pos.coverRampart()) scored.push({ enemy, score: volleyScore(enemy, raw, enemies) });
+        }
+        return scored.sort((a, b) => b.score - a.score || a.enemy.hits - b.enemy.hits
+            || String(a.enemy.id).localeCompare(String(b.enemy.id))).map((e: any) => e.enemy);
     },
 
     /** 队里没有任何能输出伤害的部件（WORK / ATTACK）时返回 true。 */
@@ -590,7 +586,7 @@ const action: any = {
         }
     },
 
-    /** 方阵排队：贴不上就先跟后一只；散太开时按 ticksToLive 相位交替追旗 / 追队。 */
+    /** 方阵排队：贴不上就先跟后一只；散太开时只让断开的成员按 range 1 追赶。 */
     team4together(flag: any): boolean {
         const creeps = flag._creeps;
         creeps.forEach((e: any) => e.memory.dontPullMe = false);
@@ -609,17 +605,48 @@ const action: any = {
                 }
                 return true;
             }
-        } else if (!(creeps.head().pos.crossRoomGetRangeTo(creeps[1]) > 2)) {
-            creeps.head().moveTo(creeps[1]);
-            for (let i = 1; i < creeps.length; i++) { creeps[i].moveTo(creeps[i - 1]); }
         } else {
-            if (creeps.head().ticksToLive % 3 == 0) creeps.head().moveTo(flag);
-            else if (creeps.head().ticksToLive % 3 == 1) creeps.head().moveTo(creeps[1]);
-            const range = creeps.head().pos.crossRoomGetRangeTo(creeps[1]);
-            for (let i = 1; i < creeps.length; i++) { if (creeps[i].pos.crossRoomGetRangeTo(creeps[i - 1]) >= range) creeps[i].moveTo(creeps[i - 1]); }
+            // Keep the front of a disconnected column still. Moving two already
+            // adjacent leaders into one another's tile made them swap in place,
+            // while the trailing members kept chasing a changing destination.
+            for (let i = 1; i < creeps.length; i++) {
+                if (!creeps[i].pos.isCrossRoomNearTo(creeps[i - 1]))
+                    creeps[i].moveTo(creeps[i - 1], { range: 1, reusePath: 5 });
+            }
+            return false;
         }
         if (action.team4checkSquarePos(flag)) return true;
         return !action.team4reSquarePos(flag);
+    },
+
+    // In the handoff tick the front is already on the destination edge.
+    // Waiting there bounces it back. The rear must step onto the matching
+    // exit while the front steps inward, without counting a cross-room heal.
+    finishPairCrossing(flag: any): boolean {
+        const pair = flag._creeps;
+        if (pair.length !== 2 || pair[0].pos.roomName === pair[1].pos.roomName
+            || flag.memory.mode === "flee" || pair.some((c: any) => c.fatigue)) return false;
+        const lead = pair.find((c: any) => c.pos.isBorder());
+        if (!lead) return false;
+        const rear = pair.find((c: any) => c !== lead);
+        const exit = lead.pos.borderNextPos();
+        if (rear.pos.isBorder() || !rear.pos.isNearTo(exit) || !exit.walkable(true)) return false;
+        if (flag._needFlee || flag._needAvoid) {
+            const risk = flag._forecast?.find((f: any) => f.c === lead);
+            if (!risk?.tower || risk.raw !== risk.tower || flag._avoidObj?.length) return false;
+            const nextHits = lead.hits - risk.damage;
+            const heal = WarDamageCal.power(rear).heal + WarDamageCal.power(lead).heal;
+            if (nextHits <= 0 || WarDamageCal.afterTough(lead, risk.raw, nextHits) > heal) return false;
+        }
+        const step = lead.pos.nearPos(1).filter((p: any) => !p.isBorder() && p.walkable(true))
+            .sort((a: any, b: any) => a.crossRoomGetRangeTo(flag.pos) - b.crossRoomGetRangeTo(flag.pos))[0];
+        if (!step) return false;
+        const moved = lead.move(lead.pos.getDirectionTo(step));
+        if (moved !== OK) return false;
+        rear.move(rear.pos.getDirectionTo(exit));
+        delete teamPathCache[flag.name];
+        flag.memory.lastCalPath = 0;
+        return true;
     },
 
     /** 2 人纵列靠拢：在边界时先让后面那只靠近，否则输出手优先后退。 */
@@ -635,42 +662,51 @@ const action: any = {
         flag.memory.lastCalPath = 0;
         return true;
     },
-    /**
-     * 主动治疗/回避评估：算出整队可奶量 _canHeal，按模式决定 flee / avoid。
-     * rash 只算当前伤害，普通模式依次算下 2 tick（avoid）与下 1 tick（flee）。
-     */
+    /** 主动治疗/回避评估：按每人分别预测集火，给出 _forecast 与 flee/avoid。 */
     autoHealTeamActive(flag: any): any {
-        const allHeal = flag._creeps.filter((e: any) => e.body).map((e: any) => e.possibleHealDamage()).sum();
-        flag._canHeal = flag._creeps.map((e: any) => e.possibleHealHoldRealDamage(allHeal) - (e.hitsMax - e.hits)).minBy((e: any) => e);
-
-        const originPos = action.getOriginPos(flag);
-        if (originPos) HelperVisual.showText(originPos.roomName, Math.ceil(flag._canHeal), { x: originPos.x + 0.5, y: originPos.y + 0.15 }, "cyan", 0.3);
-
-        if (action.antiAttackAble(flag) || flag.memory.mode == 'rash') action.canHoldHeal(flag, 0);
-        else if (flag.memory.mode == 'flee') {
-            action.canHoldHeal(flag, 0);
-            flag._needFlee = 'flee';
-        } else {
-            flag._needAvoid = action.canHoldHeal(flag, 2); // 下 2 tick 的行动可能受到伤害
-            if (flag._needAvoid) flag._needFlee = action.canHoldHeal(flag, 1); // 下 1 tick 的行动可能受到伤害
-            if (flag._needFlee) action.canHoldHeal(flag, 0); // 当前需要治疗的情况
+        const members = flag._creeps;
+        flag._canHeal = Math.min(...members.map((c: any) =>
+            WarDamageCal.rawHealCapacity(c, WarDamageCal.support(c, members))));
+        const current = flag._forecast = action.incoming(flag, 0);
+        action.healTeam(flag, current);
+        const mode = flag.memory.mode;
+        flag._needFlee = mode === "flee";
+        flag._needAvoid = false;
+        if (!flag._needFlee && mode !== "rash" && !action.antiAttackAble(flag)) {
+            flag._needFlee = current.some((f: any) => f.unsafe);
+            // Static tower pressure was already checked. Look ahead only
+            // when a mobile threat is close enough to change the outcome.
+            if (!flag._needFlee && members.some((c: any) => flag._hostileCreepsByRoom[c.room.name]
+                .some((e: any) => WarDamageCal.distance(c, e) <= 5))) {
+                flag._needFlee = action.incoming(flag, 1).some((f: any) => f.unsafe);
+                flag._needAvoid = !flag._needFlee && action.incoming(flag, 2).some((f: any) => f.unsafe);
+            }
         }
-
-        flag._creeps.forEach((creep: any) => {
-            const color = creep._showDamageTick == 1 ? "red" : "#b39800";
-            if (creep._showDamageTick !== undefined)
-                HelperVisual.showText(creep.pos.roomName, Math.ceil(creep._showDamage), { x: creep.pos.x, y: creep.pos.y - 0.45 }, color, 0.3);
-        });
-
-        if (flag._needFlee) HelperVisual.showText(flag._creeps.head().room.name, "flee", { x: flag._creeps.head().pos.x, y: flag._creeps.head().pos.y - 0.25 }, "blue", 0.3);
-        else if (flag._needAvoid) HelperVisual.showText(flag._creeps.head().room.name, "avoid", { x: flag._creeps.head().pos.x, y: flag._creeps.head().pos.y - 0.25 }, "blue", 0.3);
         return flag._needFlee;
     },
 
-    /** 先打爬，再拆建筑。 */
+    /** 按房间分组：先打评分最高的敌人/建筑，先打塔/spawn 或已选目标。 */
     autoAttackTeam(flag: any): void {
-        action.attackCreepsTeam(flag);
-        action.attackStructureTeam(flag);
+        const rooms = new Map<any, any[]>();
+        for (const c of flag._creeps) {
+            if (!rooms.has(c.room)) rooms.set(c.room, []);
+            rooms.get(c.room)!.push(c);
+        }
+        for (const [room, members] of rooms) {
+            const enemies = action.combatTargets(members);
+            for (const c of members) {
+                const p = WarDamageCal.power(c);
+                const structures = !room.my && (p.melee || p.ranged || p.work) ? action.structures(flag, c) : [];
+                // Finish an exposed tower/spawn instead of chasing a worker
+                // that the hostile battery can heal faster than we can shoot.
+                const first = flag.memory.forceStructs || structures.some((s: any) =>
+                    (s.structureType === STRUCTURE_TOWER || s.structureType === STRUCTURE_SPAWN ||
+                        flag._targets_select?.some((t: any) => t.pos.isEqualTo(s.pos)))
+                    && WarDamageCal.distance(c, s) <= (p.ranged && !c._usingRangeAttack ? 3 : 1));
+                action.autoAttack(flag, c, first ? structures : enemies);
+                action.autoAttack(flag, c, first ? enemies : structures);
+            }
+        }
     },
 
     /** 最近 7 tick 内需要回避时，把 1 格内的威胁记进 _avoidObj 参与寻路代价。 */
@@ -778,20 +814,46 @@ const action: any = {
 
     /** 过滤出有用目标：外部塞进来的 _targets_select 优先，否则现场扫结构/敌爬。 */
     targetFilter(flag: any): void {
-        if (flag._targets_select) flag._targets = flag._targets_select; // 旗标已经带进来了
+        if (flag._targets_select?.length) flag._targets = flag._targets_select; // 旗标已经带进来了
         if (flag._needFlee) flag.memory.lastFleeTime = Game.time;
-        const forceSpawn = flag.memory.lastFleeTime + 50 < Game.time;
 
-        if (flag._support_hostile && flag._support_hostile.length && flag.memory.mode == 'attack') flag._targets = flag._support_hostile;
+        // Rejoin the explicitly flagged structure after a defensive evasive move;
+        // nearby support contacts should not silently replace the attack objective.
+        if (flag._support_hostile?.length && flag.memory.mode == 'attack'
+            && (!flag._targets_select?.length || flag._needFlee || flag._needAvoid)) flag._targets = flag._support_hostile;
 
+        if (flag._needFlee && flag._avoidObj?.length) {
+            // Run from actual nearby threats even when a distant building
+            // is explicitly selected. Keep the order for the next advance.
+            flag._targets = flag._avoidObj.map((o: any) => ({ pos: o.pos }));
+        }
         if (!flag._targets) {
             const room = Game.rooms[flag.pos.roomName];
             const out: any[] = [];
             const forceStructs = flag._creeps && flag._creeps.find((e: any) => e.getActiveBodyparts(WORK)); // 工兵不打人
 
             if (room) {
-                if (!room.my) out.push(...room.find(FIND_STRUCTURES).filter((e: any) => e.hits && (forceSpawn ? e.structureType == STRUCTURE_SPAWN : true)));
-                if (!forceStructs && !flag.memory.forceStructs) {
+                if (!room.my) {
+                    let structs = room.find(FIND_STRUCTURES).filter((e: any) => e.hits && !e.my && e.structureType !== "powerBank");
+                    const objectives = structs.filter((e: any) => e.structureType === "tower"
+                        || e.structureType === STRUCTURE_SPAWN);
+                    if (objectives.length) structs = objectives;
+                    else structs = structs.filter((e: any) => e.structureType !== "road" && e.structureType !== "container");
+                    // 整房 RCL8 基地有 200+ 建筑；4 人小队每个目标再展开 4 个落点，
+                    // PathFinder 6000 ops 直接找不到路，整队原地不动（私服 W9N5 实测）。
+                    // 只保留离旗最近的 12 个建筑，打完会自动刷新到下一批。
+                    if (structs.length > 12) {
+                        structs = structs.map((e: any) => [e, flag.pos.getRangeTo(e.pos)])
+                            .sort((a: any, b: any) => a[1] - b[1]).slice(0, 12).map((e: any) => e[0]);
+                    }
+                    out.push(...structs);
+                }
+                const siege = out.some((s: any) => s.structureType === "tower" || s.structureType === STRUCTURE_SPAWN);
+                const canFight = !forceStructs || flag._creeps.some((c: any) => {
+                    const p = WarDamageCal.power(c);
+                    return p.melee || p.ranged;
+                });
+                if (!siege && canFight && !flag.memory.forceStructs) {
                     out.push(...room.find(FIND_HOSTILE_POWER_CREEPS));
                     out.push(...room.find(FIND_HOSTILE_CREEPS));
                 }
@@ -806,7 +868,8 @@ const action: any = {
         const originPos = action.getOriginPos(flag);
         let targetPos: any = undefined;
         if (flag._targets) {
-            const target = flag._attackingTarget ? flag._attackingTarget : originPos.findClosestByRange(flag._targets || []);
+            const target = !flag._targets_select?.length && flag._attackingTarget
+                || originPos.findClosestByRange(flag._targets || []);
             if (flag.memory.findTarget) flag.memory.findTarget--;
             if (target && originPos.getRangeTo(target.pos.x + 0.5, target.pos.y + 0.5) < 7) {
                 flag.memory.targetPos = target.pos;
@@ -903,6 +966,10 @@ const SpawnTeam: any = {
             SpawnTeam.removeQueue(flag);
             return;
         }
+        if (memory.requiredT3Flag && Game.flags[memory.requiredT3Flag]?.memory?.boostFailedAt) {
+            SpawnTeam.removeQueue(flag);
+            return;
+        }
         if (!memory.spawnList.length) {
             SpawnTeam.removeQueue(flag);
             return;
@@ -922,12 +989,15 @@ const SpawnTeam: any = {
         }
 
         const list = memory.spawnList;
-        // carrier 数量不足 spawnList+1 时先补一个搬运，仍然不够就本 tick 不派战斗单位
-        if (room.creeps("carrier", false).filter((e: any) => (e.ticksToLive || 1500) > 150).length < list.length + 1) {
+        // 训练房（Memory.trainingHome）不做 5-carrier 补车门槛：否则 spawn
+        // 会一直补车、战队列饿死（私服实测 9 分钟无队员出生）。
+        const needCarry = Memory.trainingHome ? 1 : list.length + 1;
+        // carrier 数量不足 needCarry 时先补一个搬运，仍然不够就本 tick 不派战斗单位
+        if (room.creeps("carrier", false).filter((e: any) => (e.ticksToLive || 1500) > 150).length < needCarry) {
             if (room.creeps("carrier").filter((e: any) => (e.ticksToLive || 1500) > 150).length >= 1)
                 StationHive.trySpawn(room, room.name, StationCarry.getCarrierBodyConfig(room), "carrier", []);
         }
-        if (room.creeps("carrier", false).filter((e: any) => (e.ticksToLive || 1500) > 150).length < list.length + 1)
+        if (room.creeps("carrier", false).filter((e: any) => (e.ticksToLive || 1500) > 150).length < needCarry)
             return;
 
         const head = list.head();
@@ -950,7 +1020,7 @@ const ManageTeam: any = {
 
     /** 每 tick 算伤害：只保留仍在执行 registerFlag1t 的爬，再治疗/回避/攻击。 */
     execCalDamage(flag: any): any {
-        if (flag._creeps) flag._creeps = flag._creeps.filter((e: any) => e.lastTask().regFun == "registerFlag1t");
+        if (flag._creeps) flag._creeps = flag._creeps.filter((e: any) => !e.spawning && e.lastTask()?.regFun === "registerFlag1t");
         if (!flag._creeps || !flag._creeps.length) return false;
 
         action.autoHealTeamActive(flag); // 得到是否逃跑
@@ -971,6 +1041,7 @@ const ManageTeam: any = {
 
     /** 2 人队：line 模式排队，没贴上先靠拢，贴上后集火并前进。 */
     execTeam2(flag: any): void {
+        if (action.finishPairCrossing(flag)) return;
         if (flag.memory.mode == "line") {
             if (flag._creeps.length == 2) action.team4together(flag);
             else flag._creeps[0].moveTo(flag);

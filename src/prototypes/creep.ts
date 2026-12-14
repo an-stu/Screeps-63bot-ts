@@ -126,7 +126,10 @@ Creep.prototype.sayLastTask = function (this: any): void {
 
 /** 依次执行任务栈里每个任务的注册函数（regFun）。 */
 Creep.prototype.execRegFun = function (this: any): void {
-    for (const task of this.memory.tasks) {
+    const memory = this.memory;
+    const tasks = memory && memory.tasks;
+    if (!tasks || !tasks.length) return;
+    for (const task of tasks) {
         if (task && task.regFun && typeof this[task.regFun] == "function") {
             this[task.regFun]();
         }
@@ -205,20 +208,21 @@ const TASK_EXEC_MAX_DEPTH = 10;
 
 /** 执行当前（栈顶）任务；带递归深度保护与断环。 */
 Creep.prototype.execLastTask = function (this: any): any {
+    const memory = this.memory;
     const depth = (this._taskExecDepth || 0) + 1;
     if (depth > TASK_EXEC_MAX_DEPTH) {
         this._taskExecDepth = 0;
         // 先记录现场再做全局节流：过去这里是每只爬每次溢出都打一行，
         // 一个卡死的循环能把控制台刷满；现在每 100 tick 最多一条，同时把
         // role/任务链写进 Memory._taskChainDeep 供定位。
-        const tasks = this.memory.tasks || [];
+        const tasks = memory.tasks || [];
         const chain = tasks.map((t: any) => t.taskName).join(">");
         let rec = Memory._taskChainDeep;
         if (!rec || !rec.samples) rec = Memory._taskChainDeep = { samples: {} };
         if (rec.tick !== Game.time) { rec.tick = Game.time; rec.tickCount = 0; }
         rec.count = (rec.count || 0) + 1;
         if (rec.tickCount++ < 50) {
-            const role = this.memory.role || "?";
+            const role = memory.role || "?";
             rec.roles = rec.roles || {};
             rec.roles[role] = (rec.roles[role] || 0) + 1;
             const key = role + "|" + chain;
@@ -238,36 +242,36 @@ Creep.prototype.execLastTask = function (this: any): any {
         }
         if (!rec.lastLog || Game.time - rec.lastLog >= 100) {
             rec.lastLog = Game.time;
-            if (global.log) log("task chain too deep", this.name, this.memory.role, chain);
+            if (global.log) log("task chain too deep", this.name, memory.role, chain);
         }
         // 通用断环：能在一 tick 里递归超过 10 层的任务链已经是病态循环，
         // 直接弹掉栈顶打断它；连续 3 tick 还在超深说明每次都会重新长出来，
         // 清空该爬的任务链，交给 station/strategy 下个 pass 重新派活。
-        const prev = this.memory._taskDeep;
+        const prev = memory._taskDeep;
         const streak = prev && prev.tick === Game.time - 1 ? (prev.streak || 0) + 1 : 1;
         if (streak >= 3) {
-            this.memory.tasks = [];
-            this.memory._taskDeep = { tick: Game.time, streak: 0, cleared: chain.slice(0, 200) };
+            memory.tasks = [];
+            memory._taskDeep = { tick: Game.time, streak: 0, cleared: chain.slice(0, 200) };
         } else {
-            if (this.memory.tasks && this.memory.tasks.length) this.memory.tasks.pop();
-            this.memory._taskDeep = { tick: Game.time, streak };
+            if (memory.tasks && memory.tasks.length) memory.tasks.pop();
+            memory._taskDeep = { tick: Game.time, streak };
         }
         return this;
     }
     this._taskExecDepth = depth;
     try {
-        // Special-defense rooms (shard2/W31N51): during an armed incursion,
-        // keep civilian creeps inside the rampart core and let workers repair
-        // the ramparts there instead of walking into the attackers.
+        // 任意己方房间被武装入侵时，平民撤进 rampart 核心区、worker 在区内修墙。
         if (depth === 1 && global.StationDefense
             && StationDefense.safeZoneTick && StationDefense.safeZoneTick(this)) return this;
         // One nearby creep re-signs each owned controller after a sign-set update.
         // StationUpgrade caches the selected signer per room, so the other creeps
         // only pay for a couple of property checks after the room is signed.
-        if (global.StationUpgrade && this.room.my && this.room.controller
+        const room = this.room;
+        if (global.StationUpgrade && room.my && room.controller
+            && room._controllerSignSettledTick !== Game.time
             && StationUpgrade.trySignController(this)) return this;
-        if (this.memory.tasks.length) {
-            const taskName = this.memory.tasks.last().taskName;
+        if (memory.tasks.length) {
+            const taskName = memory.tasks.last().taskName;
             // A bootstrap deployment can deliberately omit optional task modules.
             // Leave such a task intact for a later module restore, but never turn it
             // into an exception on every tick.
@@ -278,20 +282,30 @@ Creep.prototype.execLastTask = function (this: any): any {
         // tick, while the next real task's movement must take precedence.
         if (depth === 1) {
             // Ordinary in-zone tasks may toggle dontPullMe themselves. Reassert
-            // the W31 civilian lock after the whole task chain, before another
+            // the civilian lock after the whole task chain, before another
             // creep's BetterMove pass can try to push/pull this one.
             if (global.StationDefense && StationDefense.safeZoneForCreep) {
                 StationDefense.safeZoneForCreep(this);
             }
-            const idle = this.memory.tasks.length === 0;
-            if ((idle || this.memory.dontPullMe)
-                && (this.memory.role === "carrier" || this.memory.role === "outerHarvestEnergyCarrier")
+            const current = this.memory;
+            const idle = current.tasks.length === 0;
+            if ((idle || current.dontPullMe)
+                && (current.role === "carrier" || current.role === "outerHarvestEnergyCarrier")
                 && global.StationUpgrade) StationUpgrade.clearCarrierTraffic?.(this);
-            if (idle && this.memory.dontPullMe) this.memory.dontPullMe = false;
+            if (idle && current.dontPullMe) current.dontPullMe = false;
         }
     } finally {
         this._taskExecDepth = depth - 1;
     }
+    return this;
+};
+
+// 旧版 raL1 视野哨角色（strategy_raL1Watch 已退役）的兼容清理：
+// 只弹出该角色遗留的 raL1Watch 任务；其它侦察/任务不动。
+(Creep.prototype as any).raL1Watch = function retireLegacyRaL1WatchTask(this: any): any {
+    if (!this.memory || this.memory.role !== "raL1Watch") return this;
+    const task = this.lastTask();
+    if (task && task.taskName === "raL1Watch") this.popTask();
     return this;
 };
 
@@ -747,7 +761,15 @@ Creep.prototype.fillRes = function (this: any): void {
  * 新 rampart 建成后立即转 repairFreshRampart 续修。
  */
 Creep.prototype.buildConst = function (this: any): void {
-    const obj: any = this.lastTaskObj();
+    let obj: any = this.lastTaskObj();
+    // 优先级可能在任务入队后变化：保留旧工地，只替换当前这条本房建造任务。
+    if (obj && this.memory?.role === "worker" && obj.pos?.roomName === this.room?.name) {
+        const preferred = global.StationWork?.recoverySite?.(this.room);
+        if (preferred && preferred.id !== obj.id) {
+            this.popTask().addTask(UtilsTask.task(preferred, "buildConst", "registerStationBuild"));
+            obj = preferred;
+        }
+    }
     // 目标消失（工地被别人建好 / 被撤销）→ **先弹任务再谈别的**，不要拿 null 去调
     // this.build()：万一那条路径抛异常，异常会被外层 runEach 吞掉，而这个叶子任务
     // 永远弹不掉 —— 爬就顶着一条死任务站在原地不动了。

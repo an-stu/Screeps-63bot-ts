@@ -50,6 +50,139 @@ const AVOID_ROOMS = ["W30N51", "W30N50", "W34N50", "E44S40"];
 /** 有威胁、需要额外小心的房间。 */
 const ATTACK_ROOMS = ["E50S31", "E50S30", "E50S29", "E50S28", "E50S27"];
 
+/**
+ * 可打的抢矿爬：非 NPC、带 WORK（采集）或 CARRY（运输）；
+ * 大的攻击爬（ATTACK+RANGED_ATTACK >= 10）不选，避免小守卫去送。
+ */
+function isDepositThief(creep: any): boolean {
+    if (!creep || creep.my || !creep.owner) return false;
+    const username = creep.owner.username;
+    if (!username || username === "Invader" || username === "Screeps") return false;
+    if (typeof creep.getActiveBodyparts !== "function") return false;
+    const work = creep.getActiveBodyparts(WORK);
+    const carry = creep.getActiveBodyparts(CARRY);
+    if (!work && !carry) return false;
+    const combat = creep.getActiveBodyparts(ATTACK) + creep.getActiveBodyparts(RANGED_ATTACK);
+    return combat < 10;
+}
+/** 采集爬优先于运输爬。 */
+function depositThiefRank(creep: any): number {
+    return creep.getActiveBodyparts(WORK) > 0 ? 0 : 1;
+}
+function isPlayerHostile(creep: any): boolean {
+    if (!creep || creep.my || !creep.owner) return false;
+    const username = creep.owner.username;
+    return !!username && username !== "Invader" && username !== "Screeps";
+}
+function depositCombatParts(creep: any): number {
+    if (!creep || typeof creep.getActiveBodyparts !== "function") return 0;
+    return creep.getActiveBodyparts(ATTACK) + creep.getActiveBodyparts(RANGED_ATTACK);
+}
+/** 远程守卫目标优先级：敌方 ATTACK 先，其次 RANGED/WORK/CARRY/HEAL。 */
+function depositGuardRank(creep: any): number {
+    if (creep.getActiveBodyparts(ATTACK) > 0) return 0;
+    if (creep.getActiveBodyparts(RANGED_ATTACK) > 0) return 1;
+    if (creep.getActiveBodyparts(WORK) > 0) return 2;
+    if (creep.getActiveBodyparts(CARRY) > 0) return 3;
+    return 4;
+}
+function depositGuardGarrison(creep: any, flag: any): void {
+    if (!flag || !flag.pos) return;
+    if (creep.hits < creep.hitsMax && creep.getActiveBodyparts(HEAL)) creep.heal(creep);
+    const range = creep.pos.getRangeTo(flag.pos);
+    if (range < 3 || range > 4) {
+        creep.moveTo(flag.pos, {range: 3, reusePath: 10, maxRooms: 1});
+    }
+}
+/** 远程守卫贴身威胁时向远处退一格。 */
+function depositGuardKite(creep: any, threats: any[]): boolean {
+    if (!threats || !threats.length) return false;
+    const room: any = creep.room;
+    const terrain = Game.map && Game.map.getRoomTerrain && Game.map.getRoomTerrain(room.name);
+    const currentDist = Math.min(...threats.map((e: any) =>
+        Math.max(Math.abs(creep.pos.x - e.pos.x), Math.abs(creep.pos.y - e.pos.y))));
+    let best: any = null;
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+        if (!dx && !dy) continue;
+        const x = creep.pos.x + dx, y = creep.pos.y + dy;
+        if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+        if (terrain && terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+        // 不往别人/敌人站着的格子退（引擎会拒绝移动，原地挨打）。
+        if (room.lookForAt && typeof LOOK_CREEPS !== "undefined"
+            && (room.lookForAt(LOOK_CREEPS, x, y) || []).length) continue;
+        // 城墙/塔/extension 等障碍建筑同样不能落脚。
+        if (room.lookForAt && typeof LOOK_STRUCTURES !== "undefined"
+            && typeof OBSTACLE_OBJECT_TYPES !== "undefined"
+            && (room.lookForAt(LOOK_STRUCTURES, x, y) || [])
+                .some((st: any) => (OBSTACLE_OBJECT_TYPES as unknown as string[]).includes(st.structureType))) continue;
+        const dist = Math.min(...threats.map((e: any) =>
+            Math.max(Math.abs(x - e.pos.x), Math.abs(y - e.pos.y))));
+        if (!best || dist > best.dist) best = {x, y, dist};
+    }
+    // 没有比当前更远的落脚点：原地输出/自愈，别做无意义移动。
+    if (!best || best.dist <= currentDist) return false;
+    const dir = best.x > creep.pos.x ? (best.y > creep.pos.y ? 4 : best.y < creep.pos.y ? 2 : 3)
+        : best.x < creep.pos.x ? (best.y > creep.pos.y ? 6 : best.y < creep.pos.y ? 8 : 7)
+        : (best.y > creep.pos.y ? 5 : 1);
+    creep.move(dir);
+    return true;
+}
+
+/**
+ * 用户 2026-12-09：E29S31 是 Zortea 的 RCL8 核心房（其另有 E29S27/E31S34，均 RCL8）。
+ * 五格（房间线性距离）范围内的 deposit 房遇到 Zortea 时用远程 22R25M3H 风筝驻守。
+ * **坦克小队只属于 PB 的 Zortea 特殊房采集队**（strategy_powerBank）：
+ * deposit 和 PowerBank 相互独立 —— deposit 守卫一律 10A11M1H（普通房）/ 远程守卫
+ * （Zortea 特殊房），不会因为房里恰好有 PB 就派坦克。
+ *
+ * 实况记录（shard2，2026-12-09 查证）：
+ *   - E31S30（deposit_E34S29_E31S30_44_33，距 E29S31 两格）：
+ *     2× attacker-E29S31（24A25M1H）+ depositHarvester（24W1C25M）
+ *     + 2× hwCollector（25C25M），正在抢采；是当前唯一在五格内的 deposit 房。
+ *   - E40S33 是 Dakryolith 的 25A（不是 Zortea），E54S30 是 mikumiku 的采集爬，
+ *     都按普通房处理（只有采集/运输爬才派 10A 小守卫）。
+ *   - E37S30 距 E29S31 八格，暂未发现 Zortea，保持普通。
+ */
+const ZORTEA_CORE_ROOM = "E29S31";
+const ZORTEA_SPECIAL_RADIUS = 5;
+const ZORTEA_USER_ID = "578aa3883fd9069e6b56c901";
+function isZorteaSpecialRoom(roomName: string): boolean {
+    if (!roomName || !Game.map || !Game.map.getRoomLinearDistance) return false;
+    try {
+        return Game.map.getRoomLinearDistance(ZORTEA_CORE_ROOM, roomName) <= ZORTEA_SPECIAL_RADIUS;
+    } catch (e) {
+        return false;
+    }
+}
+function isZorteaCreep(creep: any): boolean {
+    if (!creep || !creep.owner) return false;
+    return creep.owner.id === ZORTEA_USER_ID || creep.owner.username === "Zortea";
+}
+/**
+ * 用户 2026-12-09（E50S30 的 a#B3D0C785）：小型「一体机」= 玩家 hybrid
+ * （远程 + 奶、带强化、≤30 部件）还活着时，这个 deposit 直接放弃：
+ * 不采集、不防守，撤任务。实测配置 3T(XGHO2)+8RA(XKHO2)+4M(XZHO2)+5H(XLHO2)，
+ * 满速风筝，10A 近战守卫追不上、远程守卫不强化也打不动。
+ */
+function smallHybridThreat(room: any): any {
+    if (!room || typeof room.find !== "function") return null;
+    return (room.find(FIND_HOSTILE_CREEPS) || []).find((c: any) =>
+        c && isPlayerHostile(c)
+        && c.body && c.body.filter((p: any) => p.hits > 0).length <= 30
+        && c.getActiveBodyparts(RANGED_ATTACK) > 0
+        && c.getActiveBodyparts(HEAL) > 0
+        && c.body.some((p: any) => p.hits > 0 && p.boost)) || null;
+}
+
+/** 省资源：强化用最低可用档（T1 优先），只有低档确实配不出才用 T2/T3。 */
+function depositBoostLevel(home: any, action: any, parts: any): number {
+    if (!global.StationLab || !StationLab.boostAbleLevel) return -1;
+    for (let level = 0; level <= 2; level++) {
+        if (StationLab.boostAbleLevel(home, action, parts, level, level) >= 0) return level;
+    }
+    return -1;
+}
+
 /** 登记搬运爬到旗记忆。 */
 Creep.prototype.registerHarvestDepositCarrier = function (this: any): void {
     const headTask = this.headTask();
@@ -180,6 +313,95 @@ Creep.prototype.carryDeposit = function (this: any): void {
     }
 };
 
+/**
+ * deposit 守卫：优先杀采集爬，其次运输爬；杀完在 deposit 附近驻守，
+ * 不追大的攻击爬；旗被撤或 TTL 不足才回家回收。
+ */
+(Creep.prototype as any).depositDefender = function (this: any): void {
+    const task = this.headTask();
+    if (!task) return;
+    const flag: any = Game.flags[task.flagName];
+    if (!flag) return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
+    if (this.pos.roomName !== task.room) {
+        this.goTo(new RoomPosition(25, 25, task.room));
+        return;
+    }
+    const room: any = Game.rooms[task.room];
+    if (!room) {
+        this.goTo(new RoomPosition(25, 25, task.room));
+        return;
+    }
+    const thieves = room.find(FIND_HOSTILE_CREEPS).filter(isDepositThief)
+        .sort((a: any, b: any) => depositThiefRank(a) - depositThiefRank(b)
+            || this.pos.getRangeTo(a.pos) - this.pos.getRangeTo(b.pos));
+    if (!thieves.length) {
+        // 杀完/暂时没有目标：驻守。大攻击爬不在目标列表里，守卫不主动送。
+        if (this.ticksToLive <= 200) {
+            if (flag.memory.defender === this.name) delete flag.memory.defender;
+            return pro.sendDepositCreepHome(this);
+        }
+        if (this.hits < this.hitsMax && this.getActiveBodyparts(HEAL)) this.heal(this);
+        // 用户 2026-12-08：驻守不要落在 deposit 两格内，避免堵住采集路线。
+        // 保持在 range 3~4 的环上；太近/太远都回到 range 3。
+        if (flag.pos) {
+            const range = this.pos.getRangeTo(flag.pos);
+            if (range < 3 || range > 4) {
+                this.moveTo(flag.pos, {range: 3, reusePath: 10, maxRooms: 1});
+            }
+        }
+        return;
+    }
+    const target = thieves[0];
+    if (!target) return;
+    if (this.pos.isNearTo(target)) {
+        this.attack(target);
+        return;
+    }
+    if (this.hits < this.hitsMax && this.getActiveBodyparts(HEAL)) this.heal(this);
+    this.moveTo(target, {range: 1, reusePath: 4, maxRooms: 1});
+};
+
+/** deposit 远程守卫：优先攻击敌方 ATTACK，其次 RANGED/WORK/CARRY/HEAL；无目标驻守 range 3~4。 */
+(Creep.prototype as any).depositRangedGuard = function (this: any): void {
+    const task = this.headTask();
+    if (!task) return;
+    const flag: any = Game.flags[task.flagName];
+    if (!flag) return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
+    if (this.pos.roomName !== task.room) {
+        this.goTo(new RoomPosition(25, 25, task.room));
+        return;
+    }
+    const room: any = Game.rooms[task.room];
+    if (!room) {
+        this.goTo(new RoomPosition(25, 25, task.room));
+        return;
+    }
+    const enemies = room.find(FIND_HOSTILE_CREEPS).filter(isPlayerHostile)
+        .filter((c: any) => depositCombatParts(c) > 0 || c.getActiveBodyparts(WORK) > 0
+            || c.getActiveBodyparts(CARRY) > 0 || c.getActiveBodyparts(HEAL) > 0)
+        .sort((a: any, b: any) => depositGuardRank(a) - depositGuardRank(b)
+            || this.pos.getRangeTo(a.pos) - this.pos.getRangeTo(b.pos));
+    if (!enemies.length) {
+        if (this.ticksToLive <= 300) {
+            if (flag.memory.rangedGuard === this.name) delete flag.memory.rangedGuard;
+            return pro.sendDepositCreepHome(this);
+        }
+        // deposit 与 PB 独立：远程守卫只处理 deposit 房里的玩家爬，不管 PB（PB 由 PB 模块负责）。
+        return depositGuardGarrison(this, flag);
+    }
+    const target = enemies[0];
+    const range = this.pos.getRangeTo(target.pos);
+    if (this.hits < this.hitsMax && this.getActiveBodyparts(HEAL)) this.heal(this);
+    if (range <= 3 && this.getActiveBodyparts(RANGED_ATTACK)) this.rangedAttack(target);
+    const melee = enemies.filter((e: any) => e.getActiveBodyparts(ATTACK) > 0
+        && this.pos.getRangeTo(e.pos) <= 2);
+    if (melee.length) {
+        depositGuardKite(this, melee);
+        return;
+    }
+    if (range > 3) this.moveTo(target, {range: 3, reusePath: 4, maxRooms: 1});
+};
+
 const pro: any = {
     /**
      * 任务没了（旗被撤/完成/目标消失）时把 deposit 爬送回家：
@@ -196,6 +418,11 @@ const pro: any = {
     /** 观察到的 deposit 建立/更新对应旗（避免去 AVOID_ROOMS）。 */
     createOrUpdateDepositMission(targetRoomName: string, depositData: any): void {
         if (AVOID_ROOMS.indexOf(targetRoomName) !== -1) return;
+        // 用户 2026-12-09：小一体机还活着 → 不建任务；且放弃过的房间在本次 deposit
+        // 消失前不再重建（否则它回家补能/短暂离开时又派一批采集爬去送）。
+        if (smallHybridThreat(Game.rooms[targetRoomName])) return;
+        const abandon = Memory.depositAbandon && Memory.depositAbandon[targetRoomName];
+        if (abandon > Game.time) return;
         const spawnRoomName = StationObserver.getClosedMyRoomName(targetRoomName);
         if (!spawnRoomName) return;
         const flagName = "deposit_" + spawnRoomName + "_" + targetRoomName + "_" + depositData.x + "_" + depositData.y;
@@ -241,6 +468,22 @@ const pro: any = {
         ManagerFlags.getFlagsByPrefix("deposit").forEach((flag: any) => {
             const home = Game.rooms[flag.getRoomName()];
             if (!home || !home.my) return flag.remove();
+            // 用户 2026-12-09：小一体机（远程+奶、带强化）还活着 → 放弃该 deposit：
+            // 不采集、不防守，撤旗并把在岗/在途爬全部送回家。
+            const target = Game.rooms[(flag.memory && flag.memory.roomName) || (flag.pos && flag.pos.roomName)];
+            if (smallHybridThreat(target)) {
+                // 用户 2026-12-09：看到小一体机还活着 → 放弃这个 deposit，并且
+                // 在本次 deposit 消失前**不再重建任务**（不要一直送爬）。
+                const roomName = (flag.memory && flag.memory.roomName) || (flag.pos && flag.pos.roomName);
+                Memory.depositAbandon = Memory.depositAbandon || {};
+                Memory.depositAbandon[roomName] = (flag.memory && flag.memory.disappearTime) || Game.time + 5000;
+                (Object.values(Game.creeps) as any[]).forEach((creep: any) => {
+                    const task = creep.headTask && creep.headTask();
+                    if (task && task.flagName === flag.name) pro.sendDepositCreepHome(creep);
+                });
+                flag.remove();
+                return;
+            }
             if (canHarvestDeposit(flag.memory)) return;
             // 用户 2026-12-07：超出采集上限（shard2 lastCooldown ≥ 100）或 deposit
             // 已消失时，直接撤旗并把**所有关联任务**清掉 —— 在岗/在途的采掘与搬运
@@ -252,7 +495,92 @@ const pro: any = {
             flag.remove();
         });
     },
-
+    trySpawnDepositDefender(home: any, flag: any): void {
+        if (!home || !flag || !home.my) return;
+        const targetName = flag.memory.roomName || (flag.pos && flag.pos.roomName);
+        if (!targetName) return;
+        const room = Game.rooms[targetName];
+        if (!room) {
+            // 目标房没视野时用 home 的 observer 扫描；车/守卫本身到场后也会带视野。
+            if (Game.time - (flag.memory.defenderScanAt || 0) >= 37
+                && typeof StationObserver !== "undefined" && StationObserver.requestRoom
+                && StationObserver.requestRoom(targetName, home.name, true)) {
+                flag.memory.defenderScanAt = Game.time;
+            }
+            return;
+        }
+        const hostiles = room.find(FIND_HOSTILE_CREEPS).filter(isPlayerHostile);
+        // 用户 2026-12-09：deposit 和 PowerBank 独立 —— 房里有没有 PB 与 deposit 防守无关，
+        // 一律走 10A11M1H（普通房）/ 远程守卫（Zortea 特殊房），不再派 PB 坦克小队。
+        const zorteaHostiles = hostiles.filter(isZorteaCreep);
+        if (zorteaHostiles.length && isZorteaSpecialRoom(targetName)) {
+            // 用户 2026-12-09：E29S31 五格内的 deposit 房遇到 Zortea 时，纯 deposit
+            // 用远程 22R25M3H 驻守（能风筝这两只 24A 近战爬）；没遇到 Zortea 就走
+            // 普通流程（10A 小守卫）。顺手记录每房遭遇，方便以后核对特殊房清单。
+            if (Game.time - (flag.memory.zorteaSeenAt || 0) > 100) {
+                flag.memory.zorteaSeenAt = Game.time;
+                flag.memory.zorteaSample = zorteaHostiles.slice(0, 3).map((c: any) => c.name);
+            }
+            pro.trySpawnDepositRangedGuard(home, flag);
+            return;
+        }
+        // 用户 2026-12-09：远程守卫在岗（含 spawning）就够了，不再派 10A 近战；
+        // 已在岗的近战小守卫直接召回，避免两只驻守爬抢位/堵路。
+        const rangedGuard = flag.memory.rangedGuard && Game.creeps[flag.memory.rangedGuard];
+        if (rangedGuard) {
+            const meleeDefender = flag.memory.defender && Game.creeps[flag.memory.defender];
+            if (meleeDefender) pro.sendDepositCreepHome(meleeDefender);
+            if (flag.memory.defender) delete flag.memory.defender;
+            return;
+        }
+        const looters = hostiles.filter(isDepositThief);
+        if (!looters.length) return;
+        if (flag.memory.defender && Game.creeps[flag.memory.defender]) return;
+        if (flag.memory.defender) delete flag.memory.defender;
+        if (flag.memory.defenderAt && Game.time - flag.memory.defenderAt < 300) return;
+        const body = [...Array(10).fill(ATTACK), ...Array(11).fill(MOVE), HEAL];
+        const tasks = [UtilsTask.taskData("depositDefender", undefined, {
+            room: targetName, home: home.name, flagName: flag.name,
+        })];
+        home.spawnFailure = false;
+        const name = StationHive.trySpawn(home, home.name, body, "depositDefender", tasks);
+        if (name) {
+            flag.memory.defender = name;
+            flag.memory.defenderAt = Game.time;
+        }
+    },
+    /**
+     * 用户 2026-12-09：Zortea 五格内的 deposit 房，**远程守卫优先于采集/运输爬**。
+     * 没有存活的 rangedGuard 时先尝试孵化守卫，并返回 true 让本轮跳过
+     * harvester/carrier 孵化；守卫孵出（含 spawning）后才放行正常补员。
+     */
+    trySpawnDepositGuardFirst(home: any, flag: any): boolean {
+        const targetName = flag.memory.roomName || (flag.pos && flag.pos.roomName);
+        if (!isZorteaSpecialRoom(targetName)) return false;
+        if (flag.memory.rangedGuard && Game.creeps[flag.memory.rangedGuard]) return false;
+        pro.trySpawnDepositRangedGuard(home, flag);
+        return true;
+    },
+    trySpawnDepositRangedGuard(home: any, flag: any): void {
+        const targetName = flag.memory.roomName || flag.pos.roomName;
+        if (flag.memory.rangedGuard && Game.creeps[flag.memory.rangedGuard]) return;
+        if (flag.memory.rangedGuard) delete flag.memory.rangedGuard;
+        if (flag.memory.rangedGuardAt && Game.time - flag.memory.rangedGuardAt < 300) return;
+        const body = [...Array(22).fill(RANGED_ATTACK), ...Array(25).fill(MOVE), ...Array(3).fill(HEAL)];
+        const roomEnergy = home.currentEnergyAvailable ?? home.energyAvailable;
+        if (roomEnergy < body.reduce((n: number, p: any) => n + (BODYPART_COST as any)[p], 0)) return;
+        // 用户 2026-12-09：远程守卫**不强化**，省化合物；22R 不强化也能风筝
+        // 24A 近战爬（模拟 55~72 tick 全灭、满血）。
+        const tasks = [UtilsTask.taskData("depositRangedGuard", undefined, {
+            room: targetName, home: home.name, flagName: flag.name,
+        })];
+        home.spawnFailure = false;
+        const name = StationHive.trySpawn(home, home.name, body, "depositRangedGuard", tasks);
+        if (name) {
+            flag.memory.rangedGuard = name;
+            flag.memory.rangedGuardAt = Game.time;
+        }
+    },
     /** 每房每 3 tick 的 deposit 派兵 pass。 */
     exec(room: any): void {
         pro.cleanFlag();
@@ -275,6 +603,10 @@ const pro: any = {
                 flag.memory.walkableAroundCnt = Math.min(flag.pos.walkableAroundCnt(), 3);
             }
             if (canHarvestDeposit(flag.memory)) {
+                // 用户 2026-12-09：Zortea 特殊房先派远程守卫；守卫没孵出前
+                // 不派采集/运输，避免 spawn 被采集爬占满、守卫一直排不上。
+                if (pro.trySpawnDepositGuardFirst(room, flag)) return;
+                pro.trySpawnDepositDefender(room, flag);
                 // ⚠️ 挨打后的「停 1200 tick」**只挡还没派人的任务**，不能停已开工的
                 // （用户 10-10：任务要么不做，要么做完，中途暂停就永远完不成）。
                 if ((flag.memory.harvesters.length == 0 && flag.memory.carriers.length == 0)

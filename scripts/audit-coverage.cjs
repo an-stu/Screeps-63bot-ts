@@ -61,7 +61,9 @@ const expect = {
     "strategy_GCLRoom": "gclRoom", "strategy_atkL2": "atkL2",
     "strategy_defenserHighWay": "defenserHighWay", "strategy_raLCombat": "raLCombat",
     "team_raL1": "teamRaL1", "strategy_raL6": "raL6", "strategy_raL1Watch": "raL1Watch",
-    "strategy_raL1Siege": "raL1Siege", "闲聊 v1.0": "strategies/chat",
+    "strategy_raL1Siege": "raL1Siege", "strategy_meleeDefense": "meleeDefense",
+    "strategy_meleeDefenseLegacy": "meleeDefenseLegacy", "station_siege": "stations/siege",
+    "闲聊 v1.0": "strategies/chat",
     "闲聊语料自定义": "chatCorpus",
     // 原 repo 里的备用实现，main_mount.js 从未 require，属死代码，刻意不移植
     "algo_wasm_PriorityQueue.case-conflict": null,

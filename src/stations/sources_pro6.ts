@@ -340,7 +340,13 @@ export const sourceMethods6: any = {
                 // d40 20C10M 即可带完；拉满 29C15M 只是更长 spawn（132t vs 45~90t），会挤占主房 spawn。
                 // 车队数量仍由 CARRY 缺口决定；只有需要多车/长距离时才自然用大车。
                 const share = NeedCarryPartCnt / mineCarCap;
-                const carrierTargetCarry = Math.max(1, Math.ceil(Math.min(share, gap) * 1.1));
+                // 残余缺口很小（只差 1~2 个 CARRY 部件）也**不许**产出迷你车：
+                // 按需体型至少 10C（见 OUTER_CARRIER_MIN_CARRY 的现场证据）。
+                // 车队只差一个部件时，多出来的这 1 个部件本身没有运输意义，
+                // 但一只 100 容量的车会把 `carryAssigned` 记满、占 spawn 槽位
+                // 并跑满 1,500 tick；给到 10C 才能真的把积压运走。
+                const carrierTargetCarry = Math.max(srcConst.OUTER_CARRIER_MIN_CARRY,
+                    Math.ceil(Math.min(share, gap) * 1.1));
                 const maxPart = 50;
                 // 出兵预算按**当前可用能量**算，而不是 hive 满容量。原写法传
                 // getEnergyCapacityAvailable()（满容量 12,900）→ 永远按 50 部件满配去试，而 hive
@@ -544,6 +550,21 @@ export const sourceMethods6: any = {
     /** 敌建（keeper lair / invaderCore）：同上走缓存。 */
     defenseHostileStructures(room: any) {
         return room.getHostileStructures ? room.getHostileStructures() : room.find(FIND_HOSTILE_STRUCTURES);
+    },
+    /**
+     * 驻守爬可拆的 invader core（用户 2026-12-06，shard2 E52S26 现场：
+     * 驻守爬到矿房后看着 core 发呆、等 coreBuster 的 150+ tick 行军）。
+     * 只认**已部署**（未部署时攻击无效）且**等级 ≤1**（1 级不刷怪、无塔；
+     * 2 级起有塔和刷怪，交给 coreBuster 的 T3 专队）。同 tick 同房只查一次。
+     */
+    defenderCoreTarget(room: any): any {
+        if (!room) return undefined;
+        if (room._defCoreTargetTick === Game.time) return room._defCoreTarget;
+        room._defCoreTargetTick = Game.time;
+        const core = pro.defenseHostileStructures(room)
+            .find((s: any) => s && s.structureType == STRUCTURE_INVADER_CORE);
+        const attackable = !!core && !(core.ticksToDeploy > 0) && (core.level || 0) <= 1;
+        return room._defCoreTarget = attackable ? core : undefined;
     },
     /**
      * 防守爬配了平原满速，不能沿用旧慢体型的隔 tick 限制；有疲劳才等。

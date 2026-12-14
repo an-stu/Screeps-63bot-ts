@@ -28,6 +28,57 @@ function shouldRunPowerCreeps(): boolean {
     return Game.time % POWER_CREEP_TICK_INTERVAL == 0;
 }
 
+function isShard3OptionalCpuPauseActive(): boolean {
+    return Game.shard?.name === "shard3" && (MIN_CPU || Game.cpu.bucket < 5000);
+}
+
+function isOptionalMissionReturner(creep: any): boolean {
+    const role = creep.memory && creep.memory.role;
+    return isShard3OptionalCpuPauseActive()
+        && (role === "carrierDeposits" || role === "PBCarrier")
+        && creep.storeUsed() > 0;
+}
+
+function shouldPauseOptionalMissionCreep(creep: any): boolean {
+    if (Game.shard?.name !== "shard3") return false;
+    const role = creep.memory && creep.memory.role;
+    const depositRole = role === "harDeposits" || role === "carrierDeposits"
+        || role === "depositDefender" || role === "depositRangedGuard";
+    const powerBankRole = role === "PBer" || role === "PBCarrier";
+    if (!depositRole && !powerBankRole) return false;
+
+    const paused = isShard3OptionalCpuPauseActive();
+    const returning = paused && isOptionalMissionReturner(creep);
+    if (powerBankRole) {
+        if (paused && !returning) return true;
+        const task = creep.lastTask?.();
+        if (task?.taskName === "doNothing" && task.waitForOptionalCpu === true) creep.popTask();
+        return false;
+    }
+    if (depositRole) {
+        if (!paused || !returning) {
+            if (creep.memory._shard3OptionalDepositReturn) delete creep.memory._shard3OptionalDepositReturn;
+            return paused;
+        }
+        // A carrier already on its delivery stack must not pop that stack
+        // a second time on another low-bucket transition.
+        if (creep.memory._shard3OptionalDepositReturn || creep.lastTask?.()?.taskName !== "carryDeposit")
+            return false;
+        if (global.StrategyDeposits?.sendDepositCreepHome) {
+            HelperError.catchError(() => {
+                StrategyDeposits.sendDepositCreepHome(creep);
+                creep.memory._shard3OptionalDepositReturn = true;
+            }, "depositCpuReturn");
+            return true; // sendDepositCreepHome has already executed this tick.
+        }
+    }
+    return false;
+}
+
+function shouldRunShard3AutoBuy(): boolean {
+    return !isShard3OptionalCpuPauseActive() || Math.floor(Game.time / 100) % 3 === 0;
+}
+
 /** 每 tick 的 Game 对象快照缓存（避免重复 Object.values）。 */
 /**
  * 核弹撤离统一扫描（v0.78.580）：策略阶段的意图先落地，这里再对**所有**活着的
@@ -63,7 +114,17 @@ function getTickObjects(): { rooms: any[]; creeps: any[]; powerCreeps: any[] } {
  * bucket 极低时的 MIN_CPU 紧急路径仍走 ROLE_PRIORITY，那是 CPU 保命，与本条无关。
  */
 function shouldRunCreep(creep: any): boolean {
-    void creep;
+    // Dispatch has already run. Skip empty carrier stacks in quiet owned
+    // rooms on every shard3 bucket level: when the bucket recovers above 5000
+    // (~24 idle carriers) each first action still costs ~0.2 CPU/tick, which
+    // used to immediately drain the bucket again. Preserve traffic clearance
+    // and all safety overrides.
+    if (Game.shard.name === "shard3" && creep.memory.role === "carrier"
+        && creep.memory.tasks?.length === 0 && !creep.memory.dontPullMe && !creep.memory._w31SafeZonePullState
+        && creep.room?.my && creep.room.name === creep.memory.roomName
+        && creep.room._siegeTick === Game.time && !creep.room._siege
+        && !creep.room.memory.stationUpgrade?.transitTiles && !creep.room.memory.stationUpgrade?.deliveryPosition
+        && (Game.time + creep.room.hashCode()) % 10 !== 0) return false;
     return true;
 }
 
@@ -227,8 +288,6 @@ const pro: any = {
             HelperError.catchError(() => CrossShardGarrison.exec());
         }
         if (global.RaL6Keeper && isCpuFeatureEnabled("crossShard")) HelperError.catchError(() => RaL6Keeper.exec(), "raL6Keeper");
-        // shard2 视野哨 + hydralisk 触发插回 raL1 keeper 旗
-        if (global.RaL1Watch && isCpuFeatureEnabled("crossShard")) HelperError.catchError(() => RaL1Watch.exec(), "raL1Watch");
 
         // ── 配置资源 ──
         const warTeamEnabled = global.WarTeamFlag && isCpuFeatureEnabled("combat")
@@ -322,11 +381,18 @@ const pro: any = {
         // MIN_CPU 下按 ROLE_PRIORITY 过滤：只停被显式标成负数的角色。
         // 原写法 `ROLE_PRIORITY[role] > 0` 对未列出的角色是 undefined > 0 === false，
         // 会把 reserver / keeper / mineral carrier 等一起静默冻死（无任何日志）。
+        // 基本规则是未列出的角色照常运行。shard3 另停 PB 和 deposit，
+        // 已经装货的车允许回程。
         // 保命移动：策略意图之后、普通任务之前，不受任何角色/CPU 节流。
         evacuateNukeRooms(objects);
         const activeCreeps = objects.creeps.filter((e: any) => {
             if (e._nukeEvacHandled === Game.time) return false;
-            if (MIN_CPU && !ROLE_PRIORITY_ALLOWED(e.memory.role)) return false;
+            if (shouldPauseOptionalMissionCreep(e)) return false;
+            if (MIN_CPU && !ROLE_PRIORITY_ALLOWED(e.memory.role) && !isOptionalMissionReturner(e)) {
+                // Do not count repairs or retreat intents that the CPU filter would discard.
+                const siege = e.room?._siege;
+                if (!siege || (!siege.repairs?.jobs.has(e) && siege.safe(e.pos))) return false;
+            }
             return shouldRunCreep(e);
         });
         if (cpuProfile) {
@@ -349,6 +415,13 @@ const pro: any = {
             phaseStart = Game.cpu.getUsed();
         }
 
+        // 孵化格腾位（用户 2026-12-06，shard2 E51S29）：spawn 卡在 remainingTime 0
+        // 时，把占着仅有的孵化格的爬挪开一格。必须放在 creep 任务执行**之后**：
+        // 引擎同一 tick 先结算 movement 再跑 spawn tick，覆盖掉它们本 tick 的
+        // 移动意图才能让 _born-creep 看到空格。
+        if (global.StationHive && StationHive.rescueWaitingSpawns)
+            HelperError.catchError(() => StationHive.rescueWaitingSpawns(objects.rooms), "spawnHatchRescue");
+
         // 以下都不影响存活/防守，可分摊到多 tick 并能在 Memory 里单独开关
         if (!MIN_CPU && global.StrategyMarket && isCpuFeatureEnabled("market") && HelperCpuUsed.shouldRun(10)
             && canRunColdOptional(8)) {
@@ -358,7 +431,8 @@ const pro: any = {
             }
         }
         if (!MIN_CPU && global.StrategyMarket && isCpuFeatureEnabled("market")
-            && HelperCpuUsed.shouldRun(100, OPTIONAL_CPU_OFFSETS.marketAutoBuy) && canRunColdOptional(32)) {
+            && HelperCpuUsed.shouldRun(100, OPTIONAL_CPU_OFFSETS.marketAutoBuy) && shouldRunShard3AutoBuy()
+            && canRunColdOptional(32)) {
             HelperError.catchError(() => StrategyMarket.autoBuy());
         }
         // 迁移既有路网（独立于完整规划器）：每槽最多一房、只在有富余 CPU 时做，绝不重规划建筑
@@ -450,8 +524,10 @@ function mainLoop(): void {
         if (!MIN_CPU && shouldRunPowerCreeps()) {
             HelperError.runEach(objects.powerCreeps, (e: any) => e._nukeEvacHandled === Game.time || e.spawning || (e.ticksToLive && e.execLastTask()));
         }
+        // 桶见底（bucket<=40）极限分支刻意保留严格白名单：只保战斗与核心搬运。
         HelperError.runEach(objects.creeps.filter((e: any) => ROLE_PRIORITY[e.memory.role] > 0),
-            (e: any) => e.spawning || e.execLastTask());
+            (e: any) => e._nukeEvacHandled === Game.time || e.spawning
+                || shouldPauseOptionalMissionCreep(e) || e.execLastTask());
     }
     const afterWorkStart = game._coreCpuProfile ? Game.cpu.getUsed() : 0;
     pro.afterWork();

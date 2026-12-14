@@ -57,7 +57,7 @@ const managerFlags = {
             if (Game.flags[name]) {
                 // Drop the transient handoff marker as soon as the engine
                 // exposes the Flag normally.
-                if (flagMemory) delete flagMemory._flagPendingAt;
+                if (flagMemory && flagMemory._flagPendingAt !== undefined) delete flagMemory._flagPendingAt;
                 continue;
             }
             // createFlag can be visible a tick later on this shard. Keep all
@@ -82,6 +82,13 @@ const managerFlags = {
             const prefix = flag.getPrefix();
             const roomName = flag.pos.roomName;
             const room = Game.rooms[roomName];
+            // nextPos is rare; avoid the memory getter on almost every flag.
+            if (flag.memory && flag.memory.nextPos) {
+                const nextPos = flag.memory.nextPos;
+                const rp = new RoomPosition(nextPos.x, nextPos.y, nextPos.roomName);
+                if (flag.pos.isEqualTo(rp)) delete flag.memory.nextPos;
+                else flag.setPosition(rp);
+            }
 
             if (prefixMap[prefix]) prefixMap[prefix].push(flag);
             else prefixMap[prefix] = [flag];
@@ -96,13 +103,6 @@ const managerFlags = {
             if (room) {
                 flagRoomMap[roomName] = flagRoomMap[roomName] || [];
                 flagRoomMap[roomName].push(flag);
-            }
-            // 旗帜移动：下一 tick 的位置到位后清掉 nextPos。
-            const nextPos = flag.memory.nextPos;
-            if (nextPos) {
-                const rp = new RoomPosition(nextPos.x, nextPos.y, nextPos.roomName);
-                if (flag.pos.isEqualTo(rp)) delete flag.memory.nextPos;
-                else flag.setPosition(rp);
             }
         }
 

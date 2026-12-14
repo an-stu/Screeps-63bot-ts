@@ -209,6 +209,14 @@ interface Creep {
     raL1Watch(): any;
     registerRaL1Watch(): void;
 
+    /** 近战主防（src/strategies/meleeDefense.ts / meleeDefenseLegacy.ts）。 */
+    holdMeleeSentry(): void;
+    holdW31Sentry(): void;
+
+    /** deposit 守卫（src/strategies/deposits.ts）。 */
+    depositDefender(): void;
+    depositRangedGuard(): void;
+
     /** 外围 Invader 侦察爬（src/strategies/outerInvaderDefense.ts）。 */
     outerInvaderScout(): any;
 
@@ -372,6 +380,7 @@ interface PowerCreep {
     needRenewInRoom(): boolean;
     addRenewMainRoomTask(): void;
     renewMainRoom(): void;
+    serviceReliefSpawn(room: Room): boolean;
 
     needOpSource(): Source | false;
     OpSource(): void;

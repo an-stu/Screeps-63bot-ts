@@ -88,15 +88,30 @@ export const sourceMethods1: any = {
         return num ? ManagerCreeps.calcBodyPart({ [MOVE]: num, [WORK]: num * 2, [CARRY]: carry }) : [];
     },
     /**
-     * 省 CPU：隔 tick 才挖时，平均每 tick 只有一半的 WORK 产出，所以当现役 WORK
-     * 已达「源再生速度 + power 加成」时就不必再挖，省下这一拍。
-     * 只在 shard3、bucket 富余且本 tick 是奇数 tick 时才可能跳过。
+     * 省 CPU：shard3 常驻的多拍节流。一只 keeper 一次 harvest 产出
+     * HARVEST_POWER × WORK 能量，当它相对源再生速度超编时，把 harvest intent
+     * 摊到多个 tick 上（按 ticksToLive % step 跳拍），省下每 tick 首次 intent 的
+     * ~0.2 CPU，同时留 1.03 余量保证不减少实际产出。**不按 bucket 门控**：
+     * 桶回到 5000 以上就恢复逐 tick 采集会把桶再次抽干。
      */
     skipKeeperHarvestForCpu(creep: any, source: any, station: any) {
-        if (!pro.usesLargeEnergyKeeper() || Game.cpu.bucket >= 5000 || creep.ticksToLive % 2 === 0) return false;
+        if (!pro.usesLargeEnergyKeeper()) return false;
         const regen = (source.energyCapacity || 3000) / srcConst.SOURCE_REGEN_TICKS
-            + (station.lastPowerTime + 3000 > Game.time ? (station.lastPowerLevel || 0) * 50 / 15 : 0);
-        return (creep.getActiveBodyparts?.(WORK) ?? creep.getPartCnt(WORK)) >= regen;
+            + (station && station.lastPowerTime + 3000 > Game.time ? (station.lastPowerLevel || 0) * 50 / 15 : 0);
+        const work = creep.getActiveBodyparts?.(WORK) ?? creep.getPartCnt(WORK);
+        if (!work || !(regen > 0)) return false;
+        // One harvest call yields HARVEST_POWER * WORK (2 * WORK) energy.
+        // On shard3 keepers are oversized relative to source regeneration, so
+        // spread their harvest intents over several ticks instead of paying
+        // the ~0.2 CPU first-intent cost every tick. Keep a small margin so
+        // skipped phases never reduce source output. This is unconditional on
+        // shard3 (not bucket-gated): recovering the bucket above 5000 used to
+        // immediately re-enable every-tick harvest and drain it again.
+        const yieldPerCall = work * (typeof HARVEST_POWER === "number" ? HARVEST_POWER : 2);
+        let step = Math.floor(yieldPerCall / regen);
+        while (step > 1 && yieldPerCall / step < regen * 1.03) step--;
+        if (step <= 1) return false;
+        return ((creep.ticksToLive || 0) % step) !== 0;
     },
     /** 记录 keeper 首次到岗的实际行军时间（1500 - ticksToLive），作为接力提前量的实测值。 */
     recordKeeperArrival(creep: any, task: any, data: any) {

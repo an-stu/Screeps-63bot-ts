@@ -48,6 +48,7 @@ import "./strategies/warPowerCreepOperator";
 import "./strategies/teamL2";
 // station 层
 import "./stations/defense";
+import "./stations/siege";
 import "./stations/sources";
 import "./stations/mineral";
 import "./stations/hive";
@@ -88,8 +89,9 @@ import "./strategies/defenserHighWay";
 import "./strategies/raLCombat";
 import "./strategies/teamRaL1";
 import "./strategies/raL6";
-import "./strategies/raL1Watch";
 import "./strategies/raL1Siege";
+import "./strategies/meleeDefense";
+import "./strategies/meleeDefenseLegacy";
 import "./strategies/chat";
 
 global.isSaveCpu = Game.shard.name === SAVE_CPU_SHARD;
@@ -163,8 +165,8 @@ global.LOCAL_SHARD_NAME = Game.shard.name;
  * 移植到 TypeScript 单文件打包后这两个数值含义会变化，届时统一改这里。
  */
 global.RUNTIME_PROFILE = {
-    version: "0.78.580-ts",
-    uploadedModules: 81,
+    version: "0.78.672-ts",
+    uploadedModules: 85,
     restoredSnapshotModules: 69,
     intentionallyExcluded: [],
 };

@@ -136,9 +136,10 @@ const pro: any = {
     workerManager(room: any): void {
         // 核弹即将落地：孵化出的爬在落地时会被一起抹掉，暂停补员到落地后。
         if (global.StationDefense && StationDefense.nukeEvacActive && StationDefense.nukeEvacActive(room)) return;
-        // 到期的东/北绊线优先占用 spawn。
-        if (room.name === SPECIAL_DEFENSE_ROOM && Game.shard.name === "shard2") {
-            const cfg = Memory.crossShardGarrisons && Memory.crossShardGarrisons[SPECIAL_DEFENSE_ROOM];
+        // 到期的绊线优先占用 spawn；修墙征召期间不再补员/派单。
+        if (room._wallRecruit) return;
+        if (Memory.crossShardGarrisons?.[room.name]) {
+            const cfg = Memory.crossShardGarrisons[room.name];
             if (cfg && cfg.active !== false && (room.currentEnergyAvailable === undefined
                 ? room.energyAvailable : room.currentEnergyAvailable) >= 50
                 && global.CrossShardGarrison?.nextTripwire?.(cfg, room)) return;
@@ -343,8 +344,9 @@ const pro: any = {
         // 自己从 link/container 取能补给、永不弹栈 ⇒ worker 永不变 isFree，修墙轮不到。
         // 修墙缺人时把「只剩一条 upgrade 任务」的 worker 也拉回来。
         const wallRepairNeeded = StationDefense.needBuildWallWorkerFree(room);
+        const recovery = StationWork.recoverySite?.(room);
         room.creeps("worker").filter((e: any) => e.isFree()
-            || (wallRepairNeeded && e.memory && Array.isArray(e.memory.tasks)
+            || ((wallRepairNeeded || recovery) && e.memory && Array.isArray(e.memory.tasks)
                 && e.memory.tasks.length === 1 && e.memory.tasks[0].taskName === "upgrade")
         ).forEach((creep: any) => {
             if (creep.storeEmpty()) {
@@ -383,6 +385,12 @@ const pro: any = {
                     if (!creep.memory.idleSince) creep.memory.idleSince = Game.time;
                     if (pro.shouldRecycleIdleWorker(room, creep)) creep.addTask([UtilsTask.taskData("recycleCreep")]);
                 }
+            } else if (recovery && !room.isDownGrade() && !(invaderThreat && towerFillTasks.length)
+                && (room.creeps("carrier").length || room.energyAvailable >= 250)) {
+                // 只剩一条 upgrade 任务的 worker 也可能靠自补给永远不弹栈：
+                // 新 storage 就位（HighLevel 模式恢复）后改派重建工地。
+                if (!creep.isFree()) creep.memory.tasks.pop();
+                creep.addTask(StationWork.generatorBuildTask(creep));
             } else if (creep.memory && Array.isArray(creep.memory.tasks)
                 && creep.memory.tasks.length === 1 && creep.memory.tasks[0].taskName === "upgrade") {
                 // upgrade-only worker（用户 2026-12-04，W31N51）：upgrade 会自补给、
@@ -453,17 +461,63 @@ const pro: any = {
         freeCarries.push(carrier);   // 没有脏容器 ⇒ 把 carrier 还回去
     },
 
+    /**
+     * 有防守爬在等最后几份强化剂，而 hive 把空闲 carrier 全占了、staged 矿物
+     * 能量不足 20（一份都贴不上）时，抢在 hive 队列前派一趟小批量补能。
+     * 不挤占填塔任务，也不动已派出的矿物运送。
+     */
+    refuelWaitingBoost(room: any, freeCarries: any): void {
+        if (!room._boost_waiting?.size || !global.StationLab) return;
+        const carriers: any[] = room.creeps("carrier");
+        for (const compound of room._boost_waiting) {
+            const lab: any = StationLab.getBoostLab(room, compound);
+            if (!lab || lab.store[RESOURCE_ENERGY] >= 20 || !(lab.store[compound] >= 30)
+                || room.used?.[lab.id]) continue;
+            if (carriers.some((c: any) => c.memory.tasks?.some((t: any) => t.taskName === "fillRes"
+                && t.id === lab.id && t.resType === RESOURCE_ENERGY))) continue;
+            const loaded = carriers.find((c: any) => c.store[RESOURCE_ENERGY] >= 20
+                && !c.storeContainsEnergyOtherResType()
+                && (c.isFree() || c.memory.tasks.every((t: any) => t.taskName === "fillHive"
+                    || (t.taskName === "fillRes" && t.resType === RESOURCE_ENERGY
+                        && (Game.getObjectById(t.id) as any)?.structureType === STRUCTURE_EXTENSION))));
+            const carrier = loaded || freeCarries.pop();
+            if (!carrier) return;
+            const available = loaded ? loaded.store[RESOURCE_ENERGY] : carrier.store.getFreeCapacity();
+            const amount = Math.min(available, Math.floor(lab.store[compound] / 30) * 20);
+            carrier.addTask(UtilsTask.task(lab, "fillRes", undefined, {
+                resType: RESOURCE_ENERGY, resCount: amount, fromStorage: !loaded,
+            }));
+            (room.used ||= {})[lab.id] = true;
+            return;
+        }
+    },
+
+    /** 给空闲空手 carrier 派 lab boost 操作任务（每房每 tick 最多一只）。 */
+    dispatchBoostCarrier(room: any, freeCarries: any): void {
+        if (!global.StationLab || room.carryLabs || !room._boost_need?.length) return;
+        for (let i = freeCarries.length - 1; i >= 0; i--) {
+            const carrier = freeCarries[i];
+            if (!(carrier.ticksToLive > 50)) continue;
+            const tasks = StationLab.generatorOperatorBoostTask(room, carrier.store.getFreeCapacity());
+            if (tasks.length) {
+                carrier.addTask(tasks);
+                freeCarries.splice(i, 1);
+                room.carryLabs = true;
+            }
+            return;
+        }
+    },
+
     /** lab 相关杂活按优先级派给空闲空手 carrier：操作 boost → 填能 → 清残液/反应。 */
     carrierOperatorBoost(room: any): void {
         if (!global.StationLab) return;
         // boost lab 操作
         const freeCarries = room.creeps("carrier").filter((e: any) => e.isFree() && e.ticksToLive > 50 && e.store.getUsedCapacity() == 0);
-        let task = StationLab.generatorOperatorBoostTask(room);
-        if (task.length && freeCarries.length) freeCarries.pop().addTask(task);
+        pro.dispatchBoostCarrier(room, freeCarries);
         if (!freeCarries.length) return;
 
         // 填充 lab 能量
-        task = StationLab.generatorFillEnergyTask(room)
+        let task = StationLab.generatorFillEnergyTask(room)
         if (task.length && freeCarries.length) freeCarries.pop().addTask(task);
         if (!freeCarries.length) return;
 
@@ -535,6 +589,9 @@ const pro: any = {
             }
         }
 
+        if (invaderThreat && !fillTowerTasks.length && room._boost_waiting?.size)
+            pro.refuelWaitingBoost(room, freeCarries);
+
         if (StationHive.HiveNeedToFill(room)) {
             // Invader 在场时塔先于 hive：已载货 carrier 优先补塔，塔任务清完再填 hive。
             room.creeps("carrier").filter((e: any) => e.isFree() && !e.storeEmpty() && !e.storeContainsEnergyOtherResType()).forEach((creep: any) => {
@@ -547,6 +604,9 @@ const pro: any = {
                 creep.addTask(fillTowerTasks.shift());
                 pro.attachPickupForEmptyFill(creep, StorageCarryEnergyTasks);
             }
+            // 补 hive 能量的同时给 boost 物流留一只空闲 carrier，但要保住 hive 与
+            // 填塔预留，绝不动用本房唯一一只空闲 carrier。
+            if (freeCarries.length > (fillTowerTasks.length ? 2 : 1)) pro.dispatchBoostCarrier(room, freeCarries);
             // 空手 carrier：只派够填 hive 缺口的数量；但至少留一只给塔。
             let hiveFree = room.energyCapacityAvailable - room.getEnergyAvailable();
             // 只有至少 2 只空闲 carrier 时才预留 1 只给塔；只剩 1 只时必须优先填 hive，
@@ -867,15 +927,23 @@ const pro: any = {
         const target = ms.powerSpawnRoom === undefined ? DEFAULT_POWER_SPAWN_ROOM : ms.powerSpawnRoom;
         if (target && room.name == target) return;
         if (ms.powerSpawnOtherRooms === false) return;
+        if (Game.shard?.name === "shard3") {
+            if (typeof MIN_CPU !== "undefined" && MIN_CPU) return;
+            const bucket = Game.cpu && typeof Game.cpu.bucket === "number" ? Game.cpu.bucket : 10000;
+            if (bucket < 6000) return;
+        }
+        // 同一 tick 内 tryProcessPower 已经烧过这个 powerSpawn 就不再烧第二次。
+        if (room._powerProcessedTick === Game.time) return;
         // 50 energy/tick 换 ops 的优先级低于保能量，两道闸都要过：
-        //   1. 账号级充裕（StationHive.isEnergyAbundant，自带滞回）
-        //   2. 本房有余力（roomEnergyAbundant）
-        // 旧实现只有第 1 道，于是「账号充裕」就能让一个 storage 见底的房一直烧。
-        if (!StationHive.isEnergyAbundant()) return;
+        //   1. 本房有余力（roomEnergyAbundant，先做便宜的 storage 判断）
+        //   2. 账号级充裕（StationHive.isEnergyAbundant，自带滞回）
+        // 原来只有第 2 道，于是「账号充裕」就能让一个 storage 见底的房一直烧。
         if (!pro.roomEnergyAbundant(room)) return;
+        if (!StationHive.isEnergyAbundant()) return;
         if (room.powerSpawn) {
             if (room.powerSpawn.store[RESOURCE_ENERGY] >= 50 && room.powerSpawn.store[RESOURCE_POWER] >= 1) {
-                room.powerSpawn.processPower()
+                room._powerProcessedTick = Game.time;
+                room.powerSpawn.processPower();
             }
         }
     },
@@ -943,7 +1011,13 @@ const pro: any = {
         // 任务分配与孵化规划容忍短延迟：把这个昂贵的经济 pass 摊到各房，能在 20 CPU 的
         // 限额下压住普通 tick，又不耽误塔防。中压带（bucket<5000）由 economyInterval
         // 加密到 14（经济 pass 是每 tick 最大的单个可变成本，1~3 CPU/房）。
-        const economyInterval = pro.economyInterval();
+        let economyInterval = pro.economyInterval();
+        // 满编且平静的 RCL8 房可以再缓一轮规划 pass；hive 未满、有强化需求或
+        // 紧急房仍保持灵敏。
+        if (economyInterval === 14 && Game.cpu.bucket < 4000 && room.level === 8
+            && room.energyAvailable === room.energyCapacityAvailable && !room._siege
+            && !room._boost_need?.length && room.creeps("carrier").length
+            && !room.spawn.some((s: any) => s.spawning)) economyInterval = 28;
         // 经济 pass 按房间序号错峰，而不是随机 hashCode：旧写法 13 个房的哈希会泊松聚集，
         // 某些 tick 同时跑 3~4 个房（实测窗口均值 18.5 却有 37~52% 的 tick 超限）。
         if (Game.time % economyInterval != pro.economySlot(room, economyInterval)) return;

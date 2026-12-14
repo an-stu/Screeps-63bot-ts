@@ -159,7 +159,10 @@ const pro: any = {
         const key = resType || "*";
         const cached = historyCache[key];
         if (cached && Game.time - cached.time < HISTORY_CACHE_TTL) return cached.data;
-        const data = Game.market.getHistory(resType as any) || [];
+        // 私服/无成交的市场返回 {}（官方服返回数组）⇒ 统一成数组，调用方一律 forEach
+        let data: any = Game.market.getHistory(resType as any);
+        if (data && !Array.isArray(data)) data = Object.values(data);
+        if (!Array.isArray(data)) data = [];
         historyCache[key] = { time: Game.time, data };
         return data;
     },

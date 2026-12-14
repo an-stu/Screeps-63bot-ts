@@ -13,7 +13,7 @@
  *  · 墙/rampart 只在没有更优先目标、且剩余寿命内拆得完时才打。
  *  · 每个候选攻击位先算「塔 + 射程内敌对爬」的原始伤害，按 TOUGH 减伤、再减自身
  *    每 tick 治疗，得到净掉血；净掉血 > 0 时要求拆完目标后仍留至少 SAFE_MARGIN 血，
- *    否则不接战，撤到塔射程外/出口。
+ *    否则不接战，优先撤往低火力出口。
  *  · 安全模式直接撤。
  *
  * 导出的全局名：global.RaL1Siege（唯一）。本模块不定义 Creep.prototype 方法。
@@ -49,16 +49,8 @@ const SAFE_MARGIN = 800;
 const MIN_ENGAGE_HP = 2000;
 /** 墙/rampart 拆完后必须给寿命留的余量（tick）。 */
 const WALL_RESERVE = 400;
-/** 塔的射程（tick 距离超过它就不算塔伤害）。 */
-const TOWER_RANGE = 20;
 /** 塔参战所需的最低能量（与源码的 10 一致）。 */
 const TOWER_MIN_ENERGY = 10;
-/** 塔在 TOWER_FULL_RANGE 以内的伤害。 */
-const TOWER_MAX_DAMAGE = 600;
-/** 塔满伤害的距离上限。 */
-const TOWER_FULL_RANGE = 5;
-/** 塔每远一格的伤害衰减。 */
-const TOWER_DAMAGE_FALLOFF = 30;
 /** 远程攻击的射程（也是敌对爬的远程射程）。 */
 const CREEP_ATTACK_RANGE = 3;
 /** 候选攻击位相对目标的最大偏移（切比雪夫半径）。 */
@@ -81,55 +73,18 @@ const SCORE_NET_WEIGHT = 100;
 /** 两点切比雪夫距离（Screeps 的「射程」定义）。 */
 const range = (a: any, b: any): number => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
 
-/** 取某个零件的强化倍率；没有强化表或该动作没定义时按 1 倍。 */
-const boost = (part: any, action: any): any => {
-    const table: any = global.BOOSTS && BOOSTS[part.type] && BOOSTS[part.type][part.boost];
-    return table && table[action] || 1;
-};
+const { afterTough, power } = WarDamageCal;
+const healPower = (creep: any): number => power(creep).heal;
+const attackPower = (creep: any): number => power(creep).ranged + power(creep).melee;
 
-/** 一只爬每 tick 的奶量（含 heal 强化，只算活着的 HEAL 件）。 */
-function healPower(creep: any): number {
-    return (creep.body || []).reduce((sum: number, part: any) => sum
-        + (part.type === HEAL && part.hits > 0 ? HEAL_POWER * boost(part, "heal") : 0), 0);
-}
-
-/** 一只爬每 tick 的原始伤害（远程 + 近战，含各自强化）。 */
-function attackPower(creep: any): number {
-    return (creep.body || []).reduce((sum: number, part: any) => {
-        if (!(part.hits > 0)) return sum;
-        if (part.type === RANGED_ATTACK) return sum + RANGED_ATTACK_POWER * boost(part, "rangedAttack");
-        if (part.type === ATTACK) return sum + ATTACK_POWER * boost(part, "attack");
-        return sum;
-    }, 0);
-}
-
-/** 原始伤害按身体顺序过 TOUGH 减伤；与引擎的先行结算一致。 */
-function afterTough(creep: any, raw: number): number {
-    let remaining: number = raw;
-    let reduce = 0;
-    for (const part of creep.body || []) {
-        if (remaining <= 0) break;
-        if (!(part.hits > 0)) continue;
-        const ratio = part.type === TOUGH ? boost(part, "damage") : 1;
-        const effective = part.hits / ratio;
-        const used = Math.min(effective, remaining);
-        reduce += used * (1 - ratio);
-        remaining -= used;
-    }
-    return Math.max(0, raw - Math.round(reduce));
-}
-
-/** 站在 pos 上每 tick 挨的塔伤总和（用 WarDamageCal 的曲线，缺失时按源码公式兜底）。 */
+/** 站在 pos 上每 tick 挨的塔伤总和（含塔的强化倍率）。 */
 function towerRawAt(creep: any, pos: any, towers: any): number {
     let raw = 0;
     for (const tower of towers) {
         const distance = range(pos, tower.pos);
-        if (distance > TOWER_RANGE) continue;
-        if (!(tower.store && tower.store[RESOURCE_ENERGY] >= TOWER_MIN_ENERGY)) continue;
-        raw += global.WarDamageCal ? WarDamageCal.calTowerDamage(distance)
-            : (distance <= TOWER_FULL_RANGE
-                ? TOWER_MAX_DAMAGE
-                : TOWER_MAX_DAMAGE - (distance - TOWER_FULL_RANGE) * TOWER_DAMAGE_FALLOFF);
+        if (tower.store?.[RESOURCE_ENERGY] >= TOWER_MIN_ENERGY) {
+            raw += WarDamageCal.calTowerDamage(distance, WarDamageCal.towerMultiplier(tower));
+        }
     }
     return raw;
 }
@@ -140,11 +95,8 @@ function creepRawAt(creep: any, pos: any, hostiles: any): number {
     for (const hostile of hostiles) {
         const distance = range(pos, hostile.pos);
         if (distance > CREEP_ATTACK_RANGE) continue;
-        for (const part of hostile.body || []) {
-            if (!(part.hits > 0)) continue;
-            if (part.type === RANGED_ATTACK) raw += RANGED_ATTACK_POWER * boost(part, "rangedAttack");
-            else if (part.type === ATTACK && distance <= 1) raw += ATTACK_POWER * boost(part, "attack");
-        }
+        const p = power(hostile);
+        raw += p.ranged + (distance <= 1 ? p.melee : 0);
     }
     return raw;
 }
@@ -210,18 +162,21 @@ function feasibleTargets(creep: any, room: any): any[] {
     return targets;
 }
 
-/** 目标周围所有能打到它的可走格（半径 1~3，去掉墙与地图边界）。 */
-function attackPositions(room: any, target: any): any[] {
+/** 目标周围所有能打到它的可走格（半径 1~reach，去掉墙、边界与不可站立建筑）。 */
+function attackPositions(room: any, target: any, reach = 3): any[] {
     const terrain: any = Game.map.getRoomTerrain(room.name);
     const positions: any[] = [];
     for (let dx = -ATTACK_RADIUS; dx <= ATTACK_RADIUS; dx++) for (let dy = -ATTACK_RADIUS; dy <= ATTACK_RADIUS; dy++) {
         const distance = Math.max(Math.abs(dx), Math.abs(dy));
-        if (distance < 1 || distance > ATTACK_RADIUS) continue;
+        if (distance < 1 || distance > reach) continue;
         const x = target.pos.x + dx;
         const y = target.pos.y + dy;
         if (x < EDGE_MIN || x > EDGE_MAX || y < EDGE_MIN || y > EDGE_MAX) continue;
         if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
-        positions.push(new RoomPosition(x, y, room.name));
+        const pos = new RoomPosition(x, y, room.name);
+        if (pos.lookFor?.(LOOK_STRUCTURES).some((s: any) => s.structureType === STRUCTURE_RAMPART
+            ? !s.my && !s.isPublic : OBSTACLE_OBJECT_TYPES.includes(s.structureType))) continue;
+        positions.push(pos);
     }
     return positions;
 }
@@ -229,10 +184,15 @@ function attackPositions(room: any, target: any): any[] {
 /** 在候选攻击位里挑净掉血最小、路程最近的一个；不安全的位置评分会被顶高。 */
 function pickPosition(creep: any, target: any, room: any, towers: any, hostiles: any): any {
     let best: any = null;
-    for (const pos of attackPositions(room, target.structure)) {
-        const net = pressure(creep, pos, towers, hostiles);
+    const p = power(creep);
+    for (const pos of attackPositions(room, target.structure, p.ranged ? 3 : 1)) {
+        // HEAL and ATTACK are mutually exclusive. Budget no self-heal in melee.
+        const net = pressure(creep, pos, towers, hostiles)
+            + (p.melee && range(pos, target.structure.pos) <= 1 ? p.heal : 0);
         const travel = range(creep.pos, pos);
-        const totalTicks = Math.max(1, travel) + target.ticks;
+        const dps = p.ranged + (range(pos, target.structure.pos) <= 1 ? p.melee : 0);
+        const totalTicks = travel + Math.ceil(target.structure.hits / dps);
+        if (totalTicks > (creep.ticksToLive || CREEP_LIFE_TIME)) continue;
         const hpAfter = creep.hits - Math.max(0, net) * totalTicks;
         const safe = net <= 0
             ? true
@@ -245,14 +205,21 @@ function pickPosition(creep: any, target: any, room: any, towers: any, hostiles:
     return best;
 }
 
-/** 撤到塔射程外的出口（找不到就回房中心），并顺手自奶。 */
+/** 撤往综合代价最低（路程 × 火力）的出口（找不到就回房中心），并顺手自奶。 */
 function retreat(creep: any, room: any, towers: any): void {
     // 站到目标房外按住一段时间：否则普通 raL1 走位下一 tick 又把人拖回塔房，
     // 在边界上来回挨打。
     creep.memory.siegeHold = Game.time + SIEGE_HOLD_TICKS;
     const exits: any[] = room.find(FIND_EXIT);
-    let target: any = exits.find((exit: any) => towers.every((tower: any) => range(tower.pos, exit) > TOWER_RANGE))
-        || exits[0];
+    const hostiles: any[] = room.getHostileCreeps?.() || room.find(FIND_HOSTILE_CREEPS);
+    let target: any;
+    let best = Infinity;
+    for (const exit of exits) {
+        const travel = Math.max(1, range(creep.pos, exit));
+        const loss = Math.max(0, pressure(creep, exit, towers, hostiles));
+        const cost = travel * (1 + loss);
+        if (cost < best) { best = cost; target = exit; }
+    }
     if (!target) target = new RoomPosition(ROOM_CENTER, ROOM_CENTER, room.name);
     creep.moveTo(target, {reusePath: 5, maxRooms: 1});
     creep.heal(creep);
@@ -282,9 +249,30 @@ function tick(creep: any, flag: any): boolean {
         retreat(creep, room, towers);
         return true;
     }
+    // Once the battery is down, stop a breakable defender from shooting
+    // through the rest of the demolition. Stay out of contact with melee.
+    const p = power(creep);
+    if (!towers.length && p.ranged) {
+        const inRange = hostiles.filter((e: any) => !e.spawning && e.owner?.username !== "lp136"
+            && range(creep.pos, e.pos) <= 3 && !e.pos.coverRampart?.()
+            && (power(e).ranged || power(e).melee || power(e).heal));
+        const focus = inRange.map((e: any) => ({e, score: WarDamageCal.volleyScore(e, p.ranged, hostiles)}))
+            .filter((t: any) => t.score > 0).sort((a: any, b: any) => b.score - a.score)[0];
+        if (focus && pressure(creep, creep.pos, towers, hostiles) <= 0) {
+            creep.rangedAttack(focus.e);
+            if (p.heal) creep.heal(creep);
+            const melee = inRange.filter((e: any) => power(e).melee && range(creep.pos, e.pos) <= 2);
+            if (melee.length) {
+                const path = PathFinder.search(creep.pos, melee.map((e: any) => ({pos: e.pos, range: 2})),
+                    {flee: true, maxRooms: 1, maxOps: 300}).path;
+                if (path.length) creep.move(creep.pos.getDirectionTo(path[0]));
+            }
+            return true;
+        }
+    }
     const targets: any[] = feasibleTargets(creep, room);
     if (!targets.length) {
-        // 有建筑但一只爬拆不完：先在塔外等，别去撞墙/地堡。
+        // 有建筑但一只爬拆不完：撤出房间，别去撞墙/地堡。
         const all: any[] = room.find(FIND_STRUCTURES, {filter: (structure: any) =>
             !structure.my && structure.hits > 0
             && structure.structureType !== STRUCTURE_CONTROLLER});
@@ -301,12 +289,16 @@ function tick(creep: any, flag: any): boolean {
         retreat(creep, room, towers);
         return true;
     }
-    creep.heal(creep);
-    if (creep.pos.isEqualTo(pick.pos)) {
-        if (range(creep.pos, target.structure.pos) <= CREEP_ATTACK_RANGE) creep.rangedAttack(target.structure);
-    } else {
-        creep.moveTo(pick.pos, {range: 0, reusePath: 5});
+    const dist = range(creep.pos, target.structure.pos);
+    if (p.ranged && dist <= 3) creep.rangedAttack(target.structure);
+    else if (p.ranged) {
+        const guard = hostiles.find((e: any) => !e.spawning && e.owner?.username !== "lp136"
+            && range(creep.pos, e.pos) <= 3 && !e.pos.coverRampart?.());
+        if (guard) creep.rangedAttack(guard);
     }
+    if (p.melee && dist <= 1) creep.attack(target.structure);
+    else if (p.heal) creep.heal(creep);
+    if (!creep.pos.isEqualTo(pick.pos)) creep.moveTo(pick.pos, {range: 0, reusePath: 5});
     creep.memory.siege = {
         tick: Game.time, target: target.structure.id,
         type: target.structure.structureType, net: pick.net, safe: pick.safe,

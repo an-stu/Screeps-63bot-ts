@@ -10,6 +10,9 @@ import { POWER_BURN_ROOM } from "../config/rooms";
 global.STORE_IN = 0;
 global.STORE_CACHE = 1;
 global.STORE_OUT = 2; // 只存储能量
+// shard3 节能：低于该 CPU bucket 时暂停 power 烧制（每次 processPower
+// 对 powerSpawn 是一次结构 intent，且同 tick 还会被两条路径重复调用）。
+const POWER_BURN_MIN_BUCKET = 6000;
 
 /** 登记掉落物拾取占用。 */
 Creep.prototype.registerStationCarryDrop = function (this: any): void {
@@ -127,23 +130,26 @@ const pro = {
         mines.sort((a: any, b: any) => (a.lastLinkSend || 0) - (b.lastLinkSend || 0));
         for (const e of mines) {
             let link: any = Game.getObjectById(e["link"]);
-            const link2: any = Game.getObjectById(e["link2"]);
+            let link2: any;
             const minFreeSend = 100;
-            if (link && link2) {
-                if (link.store.getFreeCapacity(RESOURCE_ENERGY) > minFreeSend || link.cooldown) link = link2;
+            if (link && e["link2"]) {
+                link2 = Game.getObjectById(e["link2"]);
+                if ((link.store[RESOURCE_ENERGY] || 0) < 800 - minFreeSend || link.cooldown) link = link2;
             }
-            const container: any = Game.getObjectById(e[STRUCTURE_CONTAINER]);
             if (!link) continue;
-            const sendAble = link.store.getFreeCapacity(RESOURCE_ENERGY) <= minFreeSend;
+            const sendAble = (link.store[RESOURCE_ENERGY] || 0) >= 800 - minFreeSend;
             if (!sendAble) continue;
-            if (upgradeLink && sendAble && upgradeLink.store.isEmpty()) {
+            if (upgradeLink && (upgradeLink.store[RESOURCE_ENERGY] || 0) === 0) {
                 link.transferEnergy(upgradeLink);
                 upgradeLink = null;
                 continue;
             }
 
-            if (centerLink && sendAble && centerLink.store.isEmpty()) {
-                if (container && container.store[RESOURCE_ENERGY] > ((link && link2 && (link.store.isFull() && link2.store.isFull())) ? 0 : 800)) {
+            if (centerLink && (centerLink.store[RESOURCE_ENERGY] || 0) === 0) {
+                const container: any = Game.getObjectById(e[STRUCTURE_CONTAINER]);
+                const threshold = (link && link2 && (link.store[RESOURCE_ENERGY] || 0) >= 800
+                    && (link2.store[RESOURCE_ENERGY] || 0) >= 800) ? 0 : 800;
+                if (container && (container.store[RESOURCE_ENERGY] || 0) > threshold) {
                     link.transferEnergy(centerLink);
                     centerLink = null;
                     e.lastLinkSend = Game.time;
@@ -151,7 +157,8 @@ const pro = {
             }
         }
 
-        if (upgradeLink && upgradeLink.store.isEmpty() && centerLink && !centerLink.store.isEmpty()) {
+        if (upgradeLink && (upgradeLink.store[RESOURCE_ENERGY] || 0) === 0
+            && centerLink && (centerLink.store[RESOURCE_ENERGY] || 0) > 0) {
             centerLink.transferEnergy(upgradeLink);
         }
     },
@@ -228,6 +235,17 @@ const pro = {
         const ms = Memory.marketSettings || (Memory.marketSettings = {});
         const s = room.powerSpawn;
         if (!s || !s.store) return;
+        if (Game.shard?.name === "shard3") {
+            if (typeof MIN_CPU !== "undefined" && MIN_CPU) return;
+            const bucket = Game.cpu && typeof Game.cpu.bucket === "number" ? Game.cpu.bucket : 10000;
+            if (bucket < POWER_BURN_MIN_BUCKET) {
+                if (!s.effects || !s.effects.some((e: any) => e.power == PWR_OPERATE_POWER)) {
+                    ms.powerBurning = false;
+                    ms.powerBurnCredit = 0;
+                }
+                return;
+            }
+        }
         const low = Number(ms.powerSpawnLow) >= 0 ? Number(ms.powerSpawnLow) : 100;
         const floor = Number(ms.powerSpawnEnergy) > 0 ? Number(ms.powerSpawnEnergy) : 100000;
         const power = pro.roomMassStoreCnt(room, RESOURCE_POWER);
@@ -258,6 +276,8 @@ const pro = {
                 const open = Number(ms.powerSpawnOpenEnergy) > 0 ? Number(ms.powerSpawnOpenEnergy) : floor + 50000;
                 if (energy < open) return;
             }
+            if ((room as any)._powerProcessedTick === Game.time) return;
+            (room as any)._powerProcessedTick = Game.time;
             s.processPower();
             return;
         }
@@ -279,6 +299,8 @@ const pro = {
         const budgetPerTick = Math.max(0, energy - floor) / remain;
         ms.powerBurnCredit = (ms.powerBurnCredit || 0) + budgetPerTick;
         if (ms.powerBurnCredit < need) return;
+        if ((room as any)._powerProcessedTick === Game.time) return;
+        (room as any)._powerProcessedTick = Game.time;
         ms.powerBurnCredit -= need;
         // powerSpawn 自己的 store 里必须有 ≥50 能量 + ≥1 power；不够时返回 ERR。
         s.processPower();

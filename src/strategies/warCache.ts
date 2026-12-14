@@ -18,7 +18,7 @@ const pro: any = {
         const work = posList.filter((e: any) => e.work);
         arr.forEach((x: number, y: number) => {
             arr.set(x, y, _.sum(work.map((e: any) =>
-                e.effect * WarDamageCal.calTowerDamage(Math.max(Math.abs(e.x - x), Math.abs(e.y - y))))));
+                WarDamageCal.calTowerDamage(Math.max(Math.abs(e.x - x), Math.abs(e.y - y)), e.effect))));
         });
         return arr;
     },
@@ -38,13 +38,7 @@ const pro: any = {
                 return pro._emptyRoomArray;
             }
             const processed = towers.map((e: any) => {
-                let effect = 1;
-                if (e.effects) {
-                    const opTower = e.effects.find((f: any) => f.power == PWR_OPERATE_TOWER);
-                    const disrupt = e.effects.find((f: any) => f.power == PWR_DISRUPT_TOWER);
-                    effect *= 1 + 0.1 * ((opTower && opTower.level) || 0);
-                    effect *= 1 - 0.1 * ((disrupt && disrupt.level) || 0);
-                }
+                const effect = WarDamageCal.towerMultiplier(e);
                 return { id: e.id, x: e.pos.x, y: e.pos.y, work: e.store.energy >= 10, effect };
             });
             Memory.rooms[roomName] = Memory.rooms[roomName] || {};
@@ -206,7 +200,7 @@ const pro: any = {
         if (room && pro._structsTime[roomName] != Game.time) {
             pro._structsTime[roomName] = Game.time;
             pro._structs[roomName] = room.getStructures().map((e: any) =>
-                ({ pos: e.pos, my: e.my, owner: e.owner, structureType: e.structureType }));
+                ({ pos: e.pos, my: e.my, owner: e.owner, structureType: e.structureType, hits: e.hits }));
         }
         return pro._structs[roomName] || [];
     },
@@ -223,7 +217,8 @@ const pro: any = {
      * @param swampCost 沼泽代价
      */
     getMoveAbleCostMatrix(roomName: string, myCreeps: any[], damageLimit = 0, avoidObjects?: any[],
-        damageRangePlus = 0, avoidHostile = false, isFourTeam = false, forceSpawn = true, swampCost = 5): CostMatrix {
+        damageRangePlus = 0, avoidHostile = false, isFourTeam = false, forceSpawn = true, swampCost = 5,
+        retreating = false): CostMatrix {
         const room = Game.rooms[roomName];
         // 静态层缓存：地形+建筑（结构变化不频繁，20 tick 内复用，clone 后叠加动态层）
         const staticKey = roomName + ":" + swampCost + ":" + (forceSpawn ? 1 : 0);
@@ -239,16 +234,16 @@ const pro: any = {
             }
             const myName = myCreeps[0].owner.username;
             const structs = pro.getRoomStructures(roomName).filter((e: any) => e && e.structureType != STRUCTURE_ROAD);
-            let hasSpawn = false;
-            // 不是我的房间时启用「清 spawn」模式：spawn 变成高代价而非不可走
-            if (forceSpawn && room && room.controller && room.controller.owner && !room.my
-                && structs.find((e: any) => e.structureType == STRUCTURE_SPAWN)) hasSpawn = true;
+            // Clearing the last spawn must not make the remaining towers
+            // unreachable behind extensions or ramparts.
+            const siege = forceSpawn && room?.controller?.owner && !room.my
+                && structs.some((s: any) => s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_TOWER);
             structs.forEach((e: any) => {
-                if (e.structureType == "container" || (e.structureType == "rampart" && e.owner.username == myName)) {
+                if (e.structureType == "container" || (e.structureType == "rampart" && e.owner?.username == myName)) {
                     // container 与自家 rampart 可走
                 } else {
-                    if (hasSpawn && e.hits > 100000) base.set(e.pos.x, e.pos.y, Math.ceil(e.hits / 2000000) + 100);
-                    else if (hasSpawn && e.hits) base.set(e.pos.x, e.pos.y, 10);
+                    if (siege && e.hits > 100000) base.set(e.pos.x, e.pos.y, Math.min(254, Math.ceil(e.hits / 2000000) + 100));
+                    else if (siege && e.hits) base.set(e.pos.x, e.pos.y, 10);
                     else base.set(e.pos.x, e.pos.y, 255);
                 }
             });
@@ -262,7 +257,10 @@ const pro: any = {
         if (towerDamage) {
             for (let y = 0; y < 50; y++) {
                 for (let x = 0; x < 50; x++) {
-                    if (towerDamage.get(x, y) > damageLimit) cm.set(x, y, 255);
+                    // Never trap a retreating team inside a hard exclusion zone.
+                    if (towerDamage.get(x, y) > damageLimit && cm.get(x, y) < 255) {
+                        cm.set(x, y, retreating ? 254 : 255);
+                    }
                 }
             }
         }
@@ -277,8 +275,7 @@ const pro: any = {
                     cm.set(e.pos.x, e.pos.y, 255);
                 }
                 if (!e.my) {
-                    const atk = e.possibleAttackDamage();
-                    const ra = e.possibleRangeDamage();
+                    const { melee: atk, ranged: ra } = WarDamageCal.power(e);
                     if (atk + ra > 0 && !inited) {
                         pro._tmpRoomArray.init();
                         inited = true;
@@ -321,7 +318,7 @@ const pro: any = {
         if (isFourTeam) { // 四人小队：2×2 取最大代价，边界抬高便于沿边行进
             for (let x = 0; x < 49; x++) {
                 for (let y = 0; y < 49; y++) {
-                    if (x == 0 || y == 0 || y == 48 || x == 48) cm.set(x, y, 50);
+                    if (x == 0 || y == 0 || y == 48 || x == 48) cm.set(x, y, Math.max(50, cm.get(x, y)));
                     const c = Math.max(cm.get(x, y), cm.get(x + 1, y), cm.get(x, y + 1), cm.get(x + 1, y + 1));
                     cm.set(x, y, c);
                 }

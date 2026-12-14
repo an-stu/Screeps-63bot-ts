@@ -96,6 +96,99 @@ global.teamL2Path = {
     path: [{ shard: "shard2", roomName: "E50S20", x: 36, y: 26 }],
 };
 
+const TEAM_TEMPLATE_INTERVAL = 600;
+const TEAM_FLAG_PENDING_TTL = 10;
+const FULL_T3_TEAM_BOOST = { requireFullT3: true };
+const TEAM_TEMPLATE_NAME = /^teamL([124])_([^_]+)_([^_]+)(?:_crossShard&([^_]+))?_([0-9]+)$/;
+const TEAM_TEMPLATE_FACTORIES = new Set([
+    "W2H2Team", "cleanBoostW1Team", "cleanW1Team", "cleanWR1Team",
+    "R1H1Team", "W1R1Team", "W1H1Team", "InRoomA1H1Team",
+    "HighWayR1Team", "R2H2Team", "W1R1H2Team", "A2H2Team",
+    "R1Team", "R3600Team", "antiAttackTeam", "W1H3$3600",
+]);
+
+function parseTeamTemplate(flag: any, expectedTeamNumber: any): any {
+    const match = flag && typeof flag.name == "string" && TEAM_TEMPLATE_NAME.exec(flag.name);
+    if (!match) return null;
+
+    const teamNumber = Number(match[1]);
+    const teamType = match[3];
+    if (teamNumber !== expectedTeamNumber || !TEAM_TEMPLATE_FACTORIES.has(teamType)
+        || !Object.prototype.hasOwnProperty.call(pro, teamType)
+        || typeof pro[teamType] != "function") return null;
+
+    return {
+        teamNumber,
+        spawnRoomName: match[2],
+        teamType,
+        toShard: match[4] || undefined,
+    };
+}
+
+function getControlFlagPosition(spawnRoomName: any, toShard: any): any {
+    const rooms: any = Game.rooms || {};
+    const preferred = rooms[spawnRoomName];
+    if (preferred && preferred.my && typeof preferred.randomPosition == "function")
+        return preferred.randomPosition();
+
+    if (!toShard) return undefined;
+    const fallback: any = Object.values(rooms).find((room: any) =>
+        room && room.my && typeof room.randomPosition == "function");
+    return fallback && fallback.randomPosition();
+}
+
+function deferTeamFlagPosition(flagName: string, position: any): void {
+    const target = { x: position.x, y: position.y, roomName: position.roomName };
+    Memory.flags = Memory.flags || {};
+    const memory = Memory.flags[flagName] || (Memory.flags[flagName] = {});
+    memory.setPos = target;
+    const flag = Game.flags && Game.flags[flagName];
+    if (flag && flag.memory) flag.memory.setPos = target;
+}
+
+function hasAcceptedFlagCreate(result: any, flagName: string): boolean {
+    // Screeps normally returns the created flag name. Some runtimes return
+    // undefined but expose the new flag immediately; in either case Game.flags
+    // is authoritative when the create intent is already visible.
+    return typeof result == "string" || !!(Game.flags && Game.flags[flagName]);
+}
+
+function cleanupPendingTeamFlag(flag: any): boolean {
+    const name = flag.memory && flag.memory.pendingTeamFlagCleanup;
+    if (!name) return false;
+
+    const since = Number.isFinite(flag.memory.pendingTeamFlagCleanupAt)
+        ? flag.memory.pendingTeamFlagCleanupAt : Game.time;
+    const expired = Game.time - since > TEAM_FLAG_PENDING_TTL;
+    const orphan = Game.flags && Game.flags[name];
+    if (!orphan) {
+        if (expired) {
+            delete flag.memory.pendingTeamFlagCleanup;
+            delete flag.memory.pendingTeamFlagCleanupAt;
+            return false;
+        }
+        return true;
+    }
+
+    orphan.remove();
+    if (Game.flags[name] && !expired) return true;
+    delete flag.memory.pendingTeamFlagCleanup;
+    delete flag.memory.pendingTeamFlagCleanupAt;
+    return false;
+}
+
+function waitForPendingTeamFlag(flag: any): boolean {
+    const name = flag.memory && flag.memory.pendingTeamFlagName;
+    if (!name) return false;
+    const since = Number.isFinite(flag.memory.pendingTeamFlagSince)
+        ? flag.memory.pendingTeamFlagSince : Game.time;
+    if (!(Game.flags && Game.flags[name])
+        && Game.time - since <= TEAM_FLAG_PENDING_TTL) return true;
+    delete flag.memory.pendingTeamFlagName;
+    delete flag.memory.pendingTeamFlagSince;
+    return false;
+}
+
 /** 各队型的体型配方与 spawnList 构造（原文件里的 `let pro`）。 */
 const pro: any = {
 
@@ -265,7 +358,8 @@ const pro: any = {
     R2H2Team(flag: any, spawnRoomName: any, crossShard: any): any {
         const spawnList: any[] = [pro.getR2H2ra(), pro.getR2H2heal(), pro.getR2H2ra(), pro.getR2H2heal()].map((e: any) =>
             WarTeamFlag.getCreepSpawnUnit(flag.name, e,
-                (crossShard) ? [UtilsTask.taskData("moveCrossShardByPath", undefined, global.teamL2Path)] : [], 2));
+                (crossShard) ? [UtilsTask.taskData("moveCrossShardByPath", undefined, global.teamL2Path)] : [],
+                2, FULL_T3_TEAM_BOOST));
         const memory: any = {
             roomName: spawnRoomName,
             spawnList,
@@ -339,7 +433,8 @@ const pro: any = {
         const work: any = ManagerCreeps.calcBodyPart([[WORK, 15], [TOUGH, 5], [WORK, 20], [MOVE, 10]]);
         const spawnList: any[] = [heal2, heal, work, heal].map((e: any) =>
             WarTeamFlag.getCreepSpawnUnit(flag.name, e,
-                (crossShard) ? [UtilsTask.taskData("moveCrossShardByPath", undefined, global.teamL2Path)] : [], 2));
+                (crossShard) ? [UtilsTask.taskData("moveCrossShardByPath", undefined, global.teamL2Path)] : [],
+                2, FULL_T3_TEAM_BOOST));
         const memory: any = {
             roomName: spawnRoomName,
             spawnList,
@@ -348,26 +443,135 @@ const pro: any = {
     },
 
     /**
-     * 单面旗的排兵：同位置 600 tick 冷却；按旗名第 3 段取队型配方生成 spawnList，
-     * 在旗位置新建 team_{队号}_{随机 id} 临旗，再交给跨片管理器在孵化房落地。
+     * 单面旗的排兵：同位置 600 tick 冷却；校验旗名模板后按队型配方生成 spawnList，
+     * 在可见的自有房间创建 team_{队号}_{随机 id} 控制旗并延迟 setPos 到目标位置，
+     * 再交给跨片管理器在孵化房落地。
      */
-    execSpawn(flag: any, teamNumber: any): void {
-        if (flag.memory.spawnTime + SPAWN_INTERVAL > Game.time) return;
+    execSpawn(flag: any, teamNumber: any): any {
+        if (!flag || !flag.memory) return false;
+        if (cleanupPendingTeamFlag(flag) || waitForPendingTeamFlag(flag)) return false;
+
+        if (Number.isFinite(flag.memory.spawnTime)
+            && flag.memory.spawnTime + TEAM_TEMPLATE_INTERVAL > Game.time) return false;
+
+        // Stamp attempts before validation/intents so invalid templates or
+        // failed work cannot log/retry every combat tick.
         flag.memory.spawnTime = Game.time;
-        const split: string[] = flag.getNameSplit();
-        const spawnRoomName: any = split[1];
-        // 名字第 3 段形如 crossShard&shard2：& 后面就是孵化/目标分片。
-        const crossPart: any = split.find((e: string) => e.indexOf(FLAG_MARK_CROSS_SHARD) >= 0);
-        const toShard: any = flag.name.indexOf(FLAG_MARK_CROSS_SHARD) >= 0
-            ? crossPart.split("&")[1]
-            : undefined;
-        const flagName: string = SPAWN_FLAG_PREFIX + teamNumber + "_" + randomId();
-        Logger.log(LOG_TAG, pro[split[2]]);
-        flag.pos.createFlag(flagName);
-        ManagerCrossShard.addCrossShardRequest(toShard, {
-            func: "createSpawnFlagCressShard",
-            data: pro[split[2]](Game.flags[flagName], spawnRoomName, toShard),
-        });
+
+        const template = parseTeamTemplate(flag, teamNumber);
+        if (!template) {
+            Logger.warning("TeamL2", "Skipping invalid team template", flag.name);
+            return false;
+        }
+
+        if (!flag.pos || !(global as any).ManagerCrossShard
+            || typeof ManagerCrossShard.addCrossShardRequest != "function") {
+            Logger.warning("TeamL2", "Team template dependencies unavailable", flag.name);
+            return false;
+        }
+        if (!Number.isInteger(flag.pos.x) || !Number.isInteger(flag.pos.y)
+            || typeof flag.pos.roomName != "string") {
+            Logger.warning("TeamL2", "Team template has an invalid target position", flag.name);
+            return false;
+        }
+
+        // A local spawn queue is created by WarTeamFlag.createSpawnFlag, which
+        // requires a visible owned room. The template flag itself may be in an
+        // enemy target room; its position is for the team flag, not the spawn.
+        if (!template.toShard) {
+            const spawnRoom = Game.rooms && Game.rooms[template.spawnRoomName];
+            if (!spawnRoom || !spawnRoom.my) {
+                Logger.warning("TeamL2", "Local team spawn room is not visible/owned", template.spawnRoomName);
+                return false;
+            }
+        }
+
+        const flagName = "team_" + template.teamNumber + "_" + randomId();
+        if (Game.flags && Game.flags[flagName]) {
+            Logger.warning("TeamL2", "Generated team flag name already exists", flagName);
+            return false;
+        }
+
+        const controlFlagPosition = getControlFlagPosition(template.spawnRoomName, template.toShard);
+        if (!controlFlagPosition || typeof controlFlagPosition.createFlag != "function") {
+            Logger.warning("TeamL2", "No visible owned room can host the team flag", flag.name);
+            return false;
+        }
+
+        let spawnMemory: any;
+        try {
+            // Team constructors only require the flag name. Do not depend on
+            // Game.flags exposing the createFlag intent in the same tick.
+            spawnMemory = pro[template.teamType]({ name: flagName },
+                template.spawnRoomName, template.toShard);
+        } catch (error: any) {
+            Logger.warning("TeamL2", "Team template construction failed", flag.name, error && error.message);
+            return false;
+        }
+        if (!spawnMemory || spawnMemory.roomName !== template.spawnRoomName
+            || !Array.isArray(spawnMemory.spawnList)
+            || spawnMemory.spawnList.length !== template.teamNumber) {
+            Logger.warning("TeamL2", "Team template roster does not match prefix", flag.name);
+            return false;
+        }
+
+        Logger.log("TeamL2", pro[template.teamType]);
+        let createResult: any;
+        try {
+            // RoomPosition.createFlag requires vision. Templates are often
+            // placed on unseen enemy targets, so create locally and use the
+            // existing deferred setPos contract to move the control flag.
+            createResult = controlFlagPosition.createFlag(flagName);
+        } catch (error: any) {
+            Logger.warning("TeamL2", "Team flag creation failed", flagName, error && error.message);
+            return false;
+        }
+        if (!hasAcceptedFlagCreate(createResult, flagName)) {
+            Logger.warning("TeamL2", "Team flag creation rejected", flagName, createResult);
+            return false;
+        }
+
+        deferTeamFlagPosition(flagName, flag.pos);
+        if (template.teamType === "W1H3$3600" || template.teamType === "R2H2Team") {
+            Memory.flags[flagName].requireFullT3 = true;
+            spawnMemory.requiredT3Flag = flagName;
+        }
+
+        if (!(Game.flags && Game.flags[flagName])) {
+            // The create intent was accepted, but the Flag object is not yet
+            // visible. Keep this template from queueing another wave until the
+            // original control flag appears; the spawn tasks already carry its
+            // stable name.
+            flag.memory.pendingTeamFlagName = flagName;
+            flag.memory.pendingTeamFlagSince = Game.time;
+        }
+
+        let dispatchId: any;
+        try {
+            dispatchId = ManagerCrossShard.addCrossShardRequest(template.toShard, {
+                func: "createSpawnFlagCressShard",
+                data: spawnMemory,
+            });
+        } catch (error: any) {
+            Logger.warning("TeamL2", "Spawn queue dispatch failed", flag.name, error && error.message);
+        }
+        if (!dispatchId) {
+            Logger.warning("TeamL2", "Spawn queue dispatch rejected", flag.name);
+            delete flag.memory.pendingTeamFlagName;
+            delete flag.memory.pendingTeamFlagSince;
+
+            const createdFlag = Game.flags && Game.flags[flagName];
+            if (Memory.flags) delete Memory.flags[flagName];
+            if (createdFlag) {
+                createdFlag.remove();
+                if (!Game.flags[flagName]) return false;
+            }
+            flag.memory.pendingTeamFlagCleanup = flagName;
+            flag.memory.pendingTeamFlagCleanupAt = Game.time;
+            return false;
+        }
+
+        return dispatchId;
     },
 
     /** 跑批：每 3 tick 一次（受 taskDispatchThrottle 控制），三个前缀分别按队号 2/1/4 排队。 */

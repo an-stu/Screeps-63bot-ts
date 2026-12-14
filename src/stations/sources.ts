@@ -319,6 +319,23 @@ const OUTER_CARRIER_TRIP = 1650;
 const OUTER_CARRIER_PRESPAWN = 100;
 
 /**
+ * 按需体型（v0.78.500 `targetCarry`）的**最小 CARRY 下限** = 10 个部件。
+ *
+ * 现场 2026-12-08 shard2：`shard2_78644333_3` 只有 `2C+1M`（150 能量、100 容量），
+ * 而它跑的 E54S21 矿点 `pathTime` 是 79~86 tick ⇒ 单趟 160+ tick 只带 100 能量
+ * （≈0.6/tick），源产出却是 10/tick。它还把车队的 `carryAssigned` 记满，
+ * 让下一次补员认为「运力已够」不再派车。
+ *
+ * 成因：`carrierTargetCarry = ceil(min(share, gap) * 1.1)`，`gap` 是**残余缺口**。
+ * 当车队只差 1~2 个 CARRY 部件时，`gap=1` 会算成 `targetCarry=2` ⇒ 直接产出
+ * 2C1M。而当容器积压（`backlog`）已经成立时，真正缺的是吞吐，不是这 1 个部件。
+ *
+ * 10 来自 sim/RESULTS.md 实测的**最小能跟上产出的体型**（10C/5M，600 能量）；
+ * 预算吃不下时由 `getOuterHarCarrierBodyConfig` 照旧按可负担上限收缩。
+ */
+const OUTER_CARRIER_MIN_CARRY = 10;
+
+/**
  * 装货前的最低回程 TTL 余量（用户 2026-11-29）。
  *
  * 回程时间取实测 `pathTime`（keeper 走完整条路的时间；缺失时退回路线长度）。
@@ -1429,6 +1446,27 @@ Creep.prototype.outerDefense = function (this: any): void {
         return;
     }
 
+    // 用户 2026-12-06（shard2 E52S26）：没有活体威胁、也没有窝可守时，
+    // 看到**已部署的 1 级以下** invader core 直接拆（1 级不刷怪、无塔；
+    // 2 级起交给 coreBuster 专队）。之前这里只 park/回收，core 就在旁边
+    // 干等专队走完 150+ tick 的行军。
+    const idleCore: any = pro.defenderCoreTarget(this.room);
+    const coreMelee = this.getActiveBodyparts(ATTACK) > 0;
+    const coreRanged = this.getActiveBodyparts(RANGED_ATTACK) > 0;
+    if (idleCore && (coreMelee || coreRanged)) {
+        const coreDist = this.pos.getRangeTo(idleCore.pos);
+        if (coreMelee && coreDist <= 1) {
+            // 近战命中 tick：heal 会顶掉 attack（引擎冲突表），这一 tick 不奶。
+            this.attack(idleCore);
+            return;
+        }
+        if (coreRanged && coreDist <= 3) this.rangedAttack(idleCore);
+        const keepRange = coreRanged && !coreMelee ? 3 : 1;
+        if (coreDist > keepRange) pro.defenseStep(this, idleCore, keepRange);
+        if (this.hits < this.hitsMax) this.heal(this);
+        return;
+    }
+
     // **没有窝可守时不许再朝任务目标（能量矿的容器）走**：普通矿房 lair=0 ⇒ posts
     // 为空，两只防守爬都朝同一个 station 容器走、每 tick 互相挤开，就是对穿/堵路。
     // 只有任务目标是矿物/存款（有 mineralType）时才需要贴上去守；纯能量矿房原地待命。
@@ -1955,7 +1993,9 @@ Creep.prototype.harvestEnergyOuterCarry = function (this: any): void {
  * standard energy keepers cap at 6 WORK (12 energy/tick before repairs).
  */
 const LARGE_OUTER_KEEPER_GROUPS = 5;
-const LARGE_HOME_KEEPER_GROUPS = 13;
+// 14 组 = 28 WORK + 14 MOVE + 8 CARRY = 50 部件：单次采集 56 能量/tick，
+// 足以在 PWR_REGEN_SOURCE 等级 5（26.67/tick）下隔 tick 采集仍覆盖再生。
+const LARGE_HOME_KEEPER_GROUPS = 14;
 
 // ==== 片段方法与全局挂载（片段只提供方法表，跨片段调用统一走共享 pro 对象）====
 Object.assign(pro, sourceMethods1, sourceMethods2, sourceMethods3, sourceMethods4, sourceMethods5, sourceMethods6, sourceMethods7);
@@ -1971,6 +2011,7 @@ Object.assign(srcConst, {
     LARGE_OUTER_KEEPER_GROUPS,
     OUTER_CARRIER_COST,
     OUTER_CARRIER_LOAD_RETURN_MARGIN,
+    OUTER_CARRIER_MIN_CARRY,
     OUTER_CARRIER_PRESPAWN,
     OUTER_CARRIER_TRIP,
     OUTER_CARRY_DRY_WAIT,

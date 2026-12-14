@@ -45,7 +45,7 @@ function focus(c: any): any {
     if (!s.volley) {
         const enemies = hostiles(room);
         const manual = global.raL1Target && (Game.getObjectById(global.raL1Target) as any)?.pos?.roomName === room.name;
-        let best: any = { shooters: [] };
+        const candidates: any[] = [];
         for (const enemy of enemies) {
             if (enemy.spawning || enemy.owner?.username === "lp136" || enemy.pos.coverRampart?.()) continue;
             const shooters = s.members.filter((m: any) => {
@@ -54,13 +54,20 @@ function focus(c: any): any {
                 return m.keeper ? global.RaL6Keeper.canShoot(m.c, enemy, enemies) : !manual;
             });
             if (shooters.length < 2) continue;
-            if (shooters.length > best.shooters.length || (shooters.length === best.shooters.length
-                && (enemy.hits < best.target.hits || (enemy.hits === best.target.hits
-                    && (enemy.id ?? enemy.name) < (best.target.id ?? best.target.name))))) {
-                best = { target: enemy, shooters };
-            }
+            const { power, volleyScore } = WarDamageCal;
+            const raw = shooters.reduce((sum: number, m: any) => {
+                const p = power(m.c);
+                return sum + (p.ranged || p.melee);
+            }, 0);
+            const score = volleyScore(enemy, raw, enemies);
+            candidates.push({ target: enemy, shooters, score });
         }
-        s.volley = best;
+        // Preserve the largest reachable volley within the same class.
+        candidates.sort((a, b) => Number(b.score > 0) - Number(a.score > 0)
+            || b.shooters.length - a.shooters.length || b.score - a.score
+            || a.target.hits - b.target.hits
+            || String(a.target.id ?? a.target.name).localeCompare(String(b.target.id ?? b.target.name)));
+        s.volley = candidates[0] || { shooters: [] };
     }
     return s.volley.shooters.some((m: any) => m.c === c) ? s.volley.target : undefined;
 }

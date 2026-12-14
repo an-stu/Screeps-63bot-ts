@@ -72,7 +72,16 @@ Creep.prototype.moveCrossShardByPath = function (this: any): void {
     task.index = Number.isFinite(task.index) ? Math.max(0, Math.floor(task.index)) : 0;
 
     const shard = Game.shard.name;
-    const canEnterPortal = (portal: any): boolean => (!task.garrisonPortal
+    const reliefName = this.memory.crossShardBuildRoom || this.memory.roomName;
+    const guard = global.Memory?.crossShardGarrisons?.[reliefName];
+    const relief = global.StrategyBuildCrossShard?.isRelief?.(this) && guard?.originShard === shard;
+    if (relief) {
+        task.expectedDestShard = guard.targetShard;
+        task.expectedDestRoom = guard.landingRoom || guard.landingRoute?.[0] || path[0].roomName;
+    }
+    const canEnterPortal = (portal: any): boolean => (!relief || (portal.destination?.shard === task.expectedDestShard
+        && portal.destination.room === task.expectedDestRoom && StrategyBuildCrossShard.reliefReady(reliefName)))
+        && (!task.garrisonPortal
         || global.CrossShardGarrison?.canEnterPortal?.(this, task, portal) === true)
         && (!task.raL6KeeperPortal || global.RaL6Keeper?.canEnterPortal?.(this, task, portal) === true);
     const getPortal = (waypoint: any): any => {

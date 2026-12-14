@@ -370,17 +370,23 @@ Object.assign(pro, {
         const room = creep.room;
         const controller = room.controller;
         if (!controller || !room.memory) return false;
+        if (room._controllerSignSettledTick === Game.time) return false;
         const memory = room.memory;
-        if (memory.signBlockedUntil > Game.time) return false;
+        if (memory.signBlockedUntil > Game.time) {
+            room._controllerSignSettledTick = Game.time;
+            return false;
+        }
         const desired = room._controllerSignText || (room._controllerSignText = controllerSignFor(room.name));
         if (controller.sign && controller.sign.username == WHO_AM_I && controller.sign.text == desired) {
             delete memory.signPendingTick;
             delete memory.signBlockedUntil;
+            room._controllerSignSettledTick = Game.time;
             return false;
         }
         if (memory.signPendingTick && Game.time > memory.signPendingTick) {
             delete memory.signPendingTick;
             memory.signBlockedUntil = Game.time + CONTROLLER_SIGN_BLOCK_TICKS;
+            room._controllerSignSettledTick = Game.time;
             if (global.Logger) Logger.warning("Upgrade", "Controller sign does not stick, giving up", room.name, memory.signBlockedUntil);
             return false;
         }
@@ -393,6 +399,10 @@ Object.assign(pro, {
                     || left.name.localeCompare(right.name);
             });
             room._controllerSignerId = candidates.length ? candidates[0].id : "none";
+            if (room._controllerSignerId === "none") {
+                room._controllerSignSettledTick = Game.time;
+                return false;
+            }
         }
         if (room._controllerSignerId != creep.id) return false;
         if (!creep.pos.isNearTo(controller)) {
@@ -405,6 +415,7 @@ Object.assign(pro, {
             memory.controllerSignText = desired;
             // 记录「签过」的时刻：下一 tick 如果签名又不是我们的口吻，就是盖不住。
             memory.signPendingTick = Game.time;
+            room._controllerSignSettledTick = Game.time;
             Logger.info("Upgrade", "Controller signed", room.name, desired);
         } else if (result != ERR_NOT_IN_RANGE) {
             // 引擎直接拒绝（不在范围内已由上面的 isNearTo 挡掉）⇒ 同样别再反复试。

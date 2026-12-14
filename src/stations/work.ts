@@ -73,6 +73,36 @@ const pro = {
         return 1;
     },
 
+    // A mature colony can lose all its buildings without losing RCL. Share one
+    // order across local workers, the alerted core and cross-shard builders.
+    recoverySite(room: any, inside?: any): any {
+        if (!room?.my || !(room.level >= 6) || (room.spawn?.length && room.storage && room.terminal)) return undefined;
+        const sites = room.constructionSite || [];
+        if (!sites.length) return undefined;
+        const key = inside ? "_recoveryInside" : "_recoveryAny";
+        if ((Object as any).hasOwn(room, key)) return room[key];
+        const hasSpawn = room.spawn?.length > 0;
+        // Restore production capacity before the terminal. After the
+        // first spawn, finish cheap extensions before a second spawn.
+        const priority = !hasSpawn ? ["spawn"] : ["extension", "spawn", "terminal", "storage", "tower"];
+        let best: any;
+        let rank = Infinity;
+        let fraction = -1;
+        for (const site of sites) {
+            if (site.my === false || (inside && !inside(site.pos))) continue;
+            const i = priority.indexOf(site.structureType);
+            if (i < 0) continue;
+            const built = (site.progress || 0) / (site.progressTotal || 1);
+            if (i < rank || (i === rank && built > fraction)) {
+                best = site;
+                rank = i;
+                fraction = built;
+            }
+        }
+        // Room is recreated every tick. Do not pin a destroyed site in Memory.
+        return room[key] = best || null;
+    },
+
     /** 生成建造任务：目标房 = 编制房（memory.roomName），没工地时退回当前房。 */
     generatorBuildTask(creep: any): any {
         // **目标房 = 编制房（memory.roomName），不是当前所在房**（2026-11-26 E58S26）。
@@ -82,6 +112,8 @@ const pro = {
         const home = creep.mainRoom ? creep.mainRoom() : null;
         const room = (home && home.constructionSite && home.constructionSite.length) ? home : creep.room;
         if (!room) return [];
+        const recovery = pro.recoverySite(room);
+        if (recovery) return UtilsTask.task(recovery, "buildConst", "registerStationBuild");
         if ((room.level as number) >= 4) {
             // 先按结构类型优先级，再按距离；跨房走位时距离无意义，同优先级按清单顺序。
             const sites = room.find(FIND_CONSTRUCTION_SITES);

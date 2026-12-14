@@ -12,6 +12,18 @@
  * BALANCE_POWER_FACTORY_LIST / BALANCE_POWER_FACTORY_MAP 只读取，不在这里赋值。
  */
 
+// 终端护墙低于这个血量且房里有敌爬时，把贵重资源转去安全房间。
+const TERMINAL_EVAC_RAMPART_HITS = 5000000;
+const TERMINAL_EVAC_ENERGY_KEEP = 20000;
+
+/** T3 强化剂最值钱，其次 bar/商品，最后基础矿物。 */
+function evacRank(res: string): number {
+    if (res === RESOURCE_POWER || res === RESOURCE_OPS) return 4;
+    if (/^X[A-Z]*H2O$|^X[A-Z]*O2$/.test(res)) return 5;
+    if (/_bar$/.test(res)) return 3;
+    return 1;
+}
+
 /** storage 剩余容量低于该值（1 万）即视为爆仓，开始向外泄压。 */
 const STORAGE_MIN_CAP_CNT = 10000;
 
@@ -327,12 +339,12 @@ const pro: any = {
         pro.powerPriorityProcess(room);
         if (!room.terminal.cooldown && !room.terminal._send) {
             const targetRooms = ManagerRooms.getNormalRoom().filter((e: any) => e.my && e.name != room.name && e.terminal)
-                .map((e: any) => [e, Game.map.getRoomLinearDistance(e.name, room.name, true)])
+                .map((e: any): [any, number] => [e, Game.map.getRoomLinearDistance(e.name, room.name, true)])
                 // 存量能量见底的房间优先（E53S21 停摆时不应被更近的普通需求挤掉）。
-                .sort((a: any[], b: any[]) => {
-                    const aSt = StationCarry.roomMassStoreCnt(a[0], RESOURCE_ENERGY);
-                    const bSt = StationCarry.roomMassStoreCnt(b[0], RESOURCE_ENERGY);
-                    if (aSt < 20000 || bSt < 20000) return aSt - bSt;
+                // 每房能量只预计算一次：放进比较器每轮要读 N log N 次 storage/terminal store。
+                .map(([e, dist]: [any, number]): [any, number, number] => [e, dist, StationCarry.roomMassStoreCnt(e, RESOURCE_ENERGY)])
+                .sort((a: [any, number, number], b: [any, number, number]) => {
+                    if (a[2] < 20000 || b[2] < 20000) return a[2] - b[2];
                     return a[1] - b[1];
                 }).map((e: any) => e[0]);
 
@@ -484,9 +496,53 @@ const pro: any = {
         }
     },
 
+    /** 终端护墙快没了：贵重资源先转走，别等终端被拆掉一起没了。 */
+    terminalEvacuate(room: any): void {
+        const terminal: any = room.terminal;
+        if (!terminal || !terminal.my || terminal.cooldown > 0) return;
+        const hostiles: any[] = room.getHostileCreeps ? room.getHostileCreeps() : room.find(FIND_HOSTILE_CREEPS);
+        if (!hostiles.length) return;
+        const rampart = room.lookForAt(LOOK_STRUCTURES, terminal.pos.x, terminal.pos.y)
+            .find((s: any) => s.structureType === STRUCTURE_RAMPART && s.my);
+        if (rampart && rampart.hits >= TERMINAL_EVAC_RAMPART_HITS) return;
+        const target = pro.evacTarget(room);
+        if (!target) return;
+        const energy = terminal.store[RESOURCE_ENERGY] || 0;
+        const valuables: string[] = Object.keys(terminal.store)
+            .filter((r: string) => r !== RESOURCE_ENERGY && terminal.store[r] > 0)
+            .sort((a: string, b: string) => evacRank(b) - evacRank(a) || terminal.store[b] - terminal.store[a]);
+        const type: any = valuables[0] || (energy > TERMINAL_EVAC_ENERGY_KEEP ? RESOURCE_ENERGY : null);
+        if (!type) return;
+        const amount = type === RESOURCE_ENERGY ? energy - TERMINAL_EVAC_ENERGY_KEEP : terminal.store[type];
+        const cost = Game.market.calcTransactionCost(amount, room.name, target.name);
+        if (energy - cost < (type === RESOURCE_ENERGY ? 0 : TERMINAL_EVAC_ENERGY_KEEP / 2)) return;
+        const code = terminal.send(type, amount, target.name);
+        if (code === OK) Logger.log("Resource", "terminal evac", room.name, "->", target.name, type, amount);
+    },
+
+    /** 撤离目标：直线距离最近、有 terminal 且 terminal 空闲 >5000、无敌爬的自有房。 */
+    evacTarget(room: any): any {
+        let best: any = undefined;
+        let bestDistance = Infinity;
+        for (const name in Game.rooms) {
+            const other: any = Game.rooms[name];
+            if (name === room.name || !other.controller || !other.controller.my) continue;
+            if (!other.terminal || !other.terminal.my) continue;
+            if (other.find(FIND_HOSTILE_CREEPS).length) continue;
+            if (other.terminal.store.getFreeCapacity() < 5000) continue;
+            const distance = Game.map.getRoomLinearDistance(room.name, name);
+            if (distance < bestDistance) { bestDistance = distance; best = other; }
+        }
+        return best;
+    },
+
     /** 每房每 10 tick 的平衡入口：有 storageEmpty 旗就走泄压，否则走常规平衡。 */
     exec(room: any): void {
-        if ((Game.time + room.hashCode()) % 10 != 0) return;
+        // shard3 节能：房间间终端平衡放慢到 20 tick 一次（发送对 20 tick
+        // 延迟不敏感），减少 processRoom/targetRooms 扫描的固定开销。
+        const interval = (typeof isSaveCpu !== "undefined" && isSaveCpu) ? 20 : 10;
+        if ((Game.time + room.hashCode()) % interval != 0) return;
+        pro.terminalEvacuate(room);
         // ManagerFlags.init 每 tick 已按可见房间缓存 flag 列表，直接复用，
         // 省掉两次 room.find(FIND_FLAGS) 扫描。
         const roomFlags = room.flags();
@@ -503,6 +559,17 @@ const pro: any = {
 
     /** 常规平衡：刷新缓存、派一只 carrier 做 terminal 内部归位、房间之间调拨与商品富集。 */
     balance(room: any): void {
+        // 重建的 terminal 可能在 storage 尚不存在时就收到能量。
+        if (room.terminal?.my && !room.storage && room.level >= 6 && room.spawn?.length) {
+            pro.roomRequireInit(room);
+            pro.resRoomBalanceCache[room.name] = {};
+            const energy = room.terminal.store[RESOURCE_ENERGY] || 0;
+            if (energy < 5000 && room.terminal.isActive() && !room.find(FIND_HOSTILE_CREEPS).length) {
+                const need = Math.min(15000 - energy, room.terminal.store.getFreeCapacity());
+                if (need >= 100) pro.roomRequireCal(room, RESOURCE_ENERGY, -need);
+            }
+            return;
+        }
         if (!(room.storage && room.storage.my && room.terminal && room.terminal.my)) return;
         // 如果没更新过，或者30t跟新一次
         if (!pro.resRoomBalanceCache[room.name] || (Game.time + room.hashCode()) % 30 == 0) pro.update(room);

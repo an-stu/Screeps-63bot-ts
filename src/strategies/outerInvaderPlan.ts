@@ -248,10 +248,67 @@ function oipIsTestedFighterHealerPair(units: any): boolean {
         && fighter.attack <= 90 && fighter.ranged <= 30
         && (fighter.boosts || []).every((b: any) => safeBoost.includes(b))
         && healer.hp > 0 && healer.hp <= 1000 && healer.m <= 5
-        && healer.h >= 1 && healer.h <= 5 && healer.heal >= 12 && healer.heal <= 60
+        && healer.h >= 1 && healer.h <= 5 && healer.heal >= 12 && healer.heal <= 120
         && (healer.boosts || []).every((b: any) => safeBoost.includes(b));
 }
 
+/** 已验证：两只无强化纯近战（1..3A，hp≤1000，m≤5）。 */
+function oipIsTestedMeleePair(units: any): boolean {
+    return Array.isArray(units) && units.length === 2 && units.every((p: any) => p && oipPureMelee(p)
+        && (!p.boosts || p.boosts.length === 0) && p.hp > 0 && p.hp <= 1000 && p.m <= 5);
+}
+
+/** 已验证：无强化纯远程（0A/1..3R）+ 无强化 hybrid（1A/1R）。 */
+function oipIsTestedRangedHybridPair(units: any): boolean {
+    if (!Array.isArray(units) || units.length !== 2) return false;
+    const ranged = units.find((p: any) => p && oipPureRanged(p));
+    const hybrid = units.find((p: any) => p && p !== ranged && p.a === 1 && p.r === 1 && p.h === 0);
+    if (!ranged || !hybrid) return false;
+    return [ranged, hybrid].every((p: any) => (!p.boosts || p.boosts.length === 0)
+        && p.hp > 0 && p.hp <= 1000 && p.m <= 5);
+}
+
+/** 已验证：无强化纯远程（0A/1..3R）+ 无强化纯奶（1..5H）。 */
+function oipIsTestedRangedHealerPair(units: any): boolean {
+    if (!Array.isArray(units) || units.length !== 2) return false;
+    const ranged = units.find((p: any) => p && oipPureRanged(p));
+    const healer = units.find((p: any) => p && p !== ranged && oipPureHealer(p));
+    if (!ranged || !healer) return false;
+    return [ranged, healer].every((p: any) => (!p.boosts || p.boosts.length === 0)
+        && p.hp > 0 && p.hp <= 1000 && p.m <= 5);
+}
+
+/**
+ * 强化进攻手 + 无强化搭档的 kiter 家族（用户 2026-12-07）：
+ * 起始为 E52S29 实测的「强化 hybrid（1A/1R/5M，GO/KO/UH/ZH）+ 无强化 ranger
+ * （0A/3R/5M）」；模拟/选型矩阵把同类也纳入（强化 melee/hybrid/ranger 任选
+ * 一只 + 无强化 melee/hybrid/ranger 一只，双方 h=0、hp≤1000、m≤5）：
+ * planner 给出的都是同一个远程 kiter 反制，评分回合 12~15。
+ * 防误伤边界：只允许一只带强化、强化仅限 GO/KO/UH/ZH、至少一只会近战/远程；
+ * 两只都强化（如双 hybrid，68 回合）或 95 回合马拉松组合不在放行范围。
+ */
+function oipIsTestedBoostedHybridRangerPair(units: any): boolean {
+    if (!Array.isArray(units) || units.length !== 2) return false;
+    const safeBoost = ["GO", "KO", "UH", "ZH"];
+    if (units.some((u: any) => !u || u.h !== 0 || !(u.hp > 0) || u.hp > 1000 || u.m > 5)) return false;
+    const boosted = units.filter((u: any) => Array.isArray(u.boosts) && u.boosts.length);
+    const plain = units.filter((u: any) => Array.isArray(u.boosts) && !u.boosts.length);
+    if (boosted.length !== 1 || plain.length !== 1) return false;
+    if (!boosted[0].boosts.every((x: any) => safeBoost.includes(x))) return false;
+    if (!units.some((u: any) => u.a > 0) || !units.some((u: any) => u.r > 0)) return false;
+    return units.every((u: any) => u.a <= 3 && u.r <= 3 && u.attack <= 120 && u.ranged <= 60);
+}
+
+/**
+ * 身体部件顺序（依据官方 processor/intents/creeps/_recalc-body.js）：总 hits
+ * 从身体**尾部**倒序回填，所以**头部部件先被打掉**。约定：
+ *   · TOUGH 必须最前（engine 的 TOUGH 减伤折算是从头部顺序生效的）；
+ *   · 远程/攻击部件放前面（先损失的是输出，而不是保命能力）；
+ *   · MOVE 放中间（保持追/逃速度）；
+ *   · HEAL 放最后（最晚被打掉，残局还能自愈/撤退）。
+ * 用户 2026-12-07 E52S29：kiter 原来写成 [HEAL, MOVE, RA]，HEAL 最先死、
+ * RA 最安全 —— 正好反了，已全部调成 [RA, MOVE, HEAL]。
+ */
 /** 组装一个方案：key、类型、body 列表、首选输出方式、是否允许贴身。 */
 function oipPlan(key: any, kind: any, parts: any, offense: any, allowContact: any): any {
     return {
@@ -359,8 +416,8 @@ function oipRangedCandidate(profile: any): any {
     }
     if (!best) return null;
     return oipPlan("single-ranged-kiter", "ranged", [
-        [OIP_PART.HEAL, best.heal], [OIP_PART.MOVE, best.move],
-        [OIP_PART.RANGED_ATTACK, best.ranged],
+        [OIP_PART.RANGED_ATTACK, best.ranged], [OIP_PART.MOVE, best.move],
+        [OIP_PART.HEAL, best.heal],
     ], "ranged", false);
 }
 
@@ -411,8 +468,8 @@ function oipUnboostedKiter(profiles: any): any {
     }
     if (!best) return null;
     const plan = oipPlan("boosted-hybrid-pair-kiter", "ranged", [
-        [OIP_PART.HEAL, best.heal], [OIP_PART.MOVE, best.move],
-        [OIP_PART.RANGED_ATTACK, best.ra],
+        [OIP_PART.RANGED_ATTACK, best.ra], [OIP_PART.MOVE, best.move],
+        [OIP_PART.HEAL, best.heal],
     ], "ranged", false);
     plan.speedTie = true;   // RA+HEAL=MOVE：与敌人同速，风筝距离保持得住
     return plan;
@@ -459,8 +516,8 @@ function oipLegacyBoostedKiter(profiles: any): any {
     }
     if (!best) return null;
     return oipPlan("boosted-hybrid-pair-kiter", "ranged", [
-        [OIP_PART.HEAL, best.heal], [OIP_PART.MOVE, best.move],
-        [OIP_PART.RANGED_ATTACK, best.ranged],
+        [OIP_PART.RANGED_ATTACK, best.ranged], [OIP_PART.MOVE, best.move],
+        [OIP_PART.HEAL, best.heal],
     ], "ranged", false);
 }
 
@@ -486,7 +543,7 @@ function oipTwoCandidate(profiles: any, capacity: any): any {
             && profiles.some((p: any) => p.boosts.length)
             && profiles.every((p: any) => (p.boosts || []).every((b: any) => b === "KO" || b === "GO"))) {
             const plan = oipPlan("two-boosted-ranged-large", "ranged", [
-                [OIP_PART.HEAL, 10], [OIP_PART.MOVE, 29], [OIP_PART.RANGED_ATTACK, 11],
+                [OIP_PART.RANGED_ATTACK, 11], [OIP_PART.MOVE, 29], [OIP_PART.HEAL, 10],
             ], "ranged", false);
             plan.minCapacity = 5600;
             plan.noFallback = true;
@@ -516,6 +573,8 @@ function oipTwoCandidate(profiles: any, capacity: any): any {
     for (const [melee, healer] of [[left, right], [right, left]]) {
         if (melee.a >= 1 && melee.a <= 3 && melee.r <= 1 && melee.h === 0 &&
             oipPureHealer(healer)) {
+            // 105 局/组实测 ATTACK 前置可快 7 tick，但保守“持续对拼”边界
+            //（无自愈、敌人不掉输出）会以 -20 血失败；MOVE 前置更稳，不改。
             return oipPlan("melee-plus-healer", "melee", [
                 [OIP_PART.MOVE, 11], [OIP_PART.ATTACK, 10], [OIP_PART.HEAL, 1],
             ], "attack", true);
@@ -524,23 +583,34 @@ function oipTwoCandidate(profiles: any, capacity: any): any {
 
     for (const [ranged, hybrid] of [[left, right], [right, left]]) {
         if (oipPureRanged(ranged) && hybrid.a === 1 && hybrid.r === 1 && hybrid.h === 0) {
+            // 用户 2026-12-07：填充件最优解是 1 TOUGH + 1 MOVE 成对，而不是 CARRY。
+            // 官方重量：TOUGH 计入移动重量、CARRY 空载不计；为保持 MOVE=重量
+            //（平地 1 格/tick），每加 1 TOUGH 必须加 1 MOVE。收益：
+            //   每对 60 能量 = 200 血（TOUGH 与 MOVE 各 100），即 0.30 能量/血；
+            //   CARRY 50 能量/100 血 = 0.50 能量/血。
+            // 引擎 105 局/组（3 地形 × 35 随机站位）对 Light ranger+hybrid：
+            //   3 对 ⇒ 22 部件/66 spawn tick，与 CARRY 版同孵化时间，胜率 105/105，
+            //   最低剩余 82.7%；5 对 ⇒ 26 部件/78 tick，只是把最低剩余抬到 85.7%，
+            //   清场 tick 不变。故取**孵化时间不增加的 3 对**（2180 能量、2200 血）。
+            // TOUGH 必须放最前（先吸收伤害），HEAL 最后；填充件不能放尾部
+            //（同血量的 CARRY 尾置版对同一组合只剩 76/105）。
             return oipPlan("ranged-plus-hybrid", "ranged", [
-                [OIP_PART.CARRY, 6], [OIP_PART.HEAL, 4], [OIP_PART.MOVE, 14],
-                [OIP_PART.RANGED_ATTACK, 4],
+                [OIP_PART.TOUGH, 3], [OIP_PART.RANGED_ATTACK, 4], [OIP_PART.MOVE, 11],
+                [OIP_PART.HEAL, 4],
             ], "ranged", true);
         }
     }
 
     if (oipPureRanged(left) && oipPureRanged(right) && left.ranged + right.ranged <= 60) {
         return oipPlan("two-ranged", "ranged", [
-            [OIP_PART.HEAL, 6], [OIP_PART.MOVE, 10], [OIP_PART.RANGED_ATTACK, 4],
+            [OIP_PART.RANGED_ATTACK, 4], [OIP_PART.MOVE, 10], [OIP_PART.HEAL, 6],
         ], "ranged", false);
     }
 
     for (const [ranged, healer] of [[left, right], [right, left]]) {
         if (oipPureRanged(ranged) && oipPureHealer(healer)) {
             return oipPlan("ranged-plus-healer", "ranged", [
-                [OIP_PART.HEAL, 3], [OIP_PART.MOVE, 11], [OIP_PART.RANGED_ATTACK, 8],
+                [OIP_PART.RANGED_ATTACK, 8], [OIP_PART.MOVE, 11], [OIP_PART.HEAL, 3],
             ], "ranged", false);
         }
     }
@@ -650,10 +720,15 @@ function oipCost(body: any): any {
     return total;
 }
 
-/** 平地满速：MOVE 数 ×2 ≥ 部件总数（且 body 不超过 50 部件）。 */
+/** 平地满速：MOVE 数 ≥ 非 MOVE/非 CARRY 的部件数（且 body 不超过 50 部件）。 */
 function oipPlainSpeed(body: any): boolean {
-    return Array.isArray(body) && body.length > 0 && body.length <= 50
-        && body.filter((part: any) => part === OIP_PART.MOVE).length * 2 >= body.length;
+    if (!Array.isArray(body) || !body.length || body.length > 50) return false;
+    // 用户 2026-12-07：空载 CARRY 不计移动重量（官方 move_weight 只算
+    // 非 MOVE/非 CARRY 部件 + 载货）。防守爬出生/作战时不携带资源，所以
+    // 扁平体型里的 CARRY 不应逼着多配 MOVE（旧写法把 CARRY 也计入重量，
+    // 曾把 ranged-plus-hybrid 逼成 M14、费用 2600；实际 M8 即平地 1 格/tick）。
+    const weight = body.filter((part: any) => part !== OIP_PART.MOVE && part !== OIP_PART.CARRY).length;
+    return body.filter((part: any) => part === OIP_PART.MOVE).length >= weight;
 }
 
 /**
@@ -802,6 +877,14 @@ const pro: any = {
     isTestedHybridPair: oipIsTestedHybridPair,
     /** 是否实测过的「强化混编攻击手 + 纯治疗」两怪组合。 */
     isTestedFighterHealerPair: oipIsTestedFighterHealerPair,
+    /** 是否实测过的「强化进攻手 + 无强化搭档」kiter 家族。 */
+    isTestedBoostedHybridRangerPair: oipIsTestedBoostedHybridRangerPair,
+    /** 是否实测过的双纯近战。 */
+    isTestedMeleePair: oipIsTestedMeleePair,
+    /** 是否实测过的「纯远程 + hybrid」两怪组合。 */
+    isTestedRangedHybridPair: oipIsTestedRangedHybridPair,
+    /** 是否实测过的「纯远程 + 纯奶」两怪组合。 */
+    isTestedRangedHealerPair: oipIsTestedRangedHealerPair,
     /** body 费用。 */
     cost: oipCost,
     /** 是否平地满速。 */
