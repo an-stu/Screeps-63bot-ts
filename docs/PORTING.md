@@ -532,3 +532,10 @@ version 0.78.580-ts   CPU 2.5~8.9   lastError: none   missingTaskHandlers: {}
 - 验收：`npx tsc --noEmit` 0 错误；`npm test`（build + shard3/shard2 smoke）通过；
   `node scripts/audit-coverage.cjs` 85/85 模块全覆盖；`node scripts/audit-api.cjs` 全部 global/原型方法存在。
   本版未部署到游戏或私服。
+
+## 同步 JS v0.78.673（2026-12-14）
+
+- 基线：JS `1d7264b`（v0.78.672）→ v0.78.673（外矿双强化 Invader 反制与 kiter 实战修复）。
+- 移植 `src/strategies/outerInvaderPlan.ts`：`oipIsTestedBoostedHybridRangerPair` 放行 E52S29 现场的「GO/KO/UH/ZH 强化 hybrid + GO/KO 强化纯 ranger」双 T1 强化组合，仍拒绝双 hybrid、T3 强化、>30 回合方案。
+- 移植 `src/strategies/outerInvaderDefense.ts`：`observe` 在 `outerInvaderIntel.units[]` 写入并刷新敌人坐标；kiter 进房前按最后目击坐标/无视野兜底选择远离敌人的边界入口并走到本房出口格再跨房；入房贴边先收拢到内圈；melee 接近 3 格主动选安全风筝落点；被贴身/无落点时按实际部件与最坏 DPS 估算可站桩则继续输出+自愈；`liveGroupStillCovered` 按初始 `rated` 判定，受损敌人不再 mid-fight `group-hold`。
+- 版本号 `src/mount.ts` → `0.78.673-ts`。验收：`npm test`（typecheck + build + shard3/shard2 smoke）与 `npm run audit` 通过。

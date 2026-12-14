@@ -290,13 +290,24 @@ function oipIsTestedRangedHealerPair(units: any): boolean {
 function oipIsTestedBoostedHybridRangerPair(units: any): boolean {
     if (!Array.isArray(units) || units.length !== 2) return false;
     const safeBoost = ["GO", "KO", "UH", "ZH"];
-    if (units.some((u: any) => !u || u.h !== 0 || !(u.hp > 0) || u.hp > 1000 || u.m > 5)) return false;
-    const boosted = units.filter((u: any) => Array.isArray(u.boosts) && u.boosts.length);
-    const plain = units.filter((u: any) => Array.isArray(u.boosts) && !u.boosts.length);
-    if (boosted.length !== 1 || plain.length !== 1) return false;
-    if (!boosted[0].boosts.every((x: any) => safeBoost.includes(x))) return false;
-    if (!units.some((u: any) => u.a > 0) || !units.some((u: any) => u.r > 0)) return false;
-    return units.every((u: any) => u.a <= 3 && u.r <= 3 && u.attack <= 120 && u.ranged <= 60);
+    if (units.some((u: any) => !u || u.h !== 0 || !(u.hp > 0) || u.hp > 1000 || u.m > 5
+        || !Array.isArray(u.boosts) || !u.boosts.every((x: any) => safeBoost.includes(x)))) return false;
+    const boosted = units.filter((u: any) => u.boosts.length);
+    const plain = units.filter((u: any) => !u.boosts.length);
+    if (boosted.length === 1 && plain.length === 1) {
+        if (!units.some((u: any) => u.a > 0) || !units.some((u: any) => u.r > 0)) return false;
+        return units.every((u: any) => u.a <= 3 && u.r <= 3 && u.attack <= 120 && u.ranged <= 60);
+    }
+    if (boosted.length === 2 && plain.length === 0) {
+        // 现场 E52S29：两只都带 T1 强化（KO+GO 纯远程 + GO/KO/UH/ZH hybrid）。
+        // 只放行「一只纯远程 + 一只会远程的混编」；两只都带近战的组合仍 hold。
+        const ranger = units.find((u: any) => u.a === 0 && u.r >= 1);
+        const fighter = units.find((u: any) => u !== ranger && u.a >= 1);
+        if (!ranger || !fighter) return false;
+        return ranger.ranged <= 60 && fighter.attack <= 60 && fighter.ranged <= 30
+            && units.every((u: any) => u.a <= 3 && u.r <= 3 && u.attack <= 120 && u.ranged <= 60);
+    }
+    return false;
 }
 
 /**
