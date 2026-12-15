@@ -28,7 +28,231 @@ function isClaimCleanupTarget(room: any, structure: any): boolean {
     return !!structure.owner;
 }
 
+/**
+ * 远距离占房通道：不污染 BetterMove 的全局避让表，只在本策略内按旗标记忆
+ * 时不时间隔复核房间状态（owned/armed/reserved/open）。
+ */
+function passage(room: any): string {
+    const ctrl = room.controller;
+    if (ctrl?.owner && !ctrl.my) return "owned";
+    if (room.find(FIND_HOSTILE_CREEPS).some((c: any) =>
+        c.getActiveBodyparts(ATTACK) || c.getActiveBodyparts(RANGED_ATTACK))) return "armed";
+    return ctrl?.reservation ? "reserved" : "open";
+}
+
+/**
+ * 规划从出兵房到目标房的走廊。固定禁区不进入；可配置避让房只有在近期
+ * 观测确认是他人预定（reserved）时才允许穿越。返回 `{}` 表示此出兵房不可用。
+ */
+function claimCorridor(flag: any, home: any): any {
+    const target = flag.pos.roomName, avoid = BetterMove.getAvoidRoomsMap();
+    if (avoid[target]) return {};
+    const observed = flag.memory.claimPassages = flag.memory.claimPassages || {};
+    let pending: string | undefined;
+    const route = Game.map.findRoute(home.name, target, { routeCallback(name: string) {
+        const room = Game.rooms[name];
+        if (room?.my) return 1;
+        if (name === target) return room?.controller?.owner ? Infinity : 1;
+        const seen = observed[name];
+        if (!room && seen && Game.time - seen.tick < 1500 && ["owned", "armed"].includes(seen.state)) return Infinity;
+        if (room?.controller?.owner) return Infinity;
+        // 固定禁区保持关闭；可配置避让房交给 observer 在派出侦察前确认。
+        if (avoid[name] && !Memory.betterMoveAvoidRooms?.includes(name)) return Infinity;
+        return 1;
+    } });
+    if (!Array.isArray(route) || route.length > 24) return {};
+    const rooms = [home.name, ...route.map((r: any) => r.room)];
+    for (const name of rooms.slice(1, -1)) {
+        const room = Game.rooms[name];
+        if (room) observed[name] = { tick: Game.time, state: passage(room) };
+        const seen = observed[name];
+        if (seen && ["owned", "armed"].includes(seen.state) && Game.time - seen.tick < 1500) return {};
+        if (!avoid[name] || room?.my) continue;
+        if (!seen || Game.time - seen.tick > 100) {
+            if (!global.StationObserver?.requestRoom?.(name)) return {};
+            pending = name;
+        } else if (seen.state !== "reserved") return {};
+    }
+    return { rooms, pending };
+}
+
+/** 沿任务里冻结的走廊逐房寻路并移动一格（只在当前房重建 steps）。 */
+function routeStep(creep: any, task: any, goal: any): boolean {
+    const p = creep.pos, key = p.x * 50 + p.y;
+    if (task.here !== p.roomName) {
+        task.here = p.roomName;
+        delete task.steps;
+    }
+    if (task.steps?.[0] === key) task.steps.shift();
+    if (!task.steps?.length || task.last === key
+        || p.getRangeTo(Math.floor(task.steps[0] / 50), task.steps[0] % 50) > 1) {
+        const remaining = task.route.slice(task.route.indexOf(p.roomName));
+        const result = PathFinder.search(p, { pos: goal, range: 1 }, {
+            maxRooms: remaining.length, maxOps: 45000, plainCost: 1, swampCost: 3,
+            roomCallback(name: string) {
+                if (!remaining.includes(name)) return false;
+                const room = Game.rooms[name];
+                if (!room) return false;
+                const costs = new PathFinder.CostMatrix();
+                for (const s of room.find(FIND_STRUCTURES) as any[]) {
+                    if (OBSTACLE_OBJECT_TYPES.includes(s.structureType) || s.structureType === STRUCTURE_PORTAL
+                        || (s.structureType === STRUCTURE_RAMPART && !s.my && !s.isPublic))
+                        costs.set(s.pos.x, s.pos.y, 255);
+                }
+                for (const other of room.find(FIND_CREEPS) as any[]) {
+                    if (other !== creep) costs.set(other.pos.x, other.pos.y, 255);
+                }
+                return costs;
+            },
+        });
+        if (result.incomplete) return false;
+        task.steps = result.path.filter((q: any) => q.roomName === p.roomName).map((q: any) => 50 * q.x + q.y);
+    }
+    task.last = key;
+    const next = task.steps[0];
+    if (next === undefined) return false;
+    return creep.move(p.getDirectionTo(Math.floor(next / 50), next % 50)) === OK;
+}
+
+/** claimRoute 任务的执行器：侦察/占领共用，按旗标去重并记录走廊观测。 */
+function travelClaim(creep: any): any {
+    const t = creep.lastTask(), flag = Game.flags[t.id];
+    if (!flag || flag.pos.roomName !== t.roomName) return creep.suicide();
+    const room = creep.room, ctrl = room.controller, name = room.name;
+    const atTarget = name === t.roomName, state = passage(room);
+    if (!atTarget && !room.my && state === "reserved") {
+        flag.memory.claimPassages = flag.memory.claimPassages || {};
+        flag.memory.claimPassages[name] = { tick: Game.time, state };
+    }
+    const fail = (reason: string): any => {
+        delete flag.memory.claimRouteActive;
+        flag.memory.claimRetry = Game.time + 250;
+        delete flag.memory.claimSurvey;
+        pro.recordOperation(flag, reason, { room: name });
+        return creep.suicide();
+    };
+    if (!t.route.includes(name)) return fail("BLOCKED_OFF_ROUTE");
+    if (atTarget && ctrl?.my) {
+        delete flag.memory.claimRouteActive;
+        delete flag.memory.claimSurvey;
+        return creep.suicide();
+    }
+    if (state === "owned" || state === "armed" || (atTarget && (!ctrl || ctrl.reservation))) {
+        flag.memory.claimPassages = flag.memory.claimPassages || {};
+        flag.memory.claimPassages[name] = { tick: Game.time, state };
+        return fail("BLOCKED_CLAIM_THREAT");
+    }
+    if (!atTarget && !room.my && BetterMove.getAvoidRoomsMap()[name] && state !== "reserved")
+        return fail("BLOCKED_CLAIM_PASSAGE");
+    const next = t.route[t.route.indexOf(name) + 1];
+    if (next && !Game.rooms[next]?.my && BetterMove.getAvoidRoomsMap()[next]) {
+        const visible = Game.rooms[next], seen = flag.memory.claimPassages?.[next];
+        if (visible) {
+            const actual = passage(visible);
+            flag.memory.claimPassages = flag.memory.claimPassages || {};
+            flag.memory.claimPassages[next] = { tick: Game.time, state: actual };
+            if (actual !== "reserved") return fail("BLOCKED_CLAIM_PASSAGE");
+        } else if (seen?.state !== "reserved" || Game.time - seen.tick > 150) {
+            if (!global.StationObserver?.requestRoom?.(next) || (t.wait = (t.wait || 0) + 1) > 5)
+                return fail("BLOCKED_CLAIM_PASSAGE");
+            return;
+        }
+        if (!Memory.betterMoveAvoidRooms?.includes(next)) return fail("BLOCKED_CLAIM_PASSAGE");
+        t.wait = 0;
+    }
+    if (next && Game.rooms[next] && ["owned", "armed"].includes(passage(Game.rooms[next])))
+        return fail("BLOCKED_CLAIM_THREAT");
+    if (atTarget && creep.pos.isNearTo(ctrl)) {
+        if (t.scout) {
+            delete flag.memory.claimRouteActive;
+            const elapsed = CREEP_LIFE_TIME - creep.ticksToLive;
+            flag.memory.claimSurvey = { tick: Game.time, route: t.route, elapsed, x: ctrl.pos.x, y: ctrl.pos.y };
+            pro.recordOperation(flag, "SURVEYED", { elapsed });
+            return creep.suicide();
+        }
+        const code = creep.claimController(ctrl);
+        if (code !== OK) return fail("BLOCKED_CLAIM_" + code);
+        return;
+    }
+    if (creep.fatigue) return;
+    const goal = atTarget ? ctrl.pos : new RoomPosition(t.x, t.y, t.roomName);
+    if (routeStep(creep, t, goal)) t.failures = 0;
+    else if ((t.failures = (t.failures || 0) + 1) >= 3) return fail("BLOCKED_CLAIM_PATH");
+}
+
+/**
+ * 远距离占房状态机：先派侦察爬到控制器旁测实际耗时，寿命余量够才派
+ * 1 CLAIM + 5 MOVE 的 claimer。近距离（<9 房）沿原流程。
+ */
+function longClaim(flag: any, normal: any): boolean {
+    const dest = flag.pos.roomName;
+    const pin = flag.memory.spawnRoom || flag.getRoomName?.();
+    const pinned = pin && Game.rooms[pin]?.my ? Game.rooms[pin] : undefined;
+    const source = pinned || normal;
+    if (normal && !flag.memory.claimSurvey && !flag.memory.claimRouteActive && source
+        && Game.map.getRoomLinearDistance(source.name, dest) < 9) return false;
+    if (flag.memory.claimRetry > Game.time) return true;
+    const active = Game.creeps[flag.memory.claimRouteActive]
+        || (Object.values(Game.creeps) as any[]).find((c: any) => c.memory.tasks?.some((t: any) => t.id === flag.name
+            && (t.taskName === "claimRoute" || t.taskName === "claimRoom")));
+    if (active) {
+        pro.recordOperation(flag, active.memory.role === "claimer" ? "CLAIMING" : "SCOUTING", { name: active.name });
+        return true;
+    }
+    if (flag.memory.claimRouteActive) {
+        const lostClaim = !!flag.memory.claimSurvey;
+        delete flag.memory.claimSurvey;
+        delete flag.memory.claimRouteActive;
+        flag.memory.claimRetry = Game.time + 150;
+        pro.recordOperation(flag, lostClaim ? "CLAIMER_LOST" : "SCOUT_LOST");
+        return true;
+    }
+    const homes = (pinned ? [pinned] : Object.values(Game.rooms) as any[]).filter((r: any) => r.my && r.spawn?.length
+        && r.energyCapacityAvailable >= 850 && Game.map.getRoomLinearDistance(r.name, dest) <= 13)
+        .sort((a: any, b: any) => Game.map.getRoomLinearDistance(a.name, dest) - Game.map.getRoomLinearDistance(b.name, dest));
+    let survey = flag.memory.claimSurvey;
+    if (survey && (Game.time - survey.tick > 1000 || survey.route.at(-1) !== dest || !homes.some((r: any) => r.name === survey.route[0]))) {
+        delete flag.memory.claimSurvey;
+        survey = undefined;
+    }
+    if (survey && survey.elapsed + 15 >= CREEP_CLAIM_LIFE_TIME) {
+        pro.recordOperation(flag, "BLOCKED_CLAIM_DISTANCE", { elapsed: survey.elapsed });
+        return true;
+    }
+    for (const home of homes) {
+        if (survey && home.name !== survey.route[0]) continue;
+        const { rooms, pending } = claimCorridor(flag, home);
+        if (!rooms) continue;
+        if (pending) {
+            flag.memory.claimWatch = pending;
+            pro.recordOperation(flag, "OBSERVING_PASSAGE", { room: pending });
+            return true;
+        }
+        delete flag.memory.claimWatch;
+        if (survey && rooms.join() !== survey.route.join()) {
+            delete flag.memory.claimSurvey;
+            survey = undefined;
+        }
+        if (Game.rooms[dest]?.controller?.reservation || Game.rooms[dest]?.controller?.owner) {
+            pro.recordOperation(flag, "BLOCKED_CLAIM_OCCUPIED");
+            return true;
+        }
+        const task = { taskName: "claimRoute", id: flag.name, roomName: dest, route: rooms, scout: !survey,
+            x: survey?.x ?? flag.pos.x, y: survey?.y ?? flag.pos.y };
+        const body = survey ? [MOVE, MOVE, MOVE, MOVE, MOVE, CLAIM] : [MOVE];
+        const name = StationHive.trySpawn(home, home.name, body, survey ? "claimer" : "scouter", [task]);
+        if (name) flag.memory.claimRouteActive = name;
+        else flag.memory.claimRetry = Game.time + 5;
+        pro.recordOperation(flag, name ? (survey ? "CLAIMING" : "SCOUTING") : "WAITING_FOR_SPAWN", { home: home.name, name });
+        return true;
+    }
+    pro.recordOperation(flag, "BLOCKED_NO_SPAWN");
+    flag.memory.claimRetry = Game.time + 50;
+    return true;
+}
+
 const pro: any = {
+    longClaim, travelClaim,
     /** 给新占房生成首版蓝图（需要 CPU 余量）；返回 {ready} 或状态对象。 */
     ensureClaimBlueprint(room: any, minBucket = global.isSaveCpu !== false && Game.shard?.name === "shard3" ? 9500 : 6000): any {
         if (!room?.controller?.pos || !room.memory) return { state: "WAITING_FOR_VISION" };
@@ -170,7 +394,8 @@ const pro: any = {
             // 观测可见性记账已迁到 Memory.observerWatch（p = priorityVisibleTick）
             const watch = Memory.observerWatch && Memory.observerWatch[flag.pos.roomName];
             const priorityVisionTick = targetRoom && watch && watch.p == Game.time;
-            if (global.taskDispatchThrottle !== false && Game.time % 3 != 0 && !priorityVisionTick) return;
+            const passageVision = flag.memory.claimWatch && Game.rooms[flag.memory.claimWatch];
+            if (global.taskDispatchThrottle !== false && Game.time % 3 != 0 && !priorityVisionTick && !passageVision) return;
             if (!targetRoom && global.StationObserver && isCpuFeatureEnabled("observer")) {
                 flag.memory.observerRoom = StationObserver.requestRoom(flag.pos.roomName, flag.memory.observerRoom)
                     || flag.memory.observerRoom;
@@ -209,13 +434,16 @@ const pro: any = {
                 });
                 return;
             }
+            const donor = flag.memory.claimRouteActive || flag.memory.claimSurvey || flag.memory.claimRetry > Game.time
+                ? undefined : pro.getSpawnRoom(flag);
+            if (longClaim(flag, donor)) return;
             // 无视野/未占领：先补房间记忆（矿点等），再派 scouter；有记忆后派 claimer
             if (targetRoom && (!Memory.rooms[flag.pos.roomName]
                 || !Memory.rooms[flag.pos.roomName][StationSources.stationName])) {
                 ManagerRooms.refreshRoom(targetRoom);
             }
             if (!Memory.rooms[flag.pos.roomName] || !Memory.rooms[flag.pos.roomName][StationSources.stationName]) {
-                let spawnRoom = pro.getSpawnRoom(flag);
+                let spawnRoom = donor;
                 if (!spawnRoom) {
                     pro.recordOperation(flag, "BLOCKED_NO_SPAWN");
                     return;
@@ -234,7 +462,7 @@ const pro: any = {
                 const planned = pro.ensureClaimBlueprint(flag.room);
                 pro.recordOperation(flag, planned.state || "PLANNING", planned);
             } else {
-                let spawnRoom = pro.getSpawnRoom(flag);
+                let spawnRoom = donor;
                 if (!spawnRoom) {
                     pro.recordOperation(flag, "BLOCKED_NO_SPAWN");
                     return;

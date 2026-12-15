@@ -553,3 +553,24 @@ version 0.78.580-ts   CPU 2.5~8.9   lastError: none   missingTaskHandlers: {}
 - 移植 `src/stations/lab.ts`：`needReaction` shard2 每 tick 检查且原料够 5 即选反应（shard3 保留 3000 门槛与 30 tick 复查）；`generatorFillReactionTask(room, capacity)` 按库存/容量/在途封顶并支持 reacting 期间补 center labs；`ERR_NOT_ENOUGH_RESOURCES` 在还有库存时保持反应态、`ERR_FULL` 跳过单只产物 lab；新增 `generatorFillLabEnergyTask` 在能量保留 2 万之上预充 lab 能量（仅非 shard3）。
 - 移植 `src/strategies/highLevel.ts`：`carrierOperatorBoost` 传入 carrier 容量，并按 boost 能量 → 清残液/反应补料 → 预充 lab 能量派车。
 - 版本号 `src/mount.ts` → `0.78.675-ts`。验收：`npm test` 与 `npm run audit` 通过。
+
+## 同步 JS v0.78.676（2026-12-15）
+
+- 基线：JS v0.78.675 → v0.78.676（灾后援建预派与本房接管）。
+- 移植 `src/strategies/buildCrossShard.ts`：新增 `localEconomyReady` 判据，灾后 keeper-post 房在本房
+  keeper/carrier/worker 均就位后移交本地经济；四人驻守全部出发后允许源片提前孵化灾后 builder
+  （`stage`/`rebuild`），过虫洞仍需驻守到位与安全回报；`holdRelief` 改为按 `remote.open` 与
+  `flagConflict` 校验，并识别 `rebuild` 任务；`buildCrossShardRoom` 在 `recoveryImpact` 期间不转 worker。
+- 移植 `src/strategies/lowLevel.ts`：高等级无仓房只剩空车时，自孵 200 能量起的 1:1:1 直采工；
+  矿工缺位且车/终端为空时优先补 Hive，避免在重建房等待满配工人。
+- 版本号随 v0.78.677 一并为 `0.78.677-ts`。验收：`npm test` 与 `npm run audit` 通过。
+
+## 同步 JS v0.78.677（2026-12-15）
+
+- 基线：JS v0.78.676 → v0.78.677（远距离 Claim 侦察与路线复用）。
+- 移植 `src/strategies/claim.ts`：新增 `passage`/`claimCorridor`/`routeStep`/`travelClaim`/`longClaim`。
+  远距离占房先派纯 MOVE 侦察爬虫到控制器旁测量实际耗时，寿命余量够再派 1 CLAIM + 5 MOVE；
+  按旗标去重，只允许穿越近期观测到的无武装预定外矿（`reserved`），敌方控制房、固定禁区、
+  过时情报与出现攻击爬的路线不放行；`exec` 在走廊观测期跳过 3 tick 节流并接入 `longClaim`。
+- 移植 `Creep.prototype.claimRoute`（调用 `StrategyClaim.travelClaim`），补充原型声明。
+- 版本号 `src/mount.ts` → `0.78.677-ts`。验收：`npx tsc --noEmit`、`npm test`、`npm run audit` 通过。

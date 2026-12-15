@@ -366,6 +366,11 @@ Creep.prototype.scouterToRoom = function (this: any): any {
     return this.goTo(new RoomPosition(25, 25, target));
 };
 
+/** 远距离占房通道：把移动/复核/占领交给 StrategyClaim.travelClaim。 */
+Creep.prototype.claimRoute = function (this: any): any {
+    return StrategyClaim.travelClaim(this);
+};
+
 // 不可修改的空 costMatrix（无视野房间的 roomCallback 返回值）。
 const emptyCostMatrix = new PathFinder.CostMatrix();
 

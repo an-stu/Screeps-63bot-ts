@@ -355,13 +355,21 @@ const pro: any = {
             // keeper 满 50 就停挖，必须有人先挖矿填 hive。
             const hasWorker = room.creeps("worker", false).length > 0;
             // 应急 worker 只在 worker 与 carrier 同时为零时生产；能量够多大就用多大。
-            if (!hasWorker && !room.creeps("carrier", false).length) {
+            // 但空车无法重启被毁的采矿链：矿工缺位且车/终端都没能量时也要补工人。
+            const stranded = rebuildingColony(room) && !room.creeps("harvestEnergyKeeper", false).length
+                && !room.creeps("carrier", false).some((c: any) => c.store?.[RESOURCE_ENERGY] > 0)
+                && !room.terminal?.store?.[RESOURCE_ENERGY] && fallbackSources.length > 0;
+            if (!hasWorker && (!room.creeps("carrier", false).length || stranded)) {
                 const rescueBudget = room.currentEnergyAvailable === undefined
                     ? room.getEnergyAvailable() : room.currentEnergyAvailable;
                 if (rescueBudget >= 200) {
                     room.spawnFailure = false;
-                    StationHive.trySpawn(room, room.name,
-                        StationWork.getMiddleLevelWorkerBodyConfig(room, rescueBudget), "worker", []);
+                    const body = StationWork.getMiddleLevelWorkerBodyConfig(room, rescueBudget);
+                    if (stranded && Utils.getBodyEnergyNeed(body) > rescueBudget) {
+                        const n = Math.min(16, Math.floor(rescueBudget / 200));
+                        StationHive.trySpawn(room, room.name,
+                            ManagerCreeps.calcBodyPart({ [WORK]: n, [CARRY]: n, [MOVE]: n }), "worker", []);
+                    } else StationHive.trySpawn(room, room.name, body, "worker", []);
                 }
             }
 
@@ -561,7 +569,9 @@ const pro: any = {
                 if (invaderThreat && fillTowerTasks.length) {
                     creep.addTask(fillTowerTasks.shift());
                 } else if (rebuildingColony(room) && !downgradeUrgent && StationWork.recoverySite?.(room)
-                    && (room.creeps("carrier").length || !StationHive.HiveNeedToFill(room))) {
+                    && (!StationHive.HiveNeedToFill(room) || (room.creeps("carrier").length &&
+                        (room.creeps("harvestEnergyKeeper").length
+                            || room.creeps("carrier").some((c: any) => c.store?.[RESOURCE_ENERGY] > 0))))) {
                     creep.addTask(StationWork.generatorBuildTask(creep));
                 } else if (StationHive.HiveNeedToFill(room)) {
                     creep.addTask(StationHive.generatorFillHiveTask(room, creep));

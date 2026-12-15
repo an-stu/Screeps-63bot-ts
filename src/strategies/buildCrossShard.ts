@@ -292,10 +292,11 @@ const pro: any = {
         // A maintenance worker may approach the source portal but never
         // enter it before the destination confirms an intact, safe post.
         const hop = creep.lastTask?.();
-        if (Game.shard.name === cfg?.originShard && cfg.remote?.preserve && cfg.remote.open
+        if (Game.shard.name === cfg?.originShard && cfg.remote?.open && !cfg.remote.flagConflict
             && !cfg.remote.routeBlocked && now() - cfg.remote.observedAt >= 0 && now() - cfg.remote.observedAt <= 150000
             && hop?.taskName === "moveCrossShardByPath" && hop.path?.length === 1
-            && creep.memory.tasks?.some((t: any) => Number.isInteger(t.preserveUntil))
+            && creep.memory.tasks?.some((t: any) =>
+                (cfg.remote.preserve && Number.isInteger(t.preserveUntil)) || (cfg.remote.rebuild && t.rebuild))
             && creep.pos.roomName !== hop.path[0].roomName) return false;
         if (!pro.reliefReady(name)) {
             if (creep.pos.isBorder?.()) {
@@ -308,6 +309,16 @@ const pro: any = {
         if (top?.taskName === "doNothing" && top.waitForKeeperPost === true && top.roomName === name)
             creep.memory.tasks.pop();
         return false;
+    },
+
+    /** 目标房本地采运施工是否已能独立运转（灾后援建转本地接管的门槛）。 */
+    localEconomyReady(room: any): boolean {
+        if (room.energyCapacityAvailable < 800 || room.energyAvailable < 200 || !room.creeps
+            || controllerUpgradeDue(room.controller, room.controller.level) || armedHostiles(room)?.length) return false;
+        const local = (role: string, part: any): boolean =>
+            room.creeps(role).some((c: any) => !c.spawning && c.pos.roomName === room.name
+                && c.ticksToLive > 150 && c.getActiveBodyparts(part) > 0 && c.getActiveBodyparts(MOVE) > 0);
+        return local("harvestEnergyKeeper", WORK) && local("carrier", CARRY) && local("worker", WORK);
     },
 
     /** 单个目标房的推进：接管 → 蓝图/工地 → 派单。 */
@@ -329,7 +340,9 @@ const pro: any = {
         // 但只在仍有己方工地时继续；没有工地就照常 COMPLETE。
         if (spawns.length && level >= 3) {
             const sites = room.find(FIND_MY_CONSTRUCTION_SITES);
-            if (cfg.requireKeeperPost !== true || !sites.length) {
+            const recovery = cfg.requireKeeperPost
+                && Number.isInteger(Memory.crossShardGarrisons?.[room.name]?.recoveryImpact);
+            if (cfg.requireKeeperPost !== true || (recovery ? pro.localEconomyReady(room) : !sites.length)) {
                 pro.recordOperation(cfg, "COMPLETE", { mySpawns: spawns.length, level });
                 delete ensureBuildMap()[cfg.roomName];
                 if (Memory.crossShardBuild && (Memory.crossShardBuild.room == cfg.roomName
@@ -408,7 +421,11 @@ const pro: any = {
         const preserve = staged && Game.time <= impact;
         if (staged && Game.time >= impact - 900 && Game.time <= impact + 3) return;
         if (preserve && room.controller.ticksToDowngrade >= CONTROLLER_DOWNGRADE[room.controller.level] - 5000) return;
-        if (cfg.requireKeeperPost === true && !preserve) {
+        const stage = staged && Game.time > impact + 3 && guard.active && guard.singleSquad
+            && guard.audit?.phase === "rebuild" && guard.audit.formation === "A2H2"
+            && guard.audit.routeClear && !guard.audit.flagConflict && guard.audit.open
+            && Game.time - guard.audit.tick <= 25;
+        if (cfg.requireKeeperPost === true && !preserve && !stage) {
             const keeperStatus = global.CrossShardGarrison?.keeperStatus?.(room);
             if (keeperStatus?.ready !== true || (staged && guard.audit?.formation !== "A1H1" && keeperStatus.members?.length !== 4)) {
                 pro.recordOperation(cfg, "WAITING_FOR_KEEPER_POST", {
@@ -539,6 +556,7 @@ const pro: any = {
         if (cfg.requireKeeperPost) tasks[0].requireKeeperPost = true;
         const impact = Memory.crossShardGarrisons?.[cfg.roomName]?.recoveryImpact;
         if (Number.isInteger(impact) && Game.time < impact) tasks[0].preserveUntil = impact;
+        if (Number.isInteger(impact) && Game.time > impact + 3 && cfg.requireKeeperPost) tasks[0].rebuild = true;
         const mission = {
             func: "spawnCrossShardBuilder",
             data: {
@@ -583,9 +601,21 @@ const pro: any = {
         // holdRelief and the portal check still require an actual safe post.
         const preserve = Number.isInteger(data.tasks[0]?.preserveUntil) && guard?.remote?.preserve === true
             && guard.active && guard.originShard === Game.shard.name && guard.targetShard === data.targetShard
-            && guard.remote.open && now() - guard.remote.observedAt >= 0 && now() - guard.remote.observedAt <= 150000;
+            && guard.remote.open && !guard.remote.flagConflict
+            && now() - guard.remote.observedAt >= 0 && now() - guard.remote.observedAt <= 150000;
         if (Number.isInteger(data.tasks[0]?.preserveUntil) && !preserve) return false;
-        if (!preserve && (guard?.singleSquad || guard?.keeper || guard?.remote?.aidWave || data.tasks.some((t: any) => t.requireKeeperPost))
+        const report = guard?.remote;
+        // 四人驻守全部出 spawn 后，源片才允许提前孵化灾后援建。
+        const stage = data.tasks[0]?.rebuild && guard?.active && guard.singleSquad
+            && guard.originShard === Game.shard.name && guard.targetShard === data.targetShard
+            && report?.open && report.rebuild && !report.routeBlocked && !report.flagConflict
+            && now() - report.observedAt >= 0 && now() - report.observedAt <= 150000
+            && Number.isInteger(guard.wave) && [0, 1, 2, 3].every((slot: number) => {
+                const c = Game.creeps[guard.roster?.[slot]?.name], t = c?.lastTask?.();
+                return (c?.ticksToLive ?? 0) > 500 && t?.taskName === "crossShardGarrison" && t.gateColumn
+                    && t.roomName === data.targetRoomName && t.wave === guard.wave && t.slot === slot;
+            });
+        if (!preserve && !stage && (guard?.singleSquad || guard?.keeper || guard?.remote?.aidWave || data.tasks.some((t: any) => t.requireKeeperPost))
             && (guard?.targetShard !== data.targetShard || !pro.reliefReady(data.targetRoomName))) return false;
         const room: any = Game.rooms[data.spawnRoom];
         if (!room || room.name != data.spawnRoom || !room.my || !room.find(FIND_MY_SPAWNS).length) return false;
@@ -938,7 +968,8 @@ Creep.prototype.buildCrossShardRoom = function (this: any): void {
     const level = room.controller ? (room.controller.level || 0) : 0;
     const requireKeeperPost = Memory.crossShardBuilds?.[roomName]?.requireKeeperPost === true;
     if (spawns.length && level >= 3
-        && !(requireKeeperPost && room.find(FIND_MY_CONSTRUCTION_SITES).length)) {
+        && !(requireKeeperPost && (Number.isInteger(Memory.crossShardGarrisons?.[roomName]?.recoveryImpact)
+            || room.find(FIND_MY_CONSTRUCTION_SITES).length))) {
         // 标准 bootstrap 在 RCL3 移交本地经济；keeper-post 援建在 RCL3 以上继续修己方工地，
         // 工地清空后再移交，且不丢货。
         this.memory.role = "worker";

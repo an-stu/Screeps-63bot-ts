@@ -142,6 +142,7 @@ interface Creep {
     getPartCnt(bodyPart: string): number;
     getUnBoostPartCnt(bodyPart: string): number;
     scouterToRoom(): any;
+    claimRoute(): any;
     claimRoom(): void;
     goToPop(): void;
     goToNearPop(): void;
