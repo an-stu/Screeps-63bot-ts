@@ -99,7 +99,7 @@ const pro: any = {
     /** 该房是否还有未消费完的孵化请求（避免重复排同一队）。 */
     hasPendingSpawnTeam(roomName: string): boolean {
         return ManagerFlags.getFlagsByPrefix("spawnTeam").some((flag: any) =>
-            flag.pos.roomName == roomName
+            flag.pos.roomName === roomName
             && Array.isArray(flag.memory && flag.memory.spawnList)
             && flag.memory.spawnList.length > 0);
     },
@@ -157,13 +157,13 @@ const pro: any = {
             let targetss: any[] = (flag.room) ? flag.pos.lookFor(LOOK_STRUCTURES) : [];
             if (flag._creeps && flag._creeps.head()) {
                 if (!targetss.length) {
-                    targetss = targets.filter((e: any) => e.room.name == flag._creeps.head().room.name
-                        && flag.room && flag.room.name == e.room.name);
+                    targetss = targets.filter((e: any) => e.room.name === flag._creeps.head().room.name
+                        && flag.room && flag.room.name === e.room.name);
                 }
             }
             if (targetss.length) flag._targets_select = targetss;
             const split = flag.getNameSplit();
-            const teamNum = parseInt(split[1]); // 小队里有多少人
+            const teamNum = parseInt(split[1], 10); // 小队里有多少人
 
             if (!flag.memory.ttl) flag.memory.ttl = Game.time + FLAG_TTL;
             if (flag.memory.ttl < Game.time) flag.remove(); // 超时删除

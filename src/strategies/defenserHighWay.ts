@@ -82,14 +82,14 @@ const pro: any = {
             canSpawn = false;
         }
         if (canSpawn) {
-            if (toughNeedCnt) boostRes[BOOST_RES["damage"][2]] = toughNeedCnt * 30;
+            if (toughNeedCnt) boostRes[BOOST_RES.damage[2]] = toughNeedCnt * 30;
             if (boostHeal) healNeedCnt = Math.ceil(healNeedCnt / 4);
-            if (boostHeal) boostRes[BOOST_RES["heal"][2]] = healNeedCnt * 30;
+            if (boostHeal) boostRes[BOOST_RES.heal[2]] = healNeedCnt * 30;
             if (boostRangedAttack) rangeNeedCnt = Math.ceil(rangeNeedCnt / 4);
-            if (boostRangedAttack) boostRes[BOOST_RES["rangedAttack"][2]] = rangeNeedCnt * 30;
+            if (boostRangedAttack) boostRes[BOOST_RES.rangedAttack[2]] = rangeNeedCnt * 30;
             let MoveNeedCnt = rangeNeedCnt + toughNeedCnt + healNeedCnt;
             if (boostFatigue) MoveNeedCnt = Math.ceil(MoveNeedCnt / 4);
-            if (boostFatigue) boostRes[BOOST_RES["fatigue"][2]] = MoveNeedCnt * 30;
+            if (boostFatigue) boostRes[BOOST_RES.fatigue[2]] = MoveNeedCnt * 30;
             if (StationLab.boostAble(spawnRoom, boostRes)) {
                 const task: any[] = [
                     UtilsTask.taskFlag(flag, "defenseHighWay", "registerDefenseHighWay"),

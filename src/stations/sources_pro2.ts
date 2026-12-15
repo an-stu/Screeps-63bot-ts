@@ -17,22 +17,22 @@ import { sourcesPro as pro, srcConst } from "./sources_shared";
 export const sourceMethods2: any = {
     /** 路线经过其他矿点 container 工作格的格子算「穿越点」，本矿起点除外。 */
     outerRoadSourceContainerPassThroughs(path: any, data: any) {
-        let ownContainer = data && data.container && data.container.pos ? data.container
+        const ownContainer = data && data.container && data.container.pos ? data.container
             : (data && data.container && Game.getObjectById ? Game.getObjectById(data.container) : undefined);
-        let ownPos = ownContainer && ownContainer.pos;
-        let tilesByRoom: any = {};
-        let crossings = new Set();
+        const ownPos = ownContainer && ownContainer.pos;
+        const tilesByRoom: any = {};
+        const crossings = new Set();
         for (let i = 0; i < path.length; i++) {
-            let p = path[i];
-            let room = Game.rooms[p.roomName];
+            const p = path[i];
+            const room = Game.rooms[p.roomName];
             if (!room) continue;
             if (!tilesByRoom[p.roomName]) tilesByRoom[p.roomName] = pro.outerRoadSourceContainerTileSet(room);
-            let key = p.x + ":" + p.y;
+            const key = p.x + ":" + p.y;
             if (!tilesByRoom[p.roomName].has(key)) continue;
-            let isOwnStart = i === 0 && ownPos && (ownPos.roomName || data.roomName) == p.roomName
-                && ownPos.x == p.x && ownPos.y == p.y;
+            let isOwnStart = i === 0 && ownPos && (ownPos.roomName || data.roomName) === p.roomName
+                && ownPos.x === p.x && ownPos.y === p.y;
             // 只有可见的 container 工地、还没登记 id 时，首点同样算本矿起点。
-            if (!isOwnStart && !ownPos && i === 0 && data && p.roomName == data.roomName
+            if (!isOwnStart && !ownPos && i === 0 && data && p.roomName === data.roomName
                 && Math.max(Math.abs(p.x - data.x), Math.abs(p.y - data.y)) <= 1) isOwnStart = true;
             if (!isOwnStart) crossings.add(p.roomName + ":" + key);
         }
@@ -49,10 +49,10 @@ export const sourceMethods2: any = {
             return data.roadValidateOk !== false;
         }
         data.roadValidateTick = Game.time;
-        for (let p of path) {
-            let room = Game.rooms[p.roomName];
+        for (const p of path) {
+            const room = Game.rooms[p.roomName];
             if (!room) continue;
-            let st = room.lookForAt(LOOK_STRUCTURES, p.x, p.y);
+            const st = room.lookForAt(LOOK_STRUCTURES, p.x, p.y);
             if (!st.length) continue;
             if (!pro.outerRoadTileWalkable(st)) {
                 data.roadValidateOk = false;
@@ -61,10 +61,10 @@ export const sourceMethods2: any = {
                 return false;
             }
         }
-        let crossings = pro.outerRoadSourceContainerPassThroughs(path, data);
-        let visibleRooms = new Set(path.filter((p: any) => Game.rooms[p.roomName]).map((p: any) => p.roomName));
-        let priorCrossings = (data.roadSourceContainerCrossingSig || "").split("|").filter(Boolean);
-        let retained = priorCrossings.filter((key: any) => !visibleRooms.has(key.slice(0, key.indexOf(":"))));
+        const crossings = pro.outerRoadSourceContainerPassThroughs(path, data);
+        const visibleRooms = new Set(path.filter((p: any) => Game.rooms[p.roomName]).map((p: any) => p.roomName));
+        const priorCrossings = (data.roadSourceContainerCrossingSig || "").split("|").filter(Boolean);
+        const retained = priorCrossings.filter((key: any) => !visibleRooms.has(key.slice(0, key.indexOf(":"))));
         data.roadSourceContainerCrossingSig = Array.from(new Set(retained.concat(crossings))).sort().join("|");
         data.roadValidateOk = true;
         return true;
@@ -73,14 +73,14 @@ export const sourceMethods2: any = {
     /** 房间蓝图里规划为 road/container 的格子集合，结果缓存在 room 上。 */
     blueprintWalkableSet(room: any) {
         if (!room._plannedRoadSet) {
-            let set = new Set();
-            let sm = room.memory && room.memory.structMap;
+            const set = new Set();
+            const sm = room.memory && room.memory.structMap;
             if (sm) {
                 ['road', 'container'].forEach((type: any) => {
                     if (!sm[type]) return;
                     pro.structMapPositions(sm[type]).forEach((p: any) => {
-                        let x = p.x != undefined ? p.x : p[0];
-                        let y = p.y != undefined ? p.y : p[1];
+                        const x = p.x !== undefined ? p.x : p[0];
+                        const y = p.y !== undefined ? p.y : p[1];
                         set.add(x + ":" + y);
                     });
                 });
@@ -96,46 +96,46 @@ export const sourceMethods2: any = {
      * （抬到空地以上会在 E58S25/E58S26 实测铺出一条与旧路平行的新路）。
      */
     outerRoadRoomCallback(roomName: any, useBlueprint: any, homeRoom: any, mergePaths: any) {
-        let room = Game.rooms[roomName];
-        let cm = new PathFinder.CostMatrix();
-        let terrain = Game.map.getRoomTerrain(roomName);
+        const room = Game.rooms[roomName];
+        const cm = new PathFinder.CostMatrix();
+        const terrain = Game.map.getRoomTerrain(roomName);
         for (let y = 0; y < 50; y++) {
             for (let x = 0; x < 50; x++) {
-                let t = terrain.get(x, y);
+                const t = terrain.get(x, y);
                 // 地形底价（用户 2026-12-02）：空地 3、沼泽 10、墙 255。沼泽明显高于空地，
                 // 宁可绕几格走草地，也别一大段踩沼泽。
-                cm.set(x, y, t == TERRAIN_MASK_WALL ? 255
-                    : (t == TERRAIN_MASK_SWAMP ? srcConst.OUTER_ROAD_SWAMP_COST : srcConst.OUTER_ROAD_PLAIN_COST));
+                cm.set(x, y, t === TERRAIN_MASK_WALL ? 255
+                    : (t === TERRAIN_MASK_SWAMP ? srcConst.OUTER_ROAD_SWAMP_COST : srcConst.OUTER_ROAD_PLAIN_COST));
             }
         }
         // **合并激励**（Overmind RoadPlanner.encourageRoadMerging）：重算某条矿点路线时，
         // 把兄弟矿点的缓存路线压到代价 1，多源矿在共享走廊里走同一条主干路。
         // 此折扣先写，下面「不可走建筑」的 255 会按格覆盖回来，不会把路开进墙里。
         if (mergePaths) {
-            for (let mergePath of mergePaths) {
-                for (let p of mergePath) {
-                    if (p.roomName == roomName && cm.get(p.x, p.y) < 254) cm.set(p.x, p.y, srcConst.OUTER_ROAD_PLAN_ROAD_COST);
+            for (const mergePath of mergePaths) {
+                for (const p of mergePath) {
+                    if (p.roomName === roomName && cm.get(p.x, p.y) < 254) cm.set(p.x, p.y, srcConst.OUTER_ROAD_PLAN_ROAD_COST);
                 }
             }
         }
         if (!room) return cm;
         // 「主房」= 这条路线的出兵房（终点 storage 所在房）。
-        let isHomeRoom = !!homeRoom && homeRoom == roomName;
+        const isHomeRoom = !!homeRoom && homeRoom === roomName;
         if (useBlueprint) {
-            let structMap = room.memory && room.memory.structMap;
+            const structMap = room.memory && room.memory.structMap;
             if (structMap) {
-                for (let type in structMap) {
+                for (const type in structMap) {
                     // 蓝图代价（用户 2026-12-02）：road → 1、container → 1（主房也一样，
                     // 工位靠 40 罚）、主房 rampart → 2，其他房 rampart 与其余规划建筑 → 255 当墙。
                     // 软代价 50 会让路线穿过规划中还没盖的建筑，nuker/塔一盖好缓存路线当场废掉。
                     let planned: number;
-                    if (type == 'road') planned = srcConst.OUTER_ROAD_PLAN_ROAD_COST;
-                    else if (type == 'container') planned = 1;
-                    else if (type == 'rampart') planned = isHomeRoom ? srcConst.OUTER_ROAD_HOME_RAMPART_COST : 255;
+                    if (type === 'road') planned = srcConst.OUTER_ROAD_PLAN_ROAD_COST;
+                    else if (type === 'container') planned = 1;
+                    else if (type === 'rampart') planned = isHomeRoom ? srcConst.OUTER_ROAD_HOME_RAMPART_COST : 255;
                     else planned = 255;
                     pro.structMapPositions(structMap[type]).forEach((p: any) => {
-                        let x = p.x != undefined ? p.x : p[0];
-                        let y = p.y != undefined ? p.y : p[1];
+                        const x = p.x !== undefined ? p.x : p[0];
+                        const y = p.y !== undefined ? p.y : p[1];
                         if (planned >= 254) { cm.set(x, y, 255); return; }
                         if (cm.get(x, y) < 254) cm.set(x, y, planned);
                     });
@@ -150,7 +150,7 @@ export const sourceMethods2: any = {
         });
         room.getStructures().forEach((s: any) => {
             if (!pro.outerRoadStructureWalkable(s)) return;
-            let current = cm.get(s.pos.x, s.pos.y);
+            const current = cm.get(s.pos.x, s.pos.y);
             if (current >= 254) return;                        // 该格另有不可走建筑，保持封死
             if (current <= srcConst.OUTER_ROAD_ROAD_COST) return;       // 蓝图内 road(1)/已定档的 2 不再抬
             cm.set(s.pos.x, s.pos.y, srcConst.OUTER_ROAD_ROAD_COST);
@@ -158,8 +158,8 @@ export const sourceMethods2: any = {
         // **修路工地按「已经修好的路」算代价**（用户 2026-10-27）：否则下次重算时代价矩阵里
         // 那些工地还是空地 3、沼泽 10，寻路会漂到旁边草地上再铺一条新路，工地与路线互相打架。
         (room.constructionSite || []).forEach((site: any) => {
-            if (site.structureType != STRUCTURE_ROAD) return;
-            let current = cm.get(site.pos.x, site.pos.y);
+            if (site.structureType !== STRUCTURE_ROAD) return;
+            const current = cm.get(site.pos.x, site.pos.y);
             if (current >= 254) return;   // 该格有不可走建筑，保持封死
             if (current <= srcConst.OUTER_ROAD_ROAD_COST) return;
             cm.set(site.pos.x, site.pos.y, srcConst.OUTER_ROAD_ROAD_COST);
@@ -167,16 +167,16 @@ export const sourceMethods2: any = {
         // 源/升级容器（含蓝图和工地）软惩罚 40，主房与矿区同一口径
         // （用户 2026-12-02 否掉「主房容器固定 2」）。仍可走，邻格道路继续复用。
         pro.outerRoadSourceContainerTileSet(room).forEach((key: any) => {
-            let xy = key.split(":");
-            let x = Number(xy[0]), y = Number(xy[1]);
+            const xy = key.split(":");
+            const x = Number(xy[0]); const y = Number(xy[1]);
             if (cm.get(x, y) < srcConst.OUTER_ROAD_SOURCE_CONTAINER_COST) cm.set(x, y, srcConst.OUTER_ROAD_SOURCE_CONTAINER_COST);
         });
         // 动态 upgrader 站位另加轻惩罚，不覆盖容器格上的高代价；只保护专职 upgrader，
         // worker 的临时 upgradePosition（降级应急升级）不该把 road 抬价（用户 2026-11-18）。
         room.find(FIND_MY_CREEPS).forEach((creep: any) => {
-            if (!creep.memory || creep.memory.role != "upgrader") return;
-            let pos = creep.memory.upgradePosition;
-            if (!pos || !room.controller || pos.controllerId != room.controller.id) return;
+            if (!creep.memory || creep.memory.role !== "upgrader") return;
+            const pos = creep.memory.upgradePosition;
+            if (!pos || !room.controller || pos.controllerId !== room.controller.id) return;
             if (cm.get(pos.x, pos.y) >= srcConst.OUTER_ROAD_WORK_TILE_COST) return;
             cm.set(pos.x, pos.y, srcConst.OUTER_ROAD_WORK_TILE_COST);
         });
@@ -185,11 +185,11 @@ export const sourceMethods2: any = {
 
     /** 两个未变的同房锚点之间只在冲突段周围 3 格内重算局部绕行；新路比被换掉的段长 5 格以上就放弃。 */
     outerRoadLocalDetour(path: any, first: any, last: any) {
-        const before = path[first-1], after = path[last+1], conflict = path[first];
-        const name = conflict.roomName, room = Game.rooms[name];
+        const before = path[first-1]; const after = path[last+1]; const conflict = path[first];
+        const name = conflict.roomName; const room = Game.rooms[name];
         if (!room || before?.roomName !== name || after?.roomName !== name) return;
         const tile = (p: any) => p.x+50*p.y;
-        const start = tile(before), goal = tile(after);
+        const start = tile(before); const goal = tile(after);
         if (start === goal) return;
         const fixed = new Set(path.filter((p: any, i: any) => p.roomName === name && (i < first-1 || i > last+1)).map(tile));
         const work = pro.outerRoadSourceContainerTileSet(room);
@@ -216,9 +216,9 @@ export const sourceMethods2: any = {
             costs.set(t,cost);
             return cost;
         };
-        const pending = new Map([[start,0]]), previous = new Map(), visited = new Set();
+        const pending = new Map([[start,0]]); const previous = new Map(); const visited = new Set();
         while (pending.size) {
-            let current: any, best = Infinity;
+            let current: any; let best = Infinity;
             for (const [t,d] of pending) if (d < best) { current=t; best=d; }
             if (current === goal) {
                 const detour: any[] = [];
@@ -231,7 +231,7 @@ export const sourceMethods2: any = {
             }
             pending.delete(current);
             visited.add(current);
-            const cx=current%50, cy=Math.floor(current/50);
+            const cx=current%50; const cy=Math.floor(current/50);
             for (let dy=-1;dy<=1;dy++) for (let dx=-1;dx<=1;dx++) {
                 if ((!dx&&!dy)||cx+dx<0||cx+dx>49||cy+dy<0||cy+dy>49) continue;
                 const t=current+dx+50*dy;
@@ -289,33 +289,33 @@ export const sourceMethods2: any = {
      * （TTL 到期重算会判给另一条平行线，新旧工地打架，路永远修不完）。
      */
     ensureOuterRoadPath(data: any, spawnRoom: any) {
-        let to = spawnRoom.storage && spawnRoom.storage.pos;
+        const to = spawnRoom.storage && spawnRoom.storage.pos;
         if (data.roadPathStr && data.roadPathStr.indexOf("undefined") < 0 && data.roadPathTick) {
-            let cached = pro.getOuterRoadPath(data);
-            let end = cached && cached.last();
+            const cached = pro.getOuterRoadPath(data);
+            const end = cached && cached.last();
             // 起点也要校验：容器可能是在缓存路线**之后**才建成的（E33S29：旧缓存从 source
             // (34,22) 出发、首点 (35,21)，容器后来建在 (35,23)，keeper 多走两格）。
-            let startObj = data.container && Game.getObjectById(data.container);
-            let first = cached && cached[0];
-            let startOk = !startObj || !startObj.pos || (first
-                && first.roomName == startObj.pos.roomName
+            const startObj = data.container && Game.getObjectById(data.container);
+            const first = cached && cached[0];
+            const startOk = !startObj || !startObj.pos || (first
+                && first.roomName === startObj.pos.roomName
                 && Math.max(Math.abs(first.x - startObj.pos.x), Math.abs(first.y - startObj.pos.y)) <= 1);
             // 端点对 + **整条路线当前仍走得通** 才复用缓存：只校验端点不够，主房随时会盖起
             // 新建筑把中段堵死（实测 nuker 盖好后外矿爬全卡住）。
-            if (end && to && end.roomName == to.roomName
+            if (end && to && end.roomName === to.roomName
                 && Math.max(Math.abs(end.x - to.x), Math.abs(end.y - to.y)) <= 1
                 && startOk
                 && pro.outerRoadWalkable(cached, data)) {
                 // 旧缓存可能是「road 直接压在 source 邻格」的年代：先把 source 相邻的首点裁掉，
                 // road 终点退到 2 格外，那一格留给 container。
-                let approach = pro.trimOuterRoadSourceApproach(cached, data);
+                const approach = pro.trimOuterRoadSourceApproach(cached, data);
                 if (approach.containerPos && approach.path.length > 1
-                    && approach.path.length != cached.length) {
+                    && approach.path.length !== cached.length) {
                     if (!data.container) data.containerPos = approach.containerPos;
                     return pro.saveOuterRoadPath(data, approach.path,
                         pro.outerRoadSourceContainerPassThroughs(approach.path, data).join("|"));
                 }
-                let crossingSig = data.roadSourceContainerCrossingSig || "";
+                const crossingSig = data.roadSourceContainerCrossingSig || "";
                 if (crossingSig && data.roadSourceContainerAttemptSig !== crossingSig) {
                     // 软工位冲突只值得一个局部小补丁：保住出口与其他房已铺好的路。
                     data.roadSourceContainerAttemptSig = crossingSig;
@@ -345,13 +345,13 @@ export const sourceMethods2: any = {
         }
         let ret: any;
         // 合并激励的输入：兄弟矿点的缓存路线（重算只在缓存真失效时发生，成本可忽略）
-        let mergePaths: any = undefined;
-        let siblingMem = Memory.rooms[data.roomName] && Memory.rooms[data.roomName][pro.stationName];
+        let mergePaths: any;
+        const siblingMem = Memory.rooms[data.roomName] && Memory.rooms[data.roomName][pro.stationName];
         if (siblingMem) {
             mergePaths = [];
             _.values(siblingMem).forEach((s: any) => {
-                if (s && s.id != data.id && s.roadPathStr) {
-                    let p = pro.getOuterRoadPath(s);
+                if (s && s.id !== data.id && s.roadPathStr) {
+                    const p = pro.getOuterRoadPath(s);
                     if (p && p.length) mergePaths.push(p);
                 }
             });
@@ -390,25 +390,25 @@ export const sourceMethods2: any = {
                 return undefined;
             }
         }
-        let end = ret && ret.path && ret.path.last();
+        const end = ret && ret.path && ret.path.last();
         // 判据只看「终点是否贴着 storage（≤1 格）」，**不能再用 `!ret.incomplete`**：
         // storage 本身是建筑、在代价矩阵里是 255，够不到目标格时 incomplete=true 但路径
         // 其实已经停在旁边（实测 inc=true、ops=2642、path.len=77、last=W33N55:(20,34)
         // 就在 storage 旁边），加这个条件等于永远缓存不了路线，三个矿点全判 no path。
-        let reachesDestination = end && to && end.roomName == to.roomName
+        const reachesDestination = end && to && end.roomName === to.roomName
             && Math.max(Math.abs(end.x - to.x), Math.abs(end.y - to.y)) <= 1;
         if (ret && reachesDestination && ret.path.length > 1) {
             let roadPath = ret.path;
             // 剔除终点=storage 自身的位置：被建筑占位，爬永远走不上去会卡死。
             // PathFinder 会把被阻挡的 goal（range>0）也放进 path。
-            if (end && end.roomName == to.roomName && end.x == to.x && end.y == to.y) {
+            if (end && end.roomName === to.roomName && end.x === to.x && end.y === to.y) {
                 roadPath = ret.path.slice(0, -1);
             }
             if (roadPath.length > 1) {
                 // road 不铺到 source 邻格：终点离 source ≥2，中间那格留给 container。
-                let approach = pro.trimOuterRoadSourceApproach(roadPath, data);
+                const approach = pro.trimOuterRoadSourceApproach(roadPath, data);
                 if (approach.containerPos && approach.path.length > 1
-                    && approach.path.length != roadPath.length) {
+                    && approach.path.length !== roadPath.length) {
                     if (!data.container) data.containerPos = approach.containerPos;
                     roadPath = approach.path;
                 }
@@ -432,23 +432,23 @@ export const sourceMethods2: any = {
         }
         if (!str && data.roadPath) {
             // 旧格式（对象数组）迁移为紧凑字符串
-            try { str = data.roadPathStr = pro.serializeOuterRoadPath(data.roadPath); } catch (e) {}
+            try { str = data.roadPathStr = pro.serializeOuterRoadPath(data.roadPath); } catch { /* 旧格式损坏则按无路径处理 */ }
             delete data.roadPath;
         }
         if (!str) return undefined;
-        let cache = global._outerRoadPathCache = global._outerRoadPathCache || {};
-        let key = data.roomName + ":" + data.id;
+        const cache = global._outerRoadPathCache = global._outerRoadPathCache || {};
+        const key = data.roomName + ":" + data.id;
         let c = cache[key];
-        if (!c || c.tick != Game.time || c.str !== str) {
-            let path: any[] = [];
-            let sep = str.indexOf(";");
+        if (!c || c.tick !== Game.time || c.str !== str) {
+            const path: any[] = [];
+            const sep = str.indexOf(";");
             if (sep < 0) return undefined;
-            let rooms = str.slice(0, sep).split(",");
-            let body = str.slice(sep + 1);
+            const rooms = str.slice(0, sep).split(",");
+            const body = str.slice(sep + 1);
             for (let i = 0; i + 2 < body.length; i += 3) {
                 path.push(new RoomPosition(pro.dc(body[i + 1]), pro.dc(body[i + 2]), rooms[pro.dc(body[i])]));
             }
-            cache[key] = c = { tick: Game.time, str: str, path: path };
+            cache[key] = c = { tick: Game.time, str, path };
         }
         return c.path;
     },
@@ -457,18 +457,18 @@ export const sourceMethods2: any = {
      * source 旁预留格：拆掉占格的 road 工地后直接立 container 工地
      * （用户 2026-11-30：E48S29 (3,44)/(45,40) 不铺 road，直接放 container）。幂等，已建/已立/不可走就退。
      */
-    ensureOuterRoadContainerSite(data: any, spawnRoom: any) {
+    ensureOuterRoadContainerSite(data: any, _spawnRoom: any) {
         if (!data || !data.containerPos) return;
         if (data.container && Game.getObjectById(data.container)) return;
-        let room = Game.rooms[data.roomName];
+        const room = Game.rooms[data.roomName];
         if (!room || !room.lookForAt) return;
-        let x = data.containerPos.x, y = data.containerPos.y;
-        let structures = room.lookForAt(LOOK_STRUCTURES, x, y) || [];
-        if (structures.some((s: any) => s.structureType == STRUCTURE_CONTAINER)) return;
+        const x = data.containerPos.x; const y = data.containerPos.y;
+        const structures = room.lookForAt(LOOK_STRUCTURES, x, y) || [];
+        if (structures.some((s: any) => s.structureType === STRUCTURE_CONTAINER)) return;
         if (structures.some((s: any) => !pro.outerRoadStructureWalkable(s))) return;
-        let sites = room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y) || [];
-        if (sites.some((s: any) => s.structureType == STRUCTURE_CONTAINER)) return;
-        sites.filter((s: any) => s.structureType == STRUCTURE_ROAD).forEach((s: any) => s.remove());
+        const sites = room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y) || [];
+        if (sites.some((s: any) => s.structureType === STRUCTURE_CONTAINER)) return;
+        sites.filter((s: any) => s.structureType === STRUCTURE_ROAD).forEach((s: any) => s.remove());
         if (typeof room.createConstructionSite == "function")
             room.createConstructionSite(x, y, STRUCTURE_CONTAINER);
     },
@@ -479,7 +479,7 @@ export const sourceMethods2: any = {
         let nearOtherRoad = false;
         for (let dx=-1; dx<=1; dx++) for (let dy=-1; dy<=1; dy++) {
             if (dx===0&&dy===0) continue;
-            const x=p.x+dx,y=p.y+dy;
+            const x=p.x+dx; const y=p.y+dy;
             const hasRoad=room.lookForAt(LOOK_STRUCTURES,x,y).some((s: any)=>s.structureType===STRUCTURE_ROAD)
                 || room.lookForAt(LOOK_CONSTRUCTION_SITES,x,y).some((s: any)=>s.structureType===STRUCTURE_ROAD);
             if (!hasRoad) continue;
@@ -499,7 +499,7 @@ export const sourceMethods2: any = {
         if (data.roadSiteBuildTick && Game.time - data.roadSiteBuildTick < srcConst.OUTER_ROAD_SITE_REFRESH) return;
         data.roadSiteBuildTick = Game.time;
         pro.ensureOuterRoadContainerSite(data, spawnRoom);
-        let path = pro.getOuterRoadPath(data);
+        const path = pro.getOuterRoadPath(data);
         if (!path || !path.length) return;
         if (data.roadSiteBatch) {
             // 房间失去视野不代表工地已完工；等重新见到它再确认。
@@ -511,13 +511,13 @@ export const sourceMethods2: any = {
         // 兼容旧版本遗留/其他矿点共用的工地，不拆也不叠加。
         if (pro.outerRoadSiteCount(data,true)>0) return;
         const created: any[] = [];
-        let roomSites: any = {};
+        const roomSites: any = {};
         const routeTiles = new Set(path.map((q: any) => q.roomName + ":" + q.x + ":" + q.y));
-        for (let p of path) {
+        for (const p of path) {
             if (created.length >= srcConst.OUTER_ROAD_SITE_BATCH) break;
             // 边界格不能盖路
-            if (p.x == 0 || p.x == 49 || p.y == 0 || p.y == 49) continue;
-            let room = Game.rooms[p.roomName];
+            if (p.x === 0 || p.x === 49 || p.y === 0 || p.y === 49) continue;
+            const room = Game.rooms[p.roomName];
             if (!room) break; // 不确定更近路段的状态，不跳过它往远处铺
             // 容器格（已建成/已立工地/路书预留）不铺路：road 只到它外侧 2 格。
             if (pro.outerRoadContainerTile(room, p.x, p.y)) continue;
@@ -557,20 +557,20 @@ export const sourceMethods2: any = {
     cleanupOuterRoadSites(data: any, spawnRoom: any) {
         if (data.roadSiteCleanupTick && Game.time - data.roadSiteCleanupTick < 250) return;
         data.roadSiteCleanupTick = Game.time;
-        let path = pro.getOuterRoadPath(data);
+        const path = pro.getOuterRoadPath(data);
         if (!path || !path.length) return;
-        let route: any = {};
-        let rooms: any = {};
+        const route: any = {};
+        const rooms: any = {};
         path.forEach((p: any) => {
             route[p.roomName + ":" + p.x + ":" + p.y] = true;
             rooms[p.roomName] = true;
         });
         // **兄弟矿点的路线也算「该在的路」**，不合并的话 src0 的清理会把 src1 的正规工地当垃圾拆掉。
-        let siblingMem = Memory.rooms[data.roomName] && Memory.rooms[data.roomName][pro.stationName];
+        const siblingMem = Memory.rooms[data.roomName] && Memory.rooms[data.roomName][pro.stationName];
         if (siblingMem) {
             _.values(siblingMem).forEach((s: any) => {
-                if (s && s.id != data.id && s.roadPathStr) {
-                    let p = pro.getOuterRoadPath(s);
+                if (s && s.id !== data.id && s.roadPathStr) {
+                    const p = pro.getOuterRoadPath(s);
                     if (p) p.forEach((q: any) => {
                         route[q.roomName + ":" + q.x + ":" + q.y] = true;
                         rooms[q.roomName] = true;
@@ -592,14 +592,14 @@ export const sourceMethods2: any = {
             }
         }
         Object.keys(rooms).forEach((roomName: any) => {
-            let room = Game.rooms[roomName];
+            const room = Game.rooms[roomName];
             if (!room) return;
             // 主房不能「一律不清理」：工地会永远占着每房 100 个配额，所以只清
             // 「路线外 + 蓝图外」这种明确的垃圾工地。
-            let isHome = roomName == spawnRoom.name;
-            let planned = isHome ? pro.blueprintWalkableSet(room) : null;
+            const isHome = roomName === spawnRoom.name;
+            const planned = isHome ? pro.blueprintWalkableSet(room) : null;
             room.find(FIND_MY_CONSTRUCTION_SITES)
-                .filter((site: any) => site.structureType == STRUCTURE_ROAD
+                .filter((site: any) => site.structureType === STRUCTURE_ROAD
                     && !route[roomName + ":" + site.pos.x + ":" + site.pos.y]
                     && (!isHome || !planned.has(site.pos.x + ":" + site.pos.y)))
                 .forEach((site: any) => site.remove());
@@ -613,8 +613,8 @@ export const sourceMethods2: any = {
         let best = 0;
         let bestDist = Infinity;
         for (let i = 0; i < roadPath.length; i++) {
-            let wp = roadPath[i];
-            let dist = wp.roomName == pos.roomName ? Math.max(Math.abs(wp.x - pos.x), Math.abs(wp.y - pos.y)) : 999;
+            const wp = roadPath[i];
+            const dist = wp.roomName === pos.roomName ? Math.max(Math.abs(wp.x - pos.x), Math.abs(wp.y - pos.y)) : 999;
             if (dist < bestDist) {
                 bestDist = dist;
                 best = i;
@@ -625,7 +625,7 @@ export const sourceMethods2: any = {
 
     /** 单位战斗数据：只算活体部件，按 boost 折算攻击/远程/治疗/硬度，并折算 TOUGH 的额外护甲。 */
     outerInvaderDuoStats(creep: any) {
-        let attack = 0, ranged = 0, heal = 0, toughness = 1, extraArmor = 0;
+        let attack = 0; let ranged = 0; let heal = 0; let toughness = 1; let extraArmor = 0;
         for (const part of creep.body || []) {
             if (part.hits <= 0) continue;
             const boost = global.BOOSTS?.[part.type]?.[part.boost];
@@ -644,13 +644,13 @@ export const sourceMethods2: any = {
     /** 有活体 ATTACK / RANGED_ATTACK 部件的 Invader 才算战斗威胁；拿不到 body 时保守按威胁处理。 */
     outerInvaderIsAggressive(creep: any) {
         if (!creep) return false;
-        if (creep.owner && creep.owner.username != "Invader") return false;
+        if (creep.owner && creep.owner.username !== "Invader") return false;
         if (typeof creep.getActiveBodyparts == "function") {
             return creep.getActiveBodyparts(ATTACK) > 0 || creep.getActiveBodyparts(RANGED_ATTACK) > 0;
         }
         // 拿不到 body 的情报不当作「无攻击性」，保守按威胁处理。
         if (!Array.isArray(creep.body)) return true;
         return creep.body.some((part: any) =>
-            part && part.hits !== 0 && (part.type == ATTACK || part.type == RANGED_ATTACK));
+            part && part.hits !== 0 && (part.type === ATTACK || part.type === RANGED_ATTACK));
     }
 };

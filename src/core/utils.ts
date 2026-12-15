@@ -29,14 +29,6 @@ const posCodeCharMap: { [code: string]: number } = {};
     }
 }());
 
-/** 从任意“带坐标”的对象里取 x/y：支持 {x,y} 与 [x,y] 两种形态。 */
-function readXY(value: any): XY | undefined {
-    if (!value) return undefined;
-    const pos = value.pos || value;
-    if (Array.isArray(pos)) return { x: pos[0], y: pos[1] };
-    return { x: pos.x, y: pos.y };
-}
-
 const UtilsApi = {
     /** 随机取数组中的一个元素（空数组返回 undefined）。 */
     randomGet(array: any[]): any {
@@ -58,10 +50,10 @@ const UtilsApi = {
     },
 
     /** encodePosArray 的逆运算。 */
-    decodePosArray(string: string): XY[] {
+    decodePosArray(encoded: string): XY[] {
         const out: XY[] = [];
-        for (let i = 0; i < string.length; i += 2) {
-            out.push({ x: posCodeCharMap[string[i]], y: posCodeCharMap[string[i + 1]] });
+        for (let i = 0; i < encoded.length; i += 2) {
+            out.push({ x: posCodeCharMap[encoded[i]], y: posCodeCharMap[encoded[i + 1]] });
         }
         return out;
     },

@@ -36,7 +36,7 @@ const local: { [roomName: string]: any } = {};
  * 替代多个 getter 对缓存里每个 id 逐个 Game.getObjectById。
  */
 function getRoomResolvedStructures(room: any): { [id: string]: any } {
-    if (room._structureResolvedTick == Game.time) return room._structureResolved;
+    if (room._structureResolvedTick === Game.time) return room._structureResolved;
     room._structureResolvedTick = Game.time;
     const map: { [id: string]: any } = room._structureResolved = {};
     room.getStructures().forEach((s: any) => { map[s.id] = s; });
@@ -46,10 +46,10 @@ function getRoomResolvedStructures(room: any): { [id: string]: any } {
 /** 重建某房间的建筑缓存。 */
 class Hub {
     [key: string]: any;
-    name: string;
-    mass_stores: Set<string>;
+    public name: string;
+    public mass_stores: Set<string>;
 
-    constructor(room: any) {
+    public constructor(room: any) {
         this.name = room.name;
 
         const data = _.groupBy(room.getStructures(), (s: any) => s.structureType);
@@ -85,7 +85,7 @@ class Hub {
 // 每个都白白调用 getObjectById。
 (Room.prototype as any).__proto__ = new Proxy({}, {
     get(cache, id) {
-        if (typeof id == "string" && id.length == 24) return Game.getObjectById(id);
+        if (typeof id == "string" && id.length === 24) return Game.getObjectById(id);
         return undefined;
     },
 });
@@ -161,7 +161,7 @@ Room.prototype.update = function (this: any, type?: string): void {
         if (additionalList.has(type)) {
             const objects = this.lookForAtArea(type, 1, 1, 49, 49, true);
             cache[type] = objects.length ? new Set(objects.map((o: any) => o[type].id)) : undefined;
-        } else if (type == "mass_stores") {
+        } else if (type === "mass_stores") {
             this.update(STRUCTURE_CONTAINER);
             this.update(STRUCTURE_FACTORY);
             cache.mass_stores = new Set();
@@ -172,7 +172,7 @@ Room.prototype.update = function (this: any, type?: string): void {
                 this[STRUCTURE_CONTAINER].forEach((cont: any) => cache.mass_stores.add(cont.id));
             }
         } else {
-            const objects = this.find(FIND_STRUCTURES, { filter: (s: any) => s.structureType == type });
+            const objects = this.find(FIND_STRUCTURES, { filter: (s: any) => s.structureType === type });
             if (objects.length) {
                 cache[type] = singleList.has(type) ? objects[0].id : new Set(objects.map((s: any) => s.id));
             } else {
@@ -226,18 +226,18 @@ Object.defineProperty(Room.prototype, "level", {
 for (const type of RESOURCES_ALL) {
     // 缓存必须按房间存放：只存一份 last_fetch_time/sum 时，同一 tick
     // 先读 A 房再读 B 房，B 会直接拿到 A 的数值。
-    const reduce_f = (temp_sum: number, s: any): number => temp_sum + s.store[type];
-    const room_sum_cache: { [roomName: string]: { time: number; sum: number } } = {};
+    const reduceSum = (sum: number, s: any): number => sum + s.store[type];
+    const roomSumCache: { [roomName: string]: { time: number; sum: number } } = {};
     Object.defineProperty(Room.prototype, type, {
         get(this: any) {
-            let entry = room_sum_cache[this.name];
-            if (!entry || entry.time != Game.time) {
-                entry = room_sum_cache[this.name] = { time: Game.time, sum: this.mass_stores.reduce(reduce_f, 0) };
+            let entry = roomSumCache[this.name];
+            if (!entry || entry.time !== Game.time) {
+                entry = roomSumCache[this.name] = { time: Game.time, sum: this.mass_stores.reduce(reduceSum, 0) };
             }
             return entry.sum;
         },
         set(this: any, amount: number) {
-            room_sum_cache[this.name] = { time: Game.time, sum: amount };
+            roomSumCache[this.name] = { time: Game.time, sum: amount };
         },
         enumerable: false,
         configurable: true,

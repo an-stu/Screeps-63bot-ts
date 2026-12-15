@@ -161,7 +161,8 @@ function planRepairs(s: any): any {
     // Allocate one worker to each active front before doubling up. Keep
     // current positions stable even when the two walls trade urgency.
     const needs = targets.map((job: any) => ({ job, need: Math.ceil((job.damage || job.exposure) * 1.1) }));
-    for (let pass = 0; pass < ready.length; pass++) for (const item of needs) {
+    let passes = ready.length;
+    while (passes-- > 0) for (const item of needs) {
         if (item.need <= 0) continue;
         const { wall } = item.job;
         const priority = (c: any): number => distance(c.pos, wall.pos) * 100 - workPower(c) / 100;

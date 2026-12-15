@@ -199,7 +199,7 @@ const pro: any = {
         Memory.claimOperations = Memory.claimOperations || {};
         const operation: any = Memory.claimOperations[cfg.roomName]
             = Memory.claimOperations[cfg.roomName] || { roomName: cfg.roomName, startedAt: Game.time, history: [] };
-        const changed = operation.state != state;
+        const changed = operation.state !== state;
         operation.state = state;
         operation.updatedAt = Game.time;
         operation.originShard = cfg.originShard;
@@ -214,11 +214,11 @@ const pro: any = {
     exec(): void {
         pro.migrateLegacyConfig();
         if ((global as any).isSaveCpu !== false && global.taskDispatchThrottle !== false
-            && Game.time % BUILD_INTERVAL != 0) return;
+            && Game.time % BUILD_INTERVAL !== 0) return;
         const builds = ensureBuildMap();
         Object.keys(builds).forEach((roomName: string) => {
             const cfg = builds[roomName];
-            if (!cfg || cfg.roomName != roomName) return;
+            if (!cfg || cfg.roomName !== roomName) return;
             pro.execRoom(cfg);
         });
         pro.recoverBootstrapConfigs(builds);
@@ -262,7 +262,7 @@ const pro: any = {
                 && armedHostiles(target)?.length === 0;
         }
         if (Game.shard.name !== cfg.originShard) return false;
-        const report = cfg.remote, age = now() - report?.observedAt;
+        const report = cfg.remote; const age = now() - report?.observedAt;
         if (!(age >= 0 && age <= 150000) || report.aidReady !== true
             || !Number.isInteger(report.aidWave) || !Array.isArray(report.members)) return false;
         const posted = report.members.filter((m: any) => m[4] === report.aidWave && m[3] === true && m[2] > 60);
@@ -345,8 +345,8 @@ const pro: any = {
             if (cfg.requireKeeperPost !== true || (recovery ? pro.localEconomyReady(room) : !sites.length)) {
                 pro.recordOperation(cfg, "COMPLETE", { mySpawns: spawns.length, level });
                 delete ensureBuildMap()[cfg.roomName];
-                if (Memory.crossShardBuild && (Memory.crossShardBuild.room == cfg.roomName
-                    || Memory.crossShardBuild.roomName == cfg.roomName)) delete Memory.crossShardBuild;
+                if (Memory.crossShardBuild && (Memory.crossShardBuild.room === cfg.roomName
+                    || Memory.crossShardBuild.roomName === cfg.roomName)) delete Memory.crossShardBuild;
                 return;
             }
         }
@@ -369,19 +369,19 @@ const pro: any = {
 
         let roomMemory = getRoomMemory(room);
         let sites = room.find(FIND_MY_CONSTRUCTION_SITES);
-        let hasSpawnSite = sites.some((site: any) => site.structureType == STRUCTURE_SPAWN_SITE);
+        let hasSpawnSite = sites.some((site: any) => site.structureType === STRUCTURE_SPAWN_SITE);
 
         if (!roomMemory.structMap?.[STRUCTURE_SPAWN_SITE]?.length && !hasSpawnSite) {
             if (!pro.ensureBlueprint(room, cfg)) return;
             roomMemory = getRoomMemory(room);
             sites = room.find(FIND_MY_CONSTRUCTION_SITES);
-            hasSpawnSite = sites.some((site: any) => site.structureType == STRUCTURE_SPAWN_SITE);
+            hasSpawnSite = sites.some((site: any) => site.structureType === STRUCTURE_SPAWN_SITE);
         }
         if (roomMemory.structMap && global.StrategyClaim
             && typeof StrategyClaim.ensureConstructionSites == "function") {
             try { StrategyClaim.ensureConstructionSites(room); } catch (e) { /* 下一趟再查 */ }
             sites = room.find(FIND_MY_CONSTRUCTION_SITES);
-            hasSpawnSite = sites.some((site: any) => site.structureType == STRUCTURE_SPAWN_SITE);
+            hasSpawnSite = sites.some((site: any) => site.structureType === STRUCTURE_SPAWN_SITE);
         }
 
         if (!hasSpawnSite) {
@@ -459,9 +459,9 @@ const pro: any = {
         if (preserve) cfg.pending = cfg.pending.filter((p: any) => p.state !== "REQUESTED" || p.deadline > timestamp);
         for (let index = cfg.pending.length - 1; index >= 0; index--) {
             const pending = cfg.pending[index];
-            if (pending.state == "REQUESTED" && pending.deadline <= timestamp) {
+            if (pending.state === "REQUESTED" && pending.deadline <= timestamp) {
                 pro.sendBuilderRequest(cfg, pending);
-            } else if (pending.state == "SPAWNING" && pending.deadline <= timestamp) {
+            } else if (pending.state === "SPAWNING" && pending.deadline <= timestamp) {
                 cfg.pending.splice(index, 1);
             }
         }
@@ -508,11 +508,11 @@ const pro: any = {
         Object.keys(Game.creeps || {}).forEach((name: string) => {
             const creep = Game.creeps[name] as any;
             const memory = (creep && creep.memory) || {};
-            if (memory.roomName != cfg.roomName
-                || (memory.role != BUILDER_ROLE && memory.crossShardBuildRoom != cfg.roomName)) return;
+            if (memory.roomName !== cfg.roomName
+                || (memory.role !== BUILDER_ROLE && memory.crossShardBuildRoom !== cfg.roomName)) return;
             let slotId = memory.crossShardBuildSlotId;
             if (!slotId && Array.isArray(memory.tasks)) {
-                const task = memory.tasks.find((item: any) => item && item.taskName == TASK_BUILD_ROOM && item.slotId);
+                const task = memory.tasks.find((item: any) => item && item.taskName === TASK_BUILD_ROOM && item.slotId);
                 if (task) slotId = task.slotId;
             }
             if (slotId) present[slotId] = true;
@@ -525,8 +525,8 @@ const pro: any = {
         return Object.keys(Game.creeps || {}).filter((name: string) => {
             const creep = Game.creeps[name] as any;
             const memory = (creep && creep.memory) || {};
-            return memory.roomName == roomName
-                && (memory.role == BUILDER_ROLE || memory.crossShardBuildRoom == roomName)
+            return memory.roomName === roomName
+                && (memory.role === BUILDER_ROLE || memory.crossShardBuildRoom === roomName)
                 && (!Number.isFinite((creep as any).ticksToLive) || (creep as any).ticksToLive > minimumTtl);
         }).length;
     },
@@ -586,8 +586,8 @@ const pro: any = {
     spawnCrossShardBuilder(data: any): boolean {
         if (!data || !data.requestId || !data.slotId || !validRoomName(data.spawnRoom)
             || !validRoomName(data.targetRoomName) || !Array.isArray(data.body)
-            || !data.body.length || !Array.isArray(data.tasks) || data.role != BUILDER_ROLE) return false;
-        if (data.originShard && data.originShard != Game.shard.name) return false;
+            || !data.body.length || !Array.isArray(data.tasks) || data.role !== BUILDER_ROLE) return false;
+        if (data.originShard && data.originShard !== Game.shard.name) return false;
         const receiptKey = String(data.targetShard || "") + ":" + String(data.slotId);
         const receipts = pro.cleanupSourceReceipts();
         if (receipts[receiptKey]) {
@@ -611,14 +611,14 @@ const pro: any = {
             && report?.open && report.rebuild && !report.routeBlocked && !report.flagConflict
             && now() - report.observedAt >= 0 && now() - report.observedAt <= 150000
             && Number.isInteger(guard.wave) && [0, 1, 2, 3].every((slot: number) => {
-                const c = Game.creeps[guard.roster?.[slot]?.name], t = c?.lastTask?.();
+                const c = Game.creeps[guard.roster?.[slot]?.name]; const t = c?.lastTask?.();
                 return (c?.ticksToLive ?? 0) > 500 && t?.taskName === "crossShardGarrison" && t.gateColumn
                     && t.roomName === data.targetRoomName && t.wave === guard.wave && t.slot === slot;
             });
         if (!preserve && !stage && (guard?.singleSquad || guard?.keeper || guard?.remote?.aidWave || data.tasks.some((t: any) => t.requireKeeperPost))
             && (guard?.targetShard !== data.targetShard || !pro.reliefReady(data.targetRoomName))) return false;
         const room: any = Game.rooms[data.spawnRoom];
-        if (!room || room.name != data.spawnRoom || !room.my || !room.find(FIND_MY_SPAWNS).length) return false;
+        if (!room || room.name !== data.spawnRoom || !room.my || !room.find(FIND_MY_SPAWNS).length) return false;
         // 用户政策（2026-11-18）：出兵房 RCL 必须 >4，否则只能产出小体型 builder
         // （大房容量才供得起 3000 的满配 48 部件）。返回 false 会按 TTL 重试。
         if (((room.controller && room.controller.level) || 0) <= 4) return false;
@@ -644,7 +644,7 @@ const pro: any = {
         if (room.spawnFailure) return false;
         const freeSpawns = room.find(FIND_MY_SPAWNS).filter((spawn: any) => !spawn.spawning
             && !(room.spawnedMap && room.spawnedMap[spawn.id])
-            && (room.level == 8 || !spawn.isActive || spawn.isActive()));
+            && (room.level === 8 || !spawn.isActive || spawn.isActive()));
         if (!freeSpawns.length) return false;
 
         const creepName = StationHive.trySpawn(room, data.targetRoomName, spawnBody, data.role, data.tasks);
@@ -743,13 +743,13 @@ const pro: any = {
         pro.migrateLegacyConfig();
         const cfg = ensureBuildMap()[data.roomName];
         if (!cfg || !Array.isArray(cfg.pending)) return true;
-        const pending = cfg.pending.find((item: any) => item.slotId == data.slotId);
+        const pending = cfg.pending.find((item: any) => item.slotId === data.slotId);
         if (!pending) return true;
         if (data.expired) {
-            if (pending.state != "SPAWNING" && pending.requestId == data.requestId) pending.deadline = now();
+            if (pending.state !== "SPAWNING" && pending.requestId === data.requestId) pending.deadline = now();
             return true;
         }
-        if (data.spawned && pending.state != "SPAWNING") {
+        if (data.spawned && pending.state !== "SPAWNING") {
             pending.state = "SPAWNING";
             pending.creepName = data.creepName;
             pending.acceptedAt = now();
@@ -767,14 +767,14 @@ const pro: any = {
     ensureSpawnSite(room: any): boolean {
         const cfg = ensureBuildMap()[room.name] || { roomName: room.name, pending: [] };
         let roomMemory = getRoomMemory(room);
-        let sites = room.find(FIND_MY_CONSTRUCTION_SITES);
-        if (sites.some((site: any) => site.structureType == STRUCTURE_SPAWN_SITE)) return true;
+        const sites = room.find(FIND_MY_CONSTRUCTION_SITES);
+        if (sites.some((site: any) => site.structureType === STRUCTURE_SPAWN_SITE)) return true;
         if (!roomMemory.structMap?.[STRUCTURE_SPAWN_SITE]?.length && !pro.ensureBlueprint(room, cfg)) return false;
         roomMemory = getRoomMemory(room);
         if (roomMemory.structMap && global.StrategyClaim && StrategyClaim.ensureConstructionSites) {
             try { StrategyClaim.ensureConstructionSites(room); } catch (e) { /* 下一趟重试 */ }
         }
-        return room.find(FIND_MY_CONSTRUCTION_SITES).some((site: any) => site.structureType == STRUCTURE_SPAWN_SITE);
+        return room.find(FIND_MY_CONSTRUCTION_SITES).some((site: any) => site.structureType === STRUCTURE_SPAWN_SITE);
     },
 };
 
@@ -790,7 +790,7 @@ function availableEnergyCaches(room: any): any[] {
     };
     if (typeof FIND_DROPPED_RESOURCES != "undefined") {
         room.find(FIND_DROPPED_RESOURCES).forEach((resource: any) => {
-            if (resource.resourceType == RESOURCE_ENERGY) add(resource, "drop", resource.amount);
+            if (resource.resourceType === RESOURCE_ENERGY) add(resource, "drop", resource.amount);
         });
     }
     if (typeof FIND_TOMBSTONES != "undefined") {
@@ -814,7 +814,7 @@ function availableEnergyCaches(room: any): any[] {
 
 // 满载搬运工必须能走出矿坑。卡住后改用原生新路径，并让载货援建爬先于来挖矿的移动。
 function builderStep(creep: any, target: any, range: number, task: any): void {
-    const p = creep.pos, key = p.x + 50 * p.y;
+    const p = creep.pos; const key = p.x + 50 * p.y;
     const last = task.step;
     const stuck = last?.tile === key && last.target === target.id && last.tick === Game.time - 1 && !creep.fatigue ? last.stuck + 1 : 0;
     task.step = { tile: key, target: target.id, tick: Game.time, stuck };
@@ -861,7 +861,7 @@ function chooseEnergyTarget(creep: any, room: any, task: any): any {
     // 即使上一 tick 钉住了快过期的残骸也要拒绝。把绕路成本与本地采集（含回程）相比。
     const harvest = (creep.getActiveBodyparts?.(WORK) || 0) * (global.HARVEST_POWER || 2);
     cached = cached.filter((entry: any) => {
-        const p = entry.object.pos, steps = Math.max(0, creep.pos.getRangeTo(p) - 1);
+        const p = entry.object.pos; const steps = Math.max(0, creep.pos.getRangeTo(p) - 1);
         if (steps === 0) return true;
         if (entry.object.ticksToDecay <= steps + 1 || creep.ticksToLive <= steps + 1) return false;
         if (!sources.length || !harvest) return true;
@@ -871,7 +871,7 @@ function chooseEnergyTarget(creep: any, room: any, task: any): any {
     });
     const candidates = cached.concat(sources);
     if (task && task.sourceId) {
-        const selected = candidates.find((entry: any) => entry.object.id == task.sourceId);
+        const selected = candidates.find((entry: any) => entry.object.id === task.sourceId);
         if (selected) return selected;
     }
     if (cached.length) {
@@ -882,16 +882,16 @@ function chooseEnergyTarget(creep: any, room: any, task: any): any {
     const assigned: any = {};
     Object.keys(Game.creeps || {}).forEach((name: string) => {
         const other = Game.creeps[name] as any;
-        if (other === creep || !other.memory || other.memory.roomName != room.name
-            || other.memory.role != BUILDER_ROLE) return;
+        if (other === creep || !other.memory || other.memory.roomName !== room.name
+            || other.memory.role !== BUILDER_ROLE) return;
         const tasks = other.memory.tasks || [];
-        const buildTask = tasks.find((item: any) => item && item.taskName == TASK_BUILD_ROOM);
+        const buildTask = tasks.find((item: any) => item && item.taskName === TASK_BUILD_ROOM);
         if (buildTask && buildTask.gathering !== false && buildTask.sourceId) assigned[buildTask.sourceId] = (assigned[buildTask.sourceId] || 0) + 1;
     });
     // 计入到实际工地的回程。看似近的矿点在墙后被挡住，可能耗掉剩余大半工作寿命。
     const site = global.StationWork?.recoverySite?.(room);
     const score = (entry: any): number => {
-        const src = entry.object, count = assigned[src.id] || 0;
+        const src = entry.object; const count = assigned[src.id] || 0;
         if (!site || !src.pos.findPathTo) return count * 100 + creep.pos.getRangeTo(src);
         const lengths = room._aidLengths ||= {};
         if (lengths[src.id] === undefined) {
@@ -912,12 +912,12 @@ function gatherBootstrapEnergy(creep: any, room: any, task: any): boolean {
     if (!target) return false;
     task.sourceId = target.object.id;
     let result: any;
-    if (target.kind == "drop") result = creep.pickup(target.object);
-    else if (target.kind == "store") result = creep.withdraw(target.object, RESOURCE_ENERGY);
+    if (target.kind === "drop") result = creep.pickup(target.object);
+    else if (target.kind === "store") result = creep.withdraw(target.object, RESOURCE_ENERGY);
     else result = creep.harvest(target.object);
-    if (result == ERR_NOT_IN_RANGE) builderStep(creep, target.object, 1, task);
+    if (result === ERR_NOT_IN_RANGE) builderStep(creep, target.object, 1, task);
     else if (result === OK) delete task.step;
-    return result == OK || result == ERR_NOT_IN_RANGE;
+    return result === OK || result === ERR_NOT_IN_RANGE;
 }
 
 /**
@@ -954,7 +954,7 @@ Creep.prototype.buildCrossShardRoom = function (this: any): void {
     if (task.slotId) this.memory.crossShardBuildSlotId = task.slotId;
 
     // 有 observer 视野 ≠ 爬已经在目标房
-    if (this.pos.roomName != roomName) {
+    if (this.pos.roomName !== roomName) {
         if (pro.holdRelief(this)) return;
         this.goTo(new RoomPosition(25, 25, roomName));
         return;
@@ -985,10 +985,10 @@ Creep.prototype.buildCrossShardRoom = function (this: any): void {
     // 优先 spawn 工地；已有 spawn 后按正常建造优先级施工（由 bootstrap/keeper-post
     // 策略决定是否继续施工）。在途核弹 5x5 内的工地等落地后再建，避免白费能量。
     const recovery = global.StationWork?.recoverySite?.(room);
-    const spawnSite = sites.filter((site: any) => site.structureType == STRUCTURE_SPAWN_SITE).sort(byRange)[0];
+    const spawnSite = sites.filter((site: any) => site.structureType === STRUCTURE_SPAWN_SITE).sort(byRange)[0];
     const buildPriority = (site: any): number => global.StationWork && typeof global.StationWork.buildSitePriority === "function"
         ? global.StationWork.buildSitePriority(site)
-        : (site.structureType == STRUCTURE_SPAWN ? 0 : 1);
+        : (site.structureType === STRUCTURE_SPAWN ? 0 : 1);
     let buildSite = recovery;
     if (!buildSite) {
         buildSite = spawns.length
@@ -999,15 +999,15 @@ Creep.prototype.buildCrossShardRoom = function (this: any): void {
     const controllerUrgent = controllerUpgradeDue(controller, level);
 
     // 空手开始采集后要装满再走：一次 harvest 只有 12 能量，立刻转施工会把寿命耗在往返上。
-    let energy = this.store[RESOURCE_ENERGY] || 0;
-    if (energy == 0) task.gathering = true;
+    const energy = this.store[RESOURCE_ENERGY] || 0;
+    if (energy === 0) task.gathering = true;
     // 给回程和至少一次施工动作留够寿命。
     if (energy > 0 && task.gathering && recovery && this.ticksToLive <= this.pos.getRangeTo(recovery) * 2 + 12)
         task.gathering = false;
     if (task.gathering && !(controllerUrgent && energy > 0)) {
         if (this.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
             const gathering = gatherBootstrapEnergy(this, room, task);
-            if (gathering || energy == 0) return;
+            if (gathering || energy === 0) return;
         }
         // 满了或暂时没得采：用手上的货，不要无限等枯竭的源
         task.gathering = false;
@@ -1017,7 +1017,7 @@ Creep.prototype.buildCrossShardRoom = function (this: any): void {
     // 降级保护只在剩余降级时间低于满值的 3/4 时升级；其余时间正常修建。
     if (controllerUrgent && energy > 0 && controller && !controller.upgradeBlocked) {
         const result = this.upgradeController(controller);
-        if (result == ERR_NOT_IN_RANGE) this.moveTo(controller, { range: 3, reusePath: 20 });
+        if (result === ERR_NOT_IN_RANGE) this.moveTo(controller, { range: 3, reusePath: 20 });
         return;
     }
     if (energy > 0) {
@@ -1028,11 +1028,11 @@ Creep.prototype.buildCrossShardRoom = function (this: any): void {
         }
         // 优先填满 Hive：保证 invader 来时 spawn 有能量产防守爬
         const hiveTarget = room.find(FIND_STRUCTURES)
-            .filter((s: any) => (s.structureType == STRUCTURE_SPAWN || s.structureType == STRUCTURE_EXTENSION)
+            .filter((s: any) => (s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_EXTENSION)
                 && s.store && s.store.getFreeCapacity(RESOURCE_ENERGY) > 0)
             .sort(byRange)[0];
         if (hiveTarget) {
-            if (this.transfer(hiveTarget, RESOURCE_ENERGY) == ERR_NOT_IN_RANGE) builderStep(this, hiveTarget, 1, task);
+            if (this.transfer(hiveTarget, RESOURCE_ENERGY) === ERR_NOT_IN_RANGE) builderStep(this, hiveTarget, 1, task);
             return;
         }
         // RCL1 的蓝图会持续补道路工地：关键工地完成后留一只援建爬升 RCL2，
@@ -1041,12 +1041,12 @@ Creep.prototype.buildCrossShardRoom = function (this: any): void {
             && sites.length && sites.every((site: any) => site.structureType === STRUCTURE_ROAD)
             && isRoadBootstrapUpgrader(this, room);
         if (buildSite && !roadUpgrade) {
-            if (this.build(buildSite) == ERR_NOT_IN_RANGE) builderStep(this, buildSite, 3, task);
+            if (this.build(buildSite) === ERR_NOT_IN_RANGE) builderStep(this, buildSite, 3, task);
             return;
         }
         if (controller && !controller.upgradeBlocked && (controllerUrgent || roadUpgrade)) {
             const result = this.upgradeController(controller);
-            if (result == ERR_NOT_IN_RANGE) this.moveTo(controller, { range: 3, reusePath: 20 });
+            if (result === ERR_NOT_IN_RANGE) this.moveTo(controller, { range: 3, reusePath: 20 });
             return;
         }
         return;

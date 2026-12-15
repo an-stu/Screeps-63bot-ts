@@ -25,7 +25,7 @@ const OPTIONAL_CPU_OFFSETS = { marketAutoBuy: 19, autoPlanner: 7, visual: 3 };
 const POWER_CREEP_TICK_INTERVAL = 1;
 
 function shouldRunPowerCreeps(): boolean {
-    return Game.time % POWER_CREEP_TICK_INTERVAL == 0;
+    return Game.time % POWER_CREEP_TICK_INTERVAL === 0;
 }
 
 function isShard3OptionalCpuPauseActive(): boolean {
@@ -138,7 +138,7 @@ function executeWakeTasks(): void {
     const wakeTasks: any = global.WAKE_TASK;
     for (const name in wakeTasks) {
         const wakeTask = wakeTasks[name];
-        if (wakeTask.sleep > 1 && Game.time % wakeTask.sleep != 0) continue;
+        if (wakeTask.sleep > 1 && Game.time % wakeTask.sleep !== 0) continue;
         if (!wakeTask.tryTime || !wakeTask.task || wakeTask.tryTime < 0) {
             delete wakeTasks[name];
             continue;
@@ -147,7 +147,7 @@ function executeWakeTasks(): void {
             const result = wakeTask.task(wakeTask);
             Logger.log("Core", name, result);
             if (result) wakeTask.tryTime--;
-            if (result == "done") delete wakeTasks[name];
+            if (result === "done") delete wakeTasks[name];
         }, name);
     }
 }
@@ -164,7 +164,7 @@ function updateCodeHealth(): void {
         Memory.codeHealth = Memory.codeHealth || {};
         Memory.codeHealth.phases = game._coreCpuProfile;
     }
-    if (Game.time % 20 != 0) return;
+    if (Game.time % 20 !== 0) return;
     const previousHealth: any = Memory.codeHealth || {};
     // 只保留最新的失败信息，且 5000 tick 后自动清掉，避免序列化的错误栈无限长大
     if (previousHealth.lastErrorTick && Game.time - previousHealth.lastErrorTick > 5000) {
@@ -174,7 +174,7 @@ function updateCodeHealth(): void {
     }
     let missingTaskHandlers = previousHealth.missingTaskHandlers || {};
     // 纯诊断扫描：100 tick 的粒度足够发现部署后缺模块的问题
-    if (Game.time % 100 == 0) {
+    if (Game.time % 100 === 0) {
         missingTaskHandlers = {};
         const objects = getTickObjects();
         const units = objects.creeps.concat(objects.powerCreeps.filter((e: any) => e.ticksToLive));
@@ -228,7 +228,7 @@ const pro: any = {
         MIN_CPU = isSaveCpu && (!!Memory.mincpu || (MIN_CPU ? Game.cpu.bucket < 2400 : Game.cpu.bucket < 2000));
         // 每 tick 重读开关，修改 Memory.taskDispatchThrottle 后下一 tick 生效
         taskDispatchThrottle = isSaveCpu && Memory.taskDispatchThrottle !== false;
-        if (MIN_CPU && Game.time % 100 == 0) Logger.log("Core", "warning : min cpu on");
+        if (MIN_CPU && Game.time % 100 === 0) Logger.log("Core", "warning : min cpu on");
         const objects = getTickObjects();
         if (global.StationDefense && typeof StationDefense.prepareNukeEvacuation === "function") {
             (Game as any)._nukeEvacuationSweep = StationDefense.prepareNukeEvacuation(objects.rooms);
@@ -486,8 +486,8 @@ global.WAKE_TASK = {};
 global.main = pro;
 
 // 跨 tick 复用 Memory 引用：RawMemory 每 tick 重新解析整份 Memory，缓存一份可省
-let _global_memory: any = undefined;
-let _global_memory_tick = -1;
+let globalMemoryCache: any;
+let globalMemoryTick = -1;
 
 /**
  * 每 tick 主循环（Screeps 引擎入口）。
@@ -496,14 +496,14 @@ function mainLoop(): void {
     const game: any = Game;
     const globalAny: any = global;
     // Memory 引用复用：上一 tick 连续时直接把缓存的解析结果塞回 RawMemory
-    if (_global_memory && _global_memory_tick + 1 == Game.time) {
+    if (globalMemoryCache && globalMemoryTick + 1 === Game.time) {
         delete globalAny.Memory;
-        globalAny.Memory = _global_memory;
+        globalAny.Memory = globalMemoryCache;
         (RawMemory as any)._parsed = globalAny.Memory;
     } else {
-        _global_memory = globalAny.Memory;
+        globalMemoryCache = globalAny.Memory;
     }
-    _global_memory_tick = Game.time;
+    globalMemoryTick = Game.time;
 
     if (!global.WHO_AM_I) {
         const myRoom = getTickObjects().rooms.find((e: any) => e.my);
@@ -536,7 +536,7 @@ function mainLoop(): void {
         HelperCpuUsed.recordProfile(game._coreCpuProfile);
     }
 
-    if (Game.time % 300 == 0) Logger.log("Core", LOCAL_SHARD_NAME + " bucket : " + Game.cpu.bucket);
+    if (Game.time % 300 === 0) Logger.log("Core", LOCAL_SHARD_NAME + " bucket : " + Game.cpu.bucket);
     executeWakeTasks();
     HelperError.throwAllError();
     HelperCpuUsed.exec();

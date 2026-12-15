@@ -12,15 +12,15 @@
 
 /** 判定某个结构是否属于「该清理的他人建筑」（storage/terminal 按存量与 RCL 豁免）。 */
 function isClaimCleanupTarget(room: any, structure: any): boolean {
-    if (!structure.hits || structure.structureType == STRUCTURE_CONTROLLER || structure.my) return false;
+    if (!structure.hits || structure.structureType === STRUCTURE_CONTROLLER || structure.my) return false;
     // 别人的存储类建筑先留着（用户 2026-10-21）：本房还建不了 storage（RCL<4）
     // 或里面还有东西 ⇒ 留着；否则才拆。terminal 同理（有货就留）。
-    if (structure.structureType == STRUCTURE_STORAGE) {
+    if (structure.structureType === STRUCTURE_STORAGE) {
         const hasGoods = structure.store && structure.store.getUsedCapacity() > 0;
         const canBuildOwn = room.controller && room.controller.level >= 4;
         if (hasGoods || !canBuildOwn) return false;
     }
-    if (structure.structureType == STRUCTURE_TERMINAL) {
+    if (structure.structureType === STRUCTURE_TERMINAL) {
         const hasGoods = structure.store && structure.store.getUsedCapacity() > 0;
         if (hasGoods) return false;
     }
@@ -45,7 +45,7 @@ function passage(room: any): string {
  * 观测确认是他人预定（reserved）时才允许穿越。返回 `{}` 表示此出兵房不可用。
  */
 function claimCorridor(flag: any, home: any): any {
-    const target = flag.pos.roomName, avoid = BetterMove.getAvoidRoomsMap();
+    const target = flag.pos.roomName; const avoid = BetterMove.getAvoidRoomsMap();
     if (avoid[target] && !Game.rooms[target]?.my) return {};
     const observed = flag.memory.claimPassages = flag.memory.claimPassages || {};
     let pending: string | undefined;
@@ -78,7 +78,7 @@ function claimCorridor(flag: any, home: any): any {
 
 /** 沿任务里冻结的走廊逐房寻路并移动一格（只在当前房重建 steps）。 */
 function routeStep(creep: any, task: any, goal: any): boolean {
-    const p = creep.pos, key = p.x * 50 + p.y;
+    const p = creep.pos; const key = p.x * 50 + p.y;
     if (task.here !== p.roomName) {
         task.here = p.roomName;
         delete task.steps;
@@ -142,14 +142,14 @@ function aidPlan(room: any): any {
 
 /** claimRoute 任务的执行器：侦察/占领共用，按旗标去重并记录走廊观测。 */
 function travelClaim(creep: any): any {
-    const t = creep.lastTask(), flag = Game.flags[t.id];
+    const t = creep.lastTask(); const flag = Game.flags[t.id];
     if (t.aid && creep.room.name === t.roomName && creep.room.controller?.my) {
         creep.popTask();
         return;
     }
     if (!flag || flag.pos.roomName !== t.roomName) return creep.suicide();
-    const room = creep.room, ctrl = room.controller, name = room.name;
-    const atTarget = name === t.roomName, state = passage(room);
+    const room = creep.room; const ctrl = room.controller; const name = room.name;
+    const atTarget = name === t.roomName; const state = passage(room);
     if (!atTarget && !room.my && state === "reserved") {
         flag.memory.claimPassages = flag.memory.claimPassages || {};
         flag.memory.claimPassages[name] = { tick: Game.time, state };
@@ -179,7 +179,7 @@ function travelClaim(creep: any): any {
         return fail("BLOCKED_CLAIM_PASSAGE");
     const next = t.route[t.route.indexOf(name) + 1];
     if (next && !Game.rooms[next]?.my && BetterMove.getAvoidRoomsMap()[next]) {
-        const visible = Game.rooms[next], seen = flag.memory.claimPassages?.[next];
+        const visible = Game.rooms[next]; const seen = flag.memory.claimPassages?.[next];
         if (visible) {
             const actual = passage(visible);
             flag.memory.claimPassages = flag.memory.claimPassages || {};
@@ -346,7 +346,7 @@ const pro: any = {
                 startedAt: Game.time,
                 history: [],
             };
-        const changed = operation.state != state;
+        const changed = operation.state !== state;
         operation.state = state;
         operation.updatedAt = Game.time;
         operation.spawnRoom = flag.memory.spawnRoom;
@@ -356,7 +356,7 @@ const pro: any = {
             operation.history.push({ tick: Game.time, state });
             if (operation.history.length > 40) operation.history.shift();
             if (global.Logger && state !== "PLANNER_FAILED") {
-                if (state.indexOf("BLOCKED_") == 0) Logger.warning("Claim", flag.pos.roomName, state);
+                if (state.indexOf("BLOCKED_") === 0) Logger.warning("Claim", flag.pos.roomName, state);
                 else Logger.info("Claim", flag.pos.roomName, state);
             }
         }
@@ -384,7 +384,7 @@ const pro: any = {
         let count = 0;
         room.find(FIND_STRUCTURES).forEach((structure: any) => {
             if (!isClaimCleanupTarget(room, structure)) return;
-            if (structure.destroy() == OK) count++;
+            if (structure.destroy() === OK) count++;
         });
         return count;
     },
@@ -404,13 +404,13 @@ const pro: any = {
                 if (!spawnPosition) continue;
                 const position = new RoomPosition(spawnPosition.x, spawnPosition.y, room.name);
                 const existingSite = position.lookFor(LOOK_CONSTRUCTION_SITES)
-                    .some((site: any) => site.my && site.structureType == STRUCTURE_SPAWN);
+                    .some((site: any) => site.my && site.structureType === STRUCTURE_SPAWN);
                 const blockingStructure = position.lookFor(LOOK_STRUCTURES)
-                    .some((structure: any) => structure.structureType != STRUCTURE_ROAD
-                        && structure.structureType != STRUCTURE_RAMPART);
+                    .some((structure: any) => structure.structureType !== STRUCTURE_ROAD
+                        && structure.structureType !== STRUCTURE_RAMPART);
                 if (existingSite || blockingStructure) continue;
                 result.createResult = position.createConstructionSite(STRUCTURE_SPAWN);
-                result.spawnSite = result.createResult == OK;
+                result.spawnSite = result.createResult === OK;
                 result.spawnPosition = { x: spawnPosition.x, y: spawnPosition.y };
             }
         }
@@ -426,14 +426,14 @@ const pro: any = {
             const targetRoom = Game.rooms[flag.pos.roomName];
             // 观测可见性记账已迁到 Memory.observerWatch（p = priorityVisibleTick）
             const watch = Memory.observerWatch && Memory.observerWatch[flag.pos.roomName];
-            const priorityVisionTick = targetRoom && watch && watch.p == Game.time;
+            const priorityVisionTick = targetRoom && watch && watch.p === Game.time;
             const passageVision = flag.memory.claimWatch && Game.rooms[flag.memory.claimWatch];
             if (passageVision) {
                 flag.memory.claimPassages = flag.memory.claimPassages || {};
                 flag.memory.claimPassages[passageVision.name] = { tick: Game.time, state: passage(passageVision) };
                 delete flag.memory.claimWatch;
             }
-            if (global.taskDispatchThrottle !== false && Game.time % 3 != 0 && !priorityVisionTick && !passageVision) return;
+            if (global.taskDispatchThrottle !== false && Game.time % 3 !== 0 && !priorityVisionTick && !passageVision) return;
             if (!targetRoom && global.StationObserver && isCpuFeatureEnabled("observer")) {
                 flag.memory.observerRoom = StationObserver.requestRoom(flag.pos.roomName, flag.memory.observerRoom)
                     || flag.memory.observerRoom;
@@ -489,7 +489,7 @@ const pro: any = {
                 if (Game.rooms[flag.getRoomName()] && Game.rooms[flag.getRoomName()].my) spawnRoom = Game.rooms[flag.getRoomName()];
                 const scouter = spawnRoom.creeps("scouter", false).filter((e: any) => {
                     const task = e.headTask();
-                    return task && task.roomName == flag.pos.roomName;
+                    return task && task.roomName === flag.pos.roomName;
                 }).head();
                 if (!scouter) {
                     const tasks = [UtilsTask.taskOutView(flag.id, flag.pos.roomName, undefined, undefined, "scouterToRoom")];
@@ -511,7 +511,7 @@ const pro: any = {
                 // 按任务 id 全局找一次即可。
                 const claimer = (Object.values(Game.creeps) as any[]).find((e: any) => {
                     const task = e.headTask && e.headTask();
-                    return task && task.taskName === "claimRoom" && task.id == flag.name;
+                    return task && task.taskName === "claimRoom" && task.id === flag.name;
                 });
                 if (!claimer) {
                     const task = [UtilsTask.taskFlag(flag, "claimRoom")];

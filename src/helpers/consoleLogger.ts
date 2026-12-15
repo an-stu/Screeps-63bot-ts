@@ -75,7 +75,7 @@ function getResourcePattern(): RegExp {
 function colorizeNumbers(escapedText: string, priceContext: boolean): string {
     const color = priceContext ? PRICE_COLOR : NUMBER_COLOR;
     return escapedText.replace(/(^|[^A-Za-z0-9_])(-?\d+(?:\.\d+)?)(?=$|[^A-Za-z0-9_])/g,
-        (match, prefix, number) => `${prefix}<span style="color:${color};font-weight:600">${number}</span>`);
+        (match, prefix, num) => `${prefix}<span style="color:${color};font-weight:600">${num}</span>`);
 }
 
 /** 给已知资源名着色（RES_COLOR_MAP 可由业务模块覆盖）。 */
@@ -109,7 +109,7 @@ function emit(level: LogLevel, tag: string, args: any[]): void {
         ORIGINAL_CONSOLE_LOG(`[${definition.label}]`, tag, text);
         return;
     }
-    const priceContext = PRICE_HINT.test(text) || tag == "Market" || tag == "Price";
+    const priceContext = PRICE_HINT.test(text) || tag === "Market" || tag === "Price";
     const body = colorizeResources(colorizeNumbers(escapeHtml(text), priceContext)).replace(/\n/g, "<br>");
     const levelTag = padHtml(`[${definition.label}]`, LEVEL_WIDTH);
     const moduleTag = padHtml(`[${tag}]`, MODULE_WIDTH);

@@ -36,16 +36,16 @@ global.tradePathData = tradePathData;
 
 /** 本分片「稀缺 → 需要别人送来」的资源名单（先取这批）。 */
 let resList: string[] | null = null;
-if (Game.shard.name == "shard0") resList = ["power", "H", "alloy"];
-if (Game.shard.name == "shard1") resList = ["H", "reductant"];
-if (Game.shard.name == "shard2") resList = ["machine"];
-if (Game.shard.name == "shard3") resList = ["power", "H", "condensate"];
+if (Game.shard.name === "shard0") resList = ["power", "H", "alloy"];
+if (Game.shard.name === "shard1") resList = ["H", "reductant"];
+if (Game.shard.name === "shard2") resList = ["machine"];
+if (Game.shard.name === "shard3") resList = ["power", "H", "condensate"];
 /** 本分片「富余 → 可以送出去」的资源名单（后取，避免把稀缺品塞给别人）。 */
 let resList2: string[] | null = null;
-if (Game.shard.name == "shard0") resList2 = ["L", "Z", "U", "K", "O"];
-if (Game.shard.name == "shard1") resList2 = ["O", "H", "L"];
-if (Game.shard.name == "shard2") resList2 = ["machine"];
-if (Game.shard.name == "shard3") resList2 = ["K", "U"];
+if (Game.shard.name === "shard0") resList2 = ["L", "Z", "U", "K", "O"];
+if (Game.shard.name === "shard1") resList2 = ["O", "H", "L"];
+if (Game.shard.name === "shard2") resList2 = ["machine"];
+if (Game.shard.name === "shard3") resList2 = ["K", "U"];
 
 /** 沿 portal 链逐段走：到 portal 就提交 cross-shard 记忆再穿过去。 */
 Creep.prototype.moveCrossShardByRoomName = function (this: any): void {
@@ -55,19 +55,19 @@ Creep.prototype.moveCrossShardByRoomName = function (this: any): void {
     // 走到哪一段就同步 index（支持从链中间恢复）
     for (let i = 0; i < path.length; i++) {
         const e = path[i];
-        if (e.roomName == this.pos.roomName && e.shard == Game.shard.name) task.index = i;
+        if (e.roomName === this.pos.roomName && e.shard === Game.shard.name) task.index = i;
     }
     const current = path[task.index];
-    if (task.index == path.length) return this.popTask().execLastTask();
+    if (task.index === path.length) return this.popTask().execLastTask();
 
     let pos = new RoomPosition(25, 25, current.roomName);
-    if (this.pos.roomName == current.roomName) {
+    if (this.pos.roomName === current.roomName) {
         const cacheKey = current.roomName + ":" + current.toShard + ":" + (current.toRoomName || "");
         let cached = PORTAL_CACHE[cacheKey];
         if (!cached || !cached.found) {
-            const tmp: any = this.room.find(FIND_STRUCTURES).find((e: any) => e.structureType == STRUCTURE_PORTAL
-                && e.destination.shard == current.toShard
-                && (!current.toRoomName || e.destination.room == current.toRoomName));
+            const tmp: any = this.room.find(FIND_STRUCTURES).find((e: any) => e.structureType === STRUCTURE_PORTAL
+                && e.destination.shard === current.toShard
+                && (!current.toRoomName || e.destination.room === current.toRoomName));
             PORTAL_CACHE[cacheKey] = { found: !!tmp, x: tmp ? tmp.pos.x : 25, y: tmp ? tmp.pos.y : 25 };
             if (!tmp) Logger.log("TradeXShard", this.name + " moveCrossShardByRoomName path error : " + JSON.stringify(current));
             cached = PORTAL_CACHE[cacheKey];
@@ -75,7 +75,7 @@ Creep.prototype.moveCrossShardByRoomName = function (this: any): void {
         if (cached.found) pos = new RoomPosition(cached.x, cached.y, current.roomName);
     }
     if (pos.isNearTo(this)) {
-        const portal: any = pos.lookFor(LOOK_STRUCTURES).filter((e: any) => e.structureType == STRUCTURE_PORTAL).head();
+        const portal: any = pos.lookFor(LOOK_STRUCTURES).filter((e: any) => e.structureType === STRUCTURE_PORTAL).head();
         if (portal) task.index += 1;
         // 跨 shard 传送门前先把记忆投递过去（先交换记忆再走路，防止 CPU 用完）
         if (portal && portal.destination && portal.destination.shard) {
@@ -98,7 +98,7 @@ Creep.prototype.tradeCarryFull = function (this: any): void {
 /** 跨片搬运主逻辑：走到对应分片、按库存差决定装载方向、寿命不足则回收。 */
 Creep.prototype.tradeResourceCrossShard = function (this: any): void {
     const task = this.lastTask();
-    const data = task.dataList.find((e: any) => e.shard == Game.shard.name);
+    const data = task.dataList.find((e: any) => e.shard === Game.shard.name);
     if (!data) throw Error("trade shard error : " + Game.shard.name + " " + JSON.stringify(task.dataList));
     const targetRoom = Game.rooms[data.roomName];
     if (!targetRoom || !targetRoom.my) throw Error("trade shard error : " + data.roomName + "not yours");
@@ -130,8 +130,8 @@ const pro: any = {
 
     /** 按旗派 crossTrade 爬（每 3 tick 一次，本房没有搬运爬时不派）。 */
     execSpawn(flag: any, dataList: any[]): void {
-        if ((Game.time + flag.room.hashCode()) % 3 != 0) return;
-        if (flag.room.creeps("carrier").length == 0) return; // 没有搬运的时候不生爬了
+        if ((Game.time + flag.room.hashCode()) % 3 !== 0) return;
+        if (flag.room.creeps("carrier").length === 0) return; // 没有搬运的时候不生爬了
         if ((flag.memory.spawnTime || 0) < Game.time) {
             const task = [
                 UtilsTask.taskFlag(flag, "tradeResourceCrossShard", undefined, { dataList }),
@@ -146,7 +146,7 @@ const pro: any = {
         if (!Memory.trade) Memory.trade = {};
         (Object.values(Memory.trade) as any[]).map((e: any) => { if (!e.lastTime) e.lastTime = Game.time; });
         // 每 1000 tick 广播一次本片库存与价格，供其它分片算差价
-        if (Game.time % 1000 == 17 && typeof InterShardMemory != "undefined" && Game.shard.name.startsWith("shard")) {
+        if (Game.time % 1000 === 17 && typeof InterShardMemory != "undefined" && Game.shard.name.startsWith("shard")) {
             const all: any = {};
             const addStore = (store: any, b: any): any => {
                 for (const v in b) if (b[v] > 0) store[v] = (store[v] || 0) + b[v];

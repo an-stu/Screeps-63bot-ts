@@ -17,7 +17,7 @@ PowerCreep.prototype.renewFlagRoom = function (this: any): void {
     if (room && room.my && room.powerSpawn) {
         if (!this.pos.isNearTo(room.powerSpawn)) {
             this.moveTo(room.powerSpawn);
-        } else if (OK == this.renew(room.powerSpawn)) {
+        } else if (OK === this.renew(room.powerSpawn)) {
             this.popTask();
         }
     }
@@ -51,14 +51,14 @@ PowerCreep.prototype.powerCreepAttacker = function (this: any): void {
     if (!flag) {
         return this.popTask();
     }
-    if (room.my && room.powerSpawn && flag.pos.roomName == room.name) {
+    if (room.my && room.powerSpawn && flag.pos.roomName === room.name) {
         if (this.ticksToLive + PC_RENEW_MARGIN < POWER_CREEP_LIFE_TIME) {
             this.addTask([UtilsTask.taskData("renewFlagRoom")]);
         } else if (this.store.getFreeCapacity(RESOURCE_OPS) > 0) {
             this.addTask([UtilsTask.taskData("getRoomFullOps")]);
         }
     }
-    if (flag.pos.roomName != room.name || !this.room.my) {
+    if (flag.pos.roomName !== room.name || !this.room.my) {
         this.moveTo(flag);
         this.memory.dontPullMe = true;
     } else {
@@ -68,29 +68,29 @@ PowerCreep.prototype.powerCreepAttacker = function (this: any): void {
         this.enableRoom(room.controller);
     }
     const dropRes = this.pos.findInRange(FIND_DROPPED_RESOURCES, 1)
-        .filter((e: any) => e.resourceType == RESOURCE_OPS).head();
+        .filter((e: any) => e.resourceType === RESOURCE_OPS).head();
     if (dropRes && this.pos.isNearTo(dropRes)) {
         this.pickup(dropRes);
     }
 
-    if (!room.my && flag.pos.roomName == room.name) {
+    if (!room.my && flag.pos.roomName === room.name) {
         // 优先打断正在孵化的 spawn（每个 spawn 每 tick 只用一次）
         if (this.powers[PWR_DISRUPT_SPAWN] && !this.powers[PWR_DISRUPT_SPAWN].cooldown) {
             const spawn: any = room.find(FIND_STRUCTURES, {
-                filter: (e: any) => e.structureType == STRUCTURE_SPAWN && e.spawning && !e._used,
-            }).find((e: any) => !e.effects || !e.effects.find((f: any) => f.power == PWR_DISRUPT_SPAWN));
+                filter: (e: any) => e.structureType === STRUCTURE_SPAWN && e.spawning && !e._used,
+            }).find((e: any) => !e.effects || !e.effects.find((f: any) => f.power === PWR_DISRUPT_SPAWN));
             if (spawn && this.pos.inRangeTo(spawn, 20)) {
-                if (this.usePower(PWR_DISRUPT_SPAWN, spawn) == OK) spawn._used = true;
+                if (this.usePower(PWR_DISRUPT_SPAWN, spawn) === OK) spawn._used = true;
                 return;
             }
         }
         // 再打断有能量且未被干扰的塔
         if (this.powers[PWR_DISRUPT_TOWER]) {
             const tower: any = room.find(FIND_STRUCTURES, {
-                filter: (e: any) => e.structureType == STRUCTURE_TOWER && e.store[RESOURCE_ENERGY] >= 10 && !e._used,
-            }).find((e: any) => !e.effects || !e.effects.find((f: any) => f.power == PWR_DISRUPT_TOWER));
+                filter: (e: any) => e.structureType === STRUCTURE_TOWER && e.store[RESOURCE_ENERGY] >= 10 && !e._used,
+            }).find((e: any) => !e.effects || !e.effects.find((f: any) => f.power === PWR_DISRUPT_TOWER));
             if (tower) {
-                if (this.usePower(PWR_DISRUPT_TOWER, tower) == OK) tower._used = true;
+                if (this.usePower(PWR_DISRUPT_TOWER, tower) === OK) tower._used = true;
                 return;
             }
         }
@@ -119,7 +119,7 @@ Creep.prototype.healerPowerCreep = function (this: any): void {
     if (this.pos.isBorder()) {
         this.moveOuterBorder(flag);
     }
-    const healPowerCreep = this.pos.findInRange(FIND_MY_POWER_CREEPS, 1).find((e: any) => e.hits != e.hitsMax);
+    const healPowerCreep = this.pos.findInRange(FIND_MY_POWER_CREEPS, 1).find((e: any) => e.hits !== e.hitsMax);
     if (healPowerCreep) {
         this.heal(healPowerCreep);
     }
@@ -150,8 +150,8 @@ Creep.prototype.opsCarrier = function (this: any): void {
         }
         if (this.store.isEmpty()) {
             const dropRes: any = this.pos.findInRange(FIND_DROPPED_RESOURCES, 50)
-                .filter((e: any) => e.resourceType == RESOURCE_OPS).head();
-            if (dropRes && this.pickup(dropRes) == ERR_NOT_IN_RANGE) {
+                .filter((e: any) => e.resourceType === RESOURCE_OPS).head();
+            if (dropRes && this.pickup(dropRes) === ERR_NOT_IN_RANGE) {
                 this.moveTo(dropRes);
             }
         }
@@ -171,7 +171,7 @@ Creep.prototype.disableController = function (this: any): void {
     const flag: any = Game.flags[task.id];
     this.moveto(flag);
     if (!this.room.my) {
-        if (this.attackController(this.room.controller) != OK) this.heal(this);
+        if (this.attackController(this.room.controller) !== OK) this.heal(this);
         else flag.memory.spawnTime = Game.time + 430 - this.body.length * 3;
     }
 };
@@ -179,22 +179,22 @@ Creep.prototype.disableController = function (this: any): void {
 const pro: any = {
     healerBody: (): any[] => ManagerCreeps.calcBodyPart([[TOUGH, 11], [MOVE, 9], [HEAL, 29], [MOVE, 1]]),
     healerBoost: (): any => ({
-        [BOOST_RES["damage"][2]]: 30 * 11,
-        [BOOST_RES["fatigue"][2]]: 30 * 10,
-        [BOOST_RES["heal"][2]]: 30 * 29,
+        [BOOST_RES.damage[2]]: 30 * 11,
+        [BOOST_RES.fatigue[2]]: 30 * 10,
+        [BOOST_RES.heal[2]]: 30 * 29,
     }),
     opsCarBody: (): any[] => ManagerCreeps.calcBodyPart([[TOUGH, 3], [MOVE, 9], [CARRY, 31], [HEAL, 6], [MOVE, 1]]),
     opsCarBoost: (): any => ({
-        [BOOST_RES["fatigue"][2]]: 30 * 10,
-        [BOOST_RES["damage"][2]]: 30 * 3,
-        [BOOST_RES["heal"][2]]: 30 * 6,
-        [BOOST_RES["capacity"][2]]: 30 * 31,
+        [BOOST_RES.fatigue[2]]: 30 * 10,
+        [BOOST_RES.damage[2]]: 30 * 3,
+        [BOOST_RES.heal[2]]: 30 * 6,
+        [BOOST_RES.capacity[2]]: 30 * 31,
     }),
     DisCtrlBody: (): any[] => ManagerCreeps.calcBodyPart([[TOUGH, 11], [CLAIM, 1], [MOVE, 9], [HEAL, 23], [MOVE, 1]]),
     DisCtrlBoost: (): any => ({
-        [BOOST_RES["damage"][2]]: 30 * 11,
-        [BOOST_RES["fatigue"][2]]: 30 * 10,
-        [BOOST_RES["heal"][2]]: 30 * 23,
+        [BOOST_RES.damage[2]]: 30 * 11,
+        [BOOST_RES.fatigue[2]]: 30 * 10,
+        [BOOST_RES.heal[2]]: 30 * 23,
     }),
 
     /** 派 healer：要求 8 级房且强化资源够。 */
@@ -255,7 +255,7 @@ const pro: any = {
         ManagerFlags.getFlagsByPrefix("disCtrl").forEach((flag: any) => {
             const spilted = flag.getNameSplit();
             const fromRoomName = spilted[1];
-            const interval = parseInt(spilted[2]);
+            const interval = parseInt(spilted[2], 10);
             if ((flag.memory.spawnTime || 0) < Game.time) {
                 const isOK = pro.execDisableController(flag, Game.rooms[fromRoomName], pro.DisCtrlBody(), pro.DisCtrlBoost());
                 if (isOK) flag.memory.spawnTime = Game.time + interval;
@@ -264,7 +264,7 @@ const pro: any = {
         ManagerFlags.getFlagsByPrefix("OPSCarry").forEach((flag: any) => {
             const spilted = flag.getNameSplit();
             const fromRoomName = spilted[1];
-            const interval = parseInt(spilted[2]);
+            const interval = parseInt(spilted[2], 10);
             if ((flag.memory.spawnTime || 0) < Game.time) {
                 const isOK = pro.execSpawnOpsCar(flag, Game.rooms[fromRoomName], pro.opsCarBody(), pro.opsCarBoost());
                 if (isOK) flag.memory.spawnTime = Game.time + interval;
@@ -273,7 +273,7 @@ const pro: any = {
         ManagerFlags.getFlagsByPrefix("PCAtk").forEach((flag: any) => {
             const pcName = flag.getNameSplit()[1];
             const pc: any = Game.powerCreeps[pcName];
-            if (pc && pc.ticksToLive && (!pc.headTask() || pc.headTask().taskName != "powerCreepAttacker")) {
+            if (pc && pc.ticksToLive && (!pc.headTask() || pc.headTask().taskName !== "powerCreepAttacker")) {
                 pc.memory.tasks = [];
                 pc.addTask(UtilsTask.taskFlag(flag, "powerCreepAttacker", "registerPowerCreepAttacker"));
             }

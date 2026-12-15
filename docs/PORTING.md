@@ -587,3 +587,23 @@ version 0.78.580-ts   CPU 2.5~8.9   lastError: none   missingTaskHandlers: {}
 - 移植 `src/strategies/teamRaL1.ts`：`gateColumn` 波次的队员靠拢/放行半径由 4 放宽到 6，
   避免等待中的前排挡住 5 格外的小队医。
 - 版本号 `src/mount.ts` → `0.78.678-ts`。验收：`npx tsc --noEmit`、`npm test`、`npm run audit` 通过。
+
+## ESLint 全量治理（2026-12-15）
+
+- `npm run lint` 从约 5.4 万条问题降到 0 error / 0 warning。
+- 配置收敛：旧移植代码大量依赖 Screeps 运行时动态 `any`，关闭无法分级治理的
+  `no-unsafe-*`、`unbound-method`、`no-shadow` 与 `no-non-null-assertion`；
+  对 `restrict-plus-operands`/`restrict-template-expressions` 放开 `any`，其余类型保持检查；
+  位运算、下划线字段与外部命名按代码事实放行；`.d.ts` 单独放宽声明类规则；
+  `no-unused-vars` 提升为 error 并允许 `_` 前缀占位参数；`sort-imports` 只要求成员排序，
+  声明顺序保留（mount/coldBoot 依赖初始化顺序）。
+- 代码修改：
+  - 自动修复 `dot-notation`、`prefer-const`、`one-var`、`object-shorthand`、`no-undef-init`、
+    `no-inferrable-types`、`spaced-comment`、`consistent-type-definitions` 等约 950 处；
+  - 按 `eqeqeq smart` 将 1539 处 `==`/`!=` 改为 `===`/`!==`；
+  - 将 11 处可读的索引循环改为 `for...of`，把 `while (true)` 改为等价单次判断，
+    把防御包装层内的块级函数改为 `const` 箭头函数；
+  - 补充类成员访问修饰符，清理无用函数/常量/参数，重命名 `number`/`string` 等受限标识符，
+    `parseInt` 补 radix，空函数与空 catch 补说明；
+  - 将 `arguments` 转发改为显式 rest/`call`，并清理未使用的占位函数与死代码。
+- 验收：`npm run lint`、`npm run typecheck`、`npm test`（build + shard3/shard2 smoke）通过。

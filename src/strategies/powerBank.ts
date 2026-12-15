@@ -108,13 +108,13 @@ const BOOST_L2 = 3;
         this.attack(this.pos.findClosestByRange(FIND_HOSTILE_CREEPS));
         return;
     }
-    if (task.roomName != this.room.name) this.goTo(task);
+    if (task.roomName !== this.room.name) this.goTo(task);
     const hostileCreeps: any[] = this.pos.findInRange(FIND_HOSTILE_CREEPS, 5);
     if (hostileCreeps.length) {
         // 目标优先级：攻击体 > 治疗体 > 搬运体
-        let target = hostileCreeps.filter((e: any) => e.body.filter((p: any) => p.type == ATTACK).length).head();
-        if (!target) target = hostileCreeps.filter((e: any) => e.body.filter((p: any) => p.type == HEAL).length).head();
-        if (!target) target = hostileCreeps.filter((e: any) => e.body.filter((p: any) => p.type == CARRY).length).head();
+        let target = hostileCreeps.filter((e: any) => e.body.filter((p: any) => p.type === ATTACK).length).head();
+        if (!target) target = hostileCreeps.filter((e: any) => e.body.filter((p: any) => p.type === HEAL).length).head();
+        if (!target) target = hostileCreeps.filter((e: any) => e.body.filter((p: any) => p.type === CARRY).length).head();
         if (target) {
             // 站在房界上的目标先交给 PBAttackBorder 桥接一 tick，免得被边界推来推去
             if (target.pos.isBorder()) {
@@ -122,26 +122,26 @@ const BOOST_L2 = 3;
                 return this.addTaskAndExec(UtilsTask.taskData("PBAttackBorder"));
             }
             // 对手是强化过的攻击体就站着对拼，不贴上去白吃伤害
-            if (!target.body.find((p: any) => p.type == 'attack' && p.boost)) this.moveTo(target);
+            if (!target.body.find((p: any) => p.type === 'attack' && p.boost)) this.moveTo(target);
             if (this.hits >= 1000) {
-                if (this.attack(target) != OK) this.attack(this.pos.findClosestByRange(FIND_HOSTILE_CREEPS));
+                if (this.attack(target) !== OK) this.attack(this.pos.findClosestByRange(FIND_HOSTILE_CREEPS));
             }
             return;
         }
     }
-    const powerBank: any = Game.getObjectById(task["id"]);
+    const powerBank: any = Game.getObjectById(task.id);
     if (powerBank && !this.pos.isNearTo(powerBank)) {
         this.moveTo(powerBank);
-    } else if (!powerBank && task.roomName == this.room.name) {
+    } else if (!powerBank && task.roomName === this.room.name) {
         this.suicide();
         return;
     }
-    if (this.hits == this.hitsMax) {
+    if (this.hits === this.hitsMax) {
         this.attack(powerBank);
         // isBoostAttack 只算一次：1 = 强化攻击手（钉住不走位，给没强化的让路），-1 = 没强化
-        if (!this.memory.isBoostAttack) this.memory.isBoostAttack = this.body.find((p: any) => p.type == ATTACK && p.boost) ? 1 : -1;
-        if (this.memory.isBoostAttack == 1 && powerBank) this.memory.dontPullMe = true;
-        else this.memory.dontPullMe = this.ticksToLive % 3 != 0;
+        if (!this.memory.isBoostAttack) this.memory.isBoostAttack = this.body.find((p: any) => p.type === ATTACK && p.boost) ? 1 : -1;
+        if (this.memory.isBoostAttack === 1 && powerBank) this.memory.dontPullMe = true;
+        else this.memory.dontPullMe = this.ticksToLive % 3 !== 0;
     }
 };
 
@@ -189,15 +189,15 @@ const BOOST_L2 = 3;
     if (flag && !attacker && this.room.my) return;
     if (attacker && flag && !attacker.pos.isCrossRoomNearTo(flag)) {
         this.moveTo(attacker);
-        if (this.hitsMax != this.hits || this.heal(attacker) != OK) this.heal(this);
+        if (this.hitsMax !== this.hits || this.heal(attacker) !== OK) this.heal(this);
         return;
     }
-    if (task.roomName != this.room.name) this.goTo(task);
+    if (task.roomName !== this.room.name) this.goTo(task);
 
     // 攻手满血时优先奶搬运：跑到窝门口的搬运常被 Invader 蹭血
     const healCarrier = (): void => {
         if (flag && flag.memory.carrier) {
-            const needHeal = flag.memory.carrier.map((e: string) => Game.getObjectById(e)).find((e: any) => e && e.hits != e.hitsMax && this.pos.isNearTo(e));
+            const needHeal = flag.memory.carrier.map((e: string) => Game.getObjectById(e)).find((e: any) => e && e.hits !== e.hitsMax && this.pos.isNearTo(e));
             if (needHeal) this.heal(needHeal);
         }
     };
@@ -205,25 +205,25 @@ const BOOST_L2 = 3;
     const hostileCreeps: any[] = this.pos.findInRange(FIND_HOSTILE_CREEPS, 4);
     if (hostileCreeps.length && attacker) {
         // 身边有敌爬时优先保攻手：先奶一口再贴身站
-        let target = hostileCreeps.filter((e: any) => e.body.filter((p: any) => p.type == HEAL).length).head();
-        if (!target) target = hostileCreeps.filter((e: any) => e.body.filter((p: any) => p.type == ATTACK).length).head();
+        let target = hostileCreeps.filter((e: any) => e.body.filter((p: any) => p.type === HEAL).length).head();
+        if (!target) target = hostileCreeps.filter((e: any) => e.body.filter((p: any) => p.type === ATTACK).length).head();
         this.heal(attacker);
         if (target) {
             this.moveTo(attacker);
-            if (this.hitsMax != this.hits) this.heal(this);
+            if (this.hitsMax !== this.hits) this.heal(this);
             return;
         }
     } else if (attacker) {
         if (!this.pos.isNearTo(attacker)) {
             this.moveTo(attacker);
             this.rangedHeal(attacker);
-        } else if ((flag && attacker.pos.isNearTo(flag)) || attacker.hits != attacker.hitsMax) this.heal(attacker);
-        if (attacker.hits == attacker.hitsMax) healCarrier();
+        } else if ((flag && attacker.pos.isNearTo(flag)) || attacker.hits !== attacker.hitsMax) this.heal(attacker);
+        if (attacker.hits === attacker.hitsMax) healCarrier();
     } else {
         // 攻手已经没了：只剩奶妈，只能奶搬运
         healCarrier();
     }
-    if (this.hitsMax != this.hits) this.heal(this);
+    if (this.hitsMax !== this.hits) this.heal(this);
 };
 
 /**
@@ -232,7 +232,7 @@ const BOOST_L2 = 3;
  */
 (Creep.prototype as any).carrierPB = function (this: any): any {
     const task = this.headTask();
-    if (task.roomName != this.room.name) {
+    if (task.roomName !== this.room.name) {
         this.goTo(task);
     } else {
         if (this.storeUsed() > 0) {
@@ -245,7 +245,7 @@ const BOOST_L2 = 3;
         // ruin 里的 power 不会自然消失，优先于地面掉落
         const ruin: any = this.room.find(FIND_RUINS).filter((e: any) => e.store[RESOURCE_POWER] > 0).head();
         const power: any = this.room.find(FIND_DROPPED_RESOURCES)
-            .filter((e: any) => e.resourceType == RESOURCE_POWER)
+            .filter((e: any) => e.resourceType === RESOURCE_POWER)
             .sort((a: any, b: any) => b.amount - a.amount).head();
         if (ruin) {
             this.moveTo(ruin);
@@ -259,19 +259,19 @@ const BOOST_L2 = 3;
                 if (!this.mainRoom()) return this.suicide();
                 return this.popTask().addTask(UtilsTask.taskData("recycleCreep")).execLastTask();
             }
-            if (this.hits == this.hitsMax) {
+            if (this.hits === this.hitsMax) {
                 // 满血的直接走过去，不用每 tick 让位
                 const powerBank: any = Game.getObjectById(flag.memory.id);
                 if (powerBank && !this.pos.inRangeTo(powerBank, 4)) {
                     this.moveTo(powerBank);
                 } else {
-                    this.memory.dontPullMe = this.ticksToLive % 4 != 0;
+                    this.memory.dontPullMe = this.ticksToLive % 4 !== 0;
                 }
             } else {
                 // 掉血了找这只旗的奶妈蹭治疗
                 const healer: any = _.values(flag.memory.healer || {}).map((id: any) => Game.getObjectById(id)).find((e: any) => e);
                 if (healer && !this.pos.isNearTo(healer)) this.moveTo(healer);
-                else this.memory.dontPullMe = this.ticksToLive % 4 != 0;
+                else this.memory.dontPullMe = this.ticksToLive % 4 !== 0;
             }
         }
     }
@@ -347,9 +347,9 @@ const pro: any = {
     pbWaveBlocked(flag: any, underAttack = false): boolean {
         const mem = (flag && flag.memory) || {};
         if (underAttack) return false;
-        if (mem.boostModel != BOOST_L1 && (mem.index || 0) > 3) return true;
-        return ((mem.boostModel == BOOST_L1 && mem.L1Boosted)
-            || (mem.boostModel == BOOST_L2 && mem.L2Boosted)) ? pro.pbFightersAlive(flag) : false;
+        if (mem.boostModel !== BOOST_L1 && (mem.index || 0) > 3) return true;
+        return ((mem.boostModel === BOOST_L1 && mem.L1Boosted)
+            || (mem.boostModel === BOOST_L2 && mem.L2Boosted)) ? pro.pbFightersAlive(flag) : false;
     },
     /**
      * 选强化档位：优先 L2，其次 L1，最后只强化 damage（强化不了就 0）。
@@ -364,7 +364,7 @@ const pro: any = {
                 [BOOST_RES.damage[1]]: 150, [BOOST_RES.attack[1]]: 600, [BOOST_RES.heal[0]]: 570,
                 [BOOST_RES.rangedAttack[0]]: 180
             })) return BOOST_L1;
-        return StationLab.boostAbleLevel(room, "damage", 3, 1, 1) == 1 ? BOOST_DAMAGE : NO_BOOST;
+        return StationLab.boostAbleLevel(room, "damage", 3, 1, 1) === 1 ? BOOST_DAMAGE : NO_BOOST;
     },
     /** 把一次 Observer 判定写进观测记忆（StationObserver.watchRoom(name).pb），原地覆盖、不累积历史。 */
     recordMissionDecision(targetRoomName: string, powerBankData: any, decision: string, spawnRoomName?: string): void {
@@ -375,7 +375,7 @@ const pro: any = {
             power: powerBankData.power,
             remaining: Math.max(0, powerBankData.disappearTime - Game.time),
             spawnRoom: spawnRoomName,
-            decision: decision,
+            decision,
         };
     },
     /** 旗上的任务数据是否还有效：旗刚建那一 tick 数据还在 Memory.pendingPowerBanks 里。 */
@@ -396,7 +396,7 @@ const pro: any = {
         const memory = (global as any).SpawnTeam && SpawnTeam.getQueueMemory(flag);
         return !!(memory && Array.isArray(memory.spawnList)
             && memory.spawnList.some((unit: any) => (unit.tasks || []).some((task: any) =>
-                task && (task.taskName == "AttackerPB" || task.taskName == "HealerPB"))));
+                task && (task.taskName === "AttackerPB" || task.taskName === "HealerPB"))));
     },
     /** 每 tick 推进所有 PB 的 spawnTeam 旗（跑在 exec 的 %3 闸门之前）。 */
     execSpawnTeams(): void {
@@ -469,7 +469,7 @@ const pro: any = {
             roomName: memory.roomName,
             x: memory.x,
             y: memory.y,
-            index: index
+            index
         };
     },
     /** Zortea 坦克的 TOUGH 强化：T3 优先，配不出退回 T2/T1。 */
@@ -490,7 +490,7 @@ const pro: any = {
         const tasks = [UtilsTask.taskData("AttackerPB", "registerAttackerPB", memory)];
         const body = ManagerCreeps.calcBodyPart([[TOUGH, 2], [MOVE, 25], [ATTACK, 23]]);
         const dmgLevel = pro.zorteaTopBoostLevel(room, "damage", 2);
-        const toughRes: any = dmgLevel >= 0 ? BOOST_RES["damage"][dmgLevel] : null;
+        const toughRes: any = dmgLevel >= 0 ? BOOST_RES.damage[dmgLevel] : null;
         if (toughRes && StationLab.boostAble(room, { [toughRes]: 30 * 2 }))
             tasks.push(StationLab.generatorBoostResTask({ [toughRes]: 30 * 2 }, room).head());
         return { body, tasks };
@@ -511,54 +511,54 @@ const pro: any = {
     PBAttackSpawnData(room: any, memory: any, boostType: number): any {
         const tasks = [UtilsTask.taskData("AttackerPB", "registerAttackerPB", memory)];
         let body: any;
-        if (boostType == NO_BOOST) {
+        if (boostType === NO_BOOST) {
             body = ManagerCreeps.calcBodyPart([[MOVE, 19], [ATTACK, 20], [MOVE, 1]]);
-        } else if (boostType == BOOST_DAMAGE) {
+        } else if (boostType === BOOST_DAMAGE) {
             body = ManagerCreeps.calcBodyPart([[TOUGH, 2], [MOVE, 22], [ATTACK, 21], [MOVE, 1]]);
-            tasks.push(StationLab.generatorBoostResTask({ [BOOST_RES["damage"][1]]: 30 * 2 }, room).head());
-        } else if (boostType == BOOST_L1) {
+            tasks.push(StationLab.generatorBoostResTask({ [BOOST_RES.damage[1]]: 30 * 2 }, room).head());
+        } else if (boostType === BOOST_L1) {
             body = ManagerCreeps.calcBodyPart([[TOUGH, 5], [MOVE, 24], [ATTACK, 20], [MOVE, 1]]);
             tasks.push(StationLab.generatorBoostResTask(
                 {
-                    [BOOST_RES["damage"][1]]: 30 * 5,
-                    [BOOST_RES["attack"][1]]: 30 * 20
+                    [BOOST_RES.damage[1]]: 30 * 5,
+                    [BOOST_RES.attack[1]]: 30 * 20
                 }, room).head());
-        } else if (boostType == BOOST_L2) {
+        } else if (boostType === BOOST_L2) {
             body = ManagerCreeps.calcBodyPart([[TOUGH, 5], [MOVE, 24], [ATTACK, 20], [MOVE, 1]]);
             tasks.push(StationLab.generatorBoostResTask(
                 {
-                    [BOOST_RES["damage"][2]]: 30 * 5,
-                    [BOOST_RES["attack"][1]]: 30 * 20
+                    [BOOST_RES.damage[2]]: 30 * 5,
+                    [BOOST_RES.attack[1]]: 30 * 20
                 }, room).head());
         }
-        return { body: body, tasks: tasks };
+        return { body, tasks };
     },
     /** 奶妈体型 + 强化任务：不强化 25H+25M；只强化 damage 是 14H+14M；L1 是 19H+6R+24M；L2 是 25H+24M。 */
     PBHealSpawnData(room: any, memory: any, boostType: number): any {
         const tasks = [UtilsTask.taskData("HealerPB", "registerHealerPB", memory)];
         let body: any;
-        if (boostType == NO_BOOST) {
+        if (boostType === NO_BOOST) {
             body = ManagerCreeps.calcBodyPart({ [MOVE]: 25, [HEAL]: 25 });
-        } else if (boostType == BOOST_DAMAGE) {
+        } else if (boostType === BOOST_DAMAGE) {
             body = ManagerCreeps.calcBodyPart({ [MOVE]: 14, [HEAL]: 14 });
-        } else if (boostType == BOOST_L1) {
+        } else if (boostType === BOOST_L1) {
             body = ManagerCreeps.calcBodyPart([[RANGED_ATTACK, 6], [MOVE, 24], [HEAL, 19], [MOVE, 1]]);
-            tasks.push(StationLab.generatorBoostResTask({ [BOOST_RES["rangedAttack"][0]]: 30 * 6, [BOOST_RES["heal"][0]]: 30 * 19 }, room).head());
-        } else if (boostType == BOOST_L2) {
+            tasks.push(StationLab.generatorBoostResTask({ [BOOST_RES.rangedAttack[0]]: 30 * 6, [BOOST_RES.heal[0]]: 30 * 19 }, room).head());
+        } else if (boostType === BOOST_L2) {
             body = ManagerCreeps.calcBodyPart([[MOVE, 24], [HEAL, 25], [MOVE, 1]]);
-            tasks.push(StationLab.generatorBoostResTask({ [BOOST_RES["heal"][1]]: 30 * 25 }, room).head());
+            tasks.push(StationLab.generatorBoostResTask({ [BOOST_RES.heal[1]]: 30 * 25 }, room).head());
         }
 
-        return { body: body, tasks: tasks };
+        return { body, tasks };
     },
     /**
      * 派一只搬运爬：CARRY 按需要搬的量算，MOVE 取 CARRY 的一半。
      * 控制器掉到 8 万 tick 以下且没有 upgrader 时先让位 —— 窝还能等，控制器降级不可逆。
      */
     trySpawnPBCarrier(room: any, memory: any, needCarry: number): any {
-        if (room.controller && room.controller.level == 8
+        if (room.controller && room.controller.level === 8
             && room.controller.ticksToDowngrade < 80000
-            && room.creeps("upgrader", false).length == 0) return false;
+            && room.creeps("upgrader", false).length === 0) return false;
         const tasks = [UtilsTask.taskData("carrierPB", "registerCarrierPB", memory)];
         const carryCnt = Math.ceil(needCarry / 50);
         const moveCnt = Math.ceil(carryCnt / 2);
@@ -629,7 +629,7 @@ const pro: any = {
         if (!powerBankFlags.length) return;
         const activeQueues: any = {};
         powerBankFlags.forEach((flag: any) => activeQueues[flag.name] = pro.dispatchPBSpawnQueue(room, flag));
-        if (global.taskDispatchThrottle !== false && (Game.time + room.hashCode()) % 3 != 0) return;
+        if (global.taskDispatchThrottle !== false && (Game.time + room.hashCode()) % 3 !== 0) return;
         powerBankFlags.forEach((flag: any) => {
             const queueActive = activeQueues[flag.name];
             const memory = flag.memory;
@@ -639,9 +639,9 @@ const pro: any = {
             let raider: any;
             if (pbFlagRoom) {
                 raider = pbFlagRoom.getHostileCreeps().find((h: any) =>
-                    h.owner && h.owner.username != "Invader" && h.owner.username != "Source Keeper"
+                    h.owner && h.owner.username !== "Invader" && h.owner.username !== "Source Keeper"
                     && h.pos.inRangeTo(flag, 10)
-                    && h.body.some((p: any) => p.hits > 0 && (p.type == ATTACK || p.type == RANGED_ATTACK)));
+                    && h.body.some((p: any) => p.hits > 0 && (p.type === ATTACK || p.type === RANGED_ATTACK)));
             }
             const underAttack = !!raider;
             let history = Memory.powerBankAttackedRooms;
@@ -650,7 +650,7 @@ const pro: any = {
                 memory.hostileTick = Game.time;
                 if (!history) history = Memory.powerBankAttackedRooms = {};
                 // 同一玩家只记第一次遇袭时间
-                if (history[memory.roomName]?.user != memory.hostileUser) {
+                if (history[memory.roomName]?.user !== memory.hostileUser) {
                     history[memory.roomName] = { user: memory.hostileUser, tick: Game.time };
                 }
             }
@@ -666,7 +666,7 @@ const pro: any = {
             if (needSpawn && StationHive.spawnAble(room)) {
                 const preferStrongBoost = underAttack || !!history?.[memory.roomName];
                 const boostLevel = pro.getPBBoostLevel(room, memory.roomName, preferStrongBoost);
-                if (underAttack && boostLevel != BOOST_L1 && boostLevel != BOOST_L2) {
+                if (underAttack && boostLevel !== BOOST_L1 && boostLevel !== BOOST_L2) {
                     // 被打了又出不了强化波：只有确定没人可派时才撤掉任务；
                     // 有人在外面就保留旗、只停补员（用户 10-10：任务要么不做、要么做完）
                     if (!pro.pbTeamAlive(flag)) {
@@ -676,8 +676,8 @@ const pro: any = {
                     return;
                 }
                 if (!pro.spawnPBTeam(room, flag, boostLevel)) return;
-                if (boostLevel == BOOST_L1) memory.L1Boosted = true;
-                if (boostLevel == BOOST_L2) memory.L2Boosted = true;
+                if (boostLevel === BOOST_L1) memory.L1Boosted = true;
+                if (boostLevel === BOOST_L2) memory.L2Boosted = true;
                 pro.dispatchPBSpawnQueue(room, flag);
                 memory.boostModel = Math.max(boostLevel, memory.boostModel || NO_BOOST);
                 memory.index++;
@@ -696,7 +696,7 @@ const pro: any = {
 
             if (!flag.memory.needCarry) {
                 // L1 波的输出约 3 倍，窝提前掉到 1/3 血就该派搬运
-                flag.memory.needCarry = powerBank && powerBank.hits < (CARRY_WAIT_HITS * (BOOST_L1 == flag.memory.boostModel ? 3 : 1));
+                flag.memory.needCarry = powerBank && powerBank.hits < (CARRY_WAIT_HITS * (BOOST_L1 === flag.memory.boostModel ? 3 : 1));
                 flag.memory.carrierCnt = flag.memory.carrierCnt || 0;
             }
 

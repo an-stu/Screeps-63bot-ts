@@ -23,7 +23,7 @@
  */
 
 
-/***************************************
+/** *************************************
  *  模块参数
  */
 // 初始化参数（【未启用】的开关保留，改 true 才生效）
@@ -52,32 +52,31 @@ const avoidExits: any = {
 };   // 【未启用】单向屏蔽房间的一些出口，永不从 fromRoom 踏入 toRoom
 let observers: any[] = ['668b88aa9b17d39e3c7df2e4'];  // 想用 ob 寻路就把 ob 的 id 放这里（初始化时换成对象）
 
-/***************************************
+/** *************************************
  *  局部缓存
  */
 /** 用于登记 ob 调用，在相应的 tick 查看房间对象。【未启用】 */
-let obTimer: { [time: string]: any[] } = {};
+const obTimer: { [time: string]: any[] } = {};
 let obTick = Game.time;
 /** 缓存 path（双层 map：start.x+start.y -> end.x+end.y -> path[]） */
-let globalPathCache: any = {};
+const globalPathCache: any = {};
 /** 用于记录 path 被使用的时间，清理长期未被使用的 path */
-let pathCacheTimer: { [time: string]: any[] } = {};
+const pathCacheTimer: { [time: string]: any[] } = {};
 /** 缓存每个 creep 使用 path 的情况 */
-let creepPathCache: any = {};
+const creepPathCache: any = {};
 /** 缓存每个 creep 最后一次移动的 tick */
-let creepMoveCache: any = {};
+const creepMoveCache: any = {};
 const emptyCostMatrix: any = new PathFinder.CostMatrix();
 /** true 存 ignoreDestructibleStructures == true 的，false 同理 */
-let costMatrixCache: any = {};
+const costMatrixCache: any = {};
 /** 用于记录 costMatrix 的创建时间，清理过期 costMatrix */
-let costMatrixCacheTimer: { [time: string]: any[] } = {};
+const costMatrixCacheTimer: { [time: string]: any[] } = {};
 let autoClearTick = Game.time;  // 用于避免重复清理缓存
 
 const obstacles = new Set<string>(OBSTACLE_OBJECT_TYPES as any);
 const creepProto: any = Creep.prototype;
 const originMove = creepProto.move;
 const originMoveTo = creepProto.moveTo;
-const originFindClosestByPath = (RoomPosition.prototype as any).findClosestByPath;
 
 // 统计变量：CPU 统计会在每次 moveTo 前后调用 Game.cpu.getUsed()。
 // 20 CPU 额度下默认关闭，仅在诊断时通过 BetterMove.setCpuStats(true) 临时启用。
@@ -104,7 +103,7 @@ let cacheHitCost = 0;
 let cacheMissCost = 0;
 const unWalkableCCost = 255;
 
-/***************************************
+/** *************************************
  *  util functions
  */
 const reg1 = /^([WE])([0-9]+)([NS])([0-9]+)$/;    // parse 得到 ['E28N7','E','28','N','7']
@@ -115,7 +114,7 @@ const reg1 = /^([WE])([0-9]+)([NS])([0-9]+)$/;    // parse 得到 ['E28N7','E','
  */
 function formalize(pos: any): any {
     const splited: any = reg1.exec(pos.roomName);
-    if (splited && splited.length == 5) {
+    if (splited && splited.length === 5) {
         return { // 如果这里出现类型错误，说明房间名不是正确格式但通过了 parse，小概率事件
             x: (splited[1] === 'W' ? -splited[2] : +splited[2] + 1) * 50 + pos.x,
             y: (splited[3] === 'N' ? -splited[4] : +splited[4] + 1) * 50 + pos.y
@@ -124,27 +123,13 @@ function formalize(pos: any): any {
     return {};
 }
 
-/** 取 pos 周围 9 格（含自身）的坐标，仅保留 xy 偏移，供未来 move 补丁用。 */
-function getAdjacents(pos: any): any[] {
-    const posArray: any[] = [];
-    for (let i = -1; i <= 1; i++) {
-        for (let j = -1; j <= 1; j++) {
-            posArray.push({
-                x: pos.x + i,
-                y: pos.y + j
-            });
-        }
-    }
-    return posArray;
-}
-
 /**
  * 阉割版 isEqualTo，省掉 RoomPosition 的构造和 objectId 比较，提速。
  * @param {RoomPosition} pos1
  * @param {RoomPosition} pos2
  */
 function isEqual(pos1: any, pos2: any): boolean {
-    return pos1.x == pos2.x && pos1.y == pos2.y && pos1.roomName == pos2.roomName;
+    return pos1.x === pos2.x && pos1.y === pos2.y && pos1.roomName === pos2.roomName;
 }
 
 /**
@@ -154,14 +139,14 @@ function isEqual(pos1: any, pos2: any): boolean {
  * @param {RoomPosition} pos2
  */
 function isNear(pos1: any, pos2: any): boolean {
-    if (pos1.roomName == pos2.roomName) {    // undefined == undefined 也成立
+    if (pos1.roomName === pos2.roomName) {    // undefined == undefined 也成立
         return -1 <= pos1.x - pos2.x && pos1.x - pos2.x <= 1 && -1 <= pos1.y - pos2.y && pos1.y - pos2.y <= 1;
     } else if (pos1.roomName && pos2.roomName) {    // 是完整的 RoomPosition
-        if (pos1.x + pos2.x != 49 && pos1.y + pos2.y != 49) return false;    // 肯定不是两个边界点，约 0.00003 cpu
+        if (pos1.x + pos2.x !== 49 && pos1.y + pos2.y !== 49) return false;    // 肯定不是两个边界点，约 0.00003 cpu
         // start
         const splited1: any = reg1.exec(pos1.roomName);
         const splited2: any = reg1.exec(pos2.roomName);
-        if (splited1 && splited1.length == 5 && splited2 && splited2.length == 5) {
+        if (splited1 && splited1.length === 5 && splited2 && splited2.length === 5) {
             // 统一到大地图坐标
             const formalizedEW = (splited1[1] === 'W' ? -splited1[2] : +splited1[2] + 1) * 50 + pos1.x - (splited2[1] === 'W' ? -splited2[2] : +splited2[2] + 1) * 50 - pos2.x;
             const formalizedNS = (splited1[3] === 'N' ? -splited1[4] : +splited1[4] + 1) * 50 + pos1.y - (splited2[3] === 'N' ? -splited2[4] : +splited2[4] + 1) * 50 - pos2.y;
@@ -180,7 +165,7 @@ function isNear(pos1: any, pos2: any): boolean {
 function inRange(pos1: any, pos2: any, range?: number): any {
     // 单参递归（formalize 后）沿用默认 range 0
     if (range === undefined) range = 0;
-    if (pos1.roomName == pos2.roomName) {
+    if (pos1.roomName === pos2.roomName) {
         return -range <= pos1.x - pos2.x && pos1.x - pos2.x <= range && -range <= pos1.y - pos2.y && pos1.y - pos2.y <= range;
     } else {
         pos1 = formalize(pos1);
@@ -196,15 +181,15 @@ function inRange(pos1: any, pos2: any, range?: number): any {
  * @param {RoomPosition} toPos
  */
 function getDirection(fromPos: any, toPos: any): any {
-    if (fromPos.roomName == toPos.roomName) {
+    if (fromPos.roomName === toPos.roomName) {
         if (toPos.x > fromPos.x) {    // 下一步在右边
             if (toPos.y > fromPos.y) {    // 下一步在下面
                 return BOTTOM_RIGHT;
-            } else if (toPos.y == fromPos.y) { // 下一步在正右
+            } else if (toPos.y === fromPos.y) { // 下一步在正右
                 return RIGHT;
             }
             return TOP_RIGHT;   // 下一步在上面
-        } else if (toPos.x == fromPos.x) { // 横向相等
+        } else if (toPos.x === fromPos.x) { // 横向相等
             if (toPos.y > fromPos.y) {    // 下一步在下面
                 return BOTTOM;
             } else if (toPos.y < fromPos.y) {
@@ -213,20 +198,20 @@ function getDirection(fromPos: any, toPos: any): any {
         } else {  // 下一步在左边
             if (toPos.y > fromPos.y) {    // 下一步在下面
                 return BOTTOM_LEFT;
-            } else if (toPos.y == fromPos.y) {
+            } else if (toPos.y === fromPos.y) {
                 return LEFT;
             }
             return TOP_LEFT;
         }
     } else {  // 房间边界点
-        if (fromPos.x == 0 || fromPos.x == 49) {  // 左右相邻的房间，只需上下移动（左右边界会自动弹过去）
+        if (fromPos.x === 0 || fromPos.x === 49) {  // 左右相邻的房间，只需上下移动（左右边界会自动弹过去）
             if (toPos.y > fromPos.y) {   // 下一步在下面
                 return BOTTOM;
             } else if (toPos.y < fromPos.y) { // 下一步在上
                 return TOP;
             } // else 正左正右
             return fromPos.x ? RIGHT : LEFT;
-        } else if (fromPos.y == 0 || fromPos.y == 49) {    // 上下相邻的房间，只需左右移动（上下边界会自动弹过去）
+        } else if (fromPos.y === 0 || fromPos.y === 49) {    // 上下相邻的房间，只需左右移动（上下边界会自动弹过去）
             if (toPos.x > fromPos.x) {    // 下一步在右边
                 return RIGHT;
             } else if (toPos.x < fromPos.x) {
@@ -244,7 +229,7 @@ const reg2 = /^[WE]([0-9]+)[NS]([0-9]+)$/;    // parse 得到 ['E28N7','28','7']
 const isHighWay: (roomName: string) => boolean = config.地图房号最大数字超过100 ?
     (roomName: string): boolean => {
         const splited: any = reg2.exec(roomName);
-        return splited[1] % 10 == 0 || splited[2] % 10 == 0;
+        return splited[1] % 10 === 0 || splited[2] % 10 === 0;
     } :
     (roomName: string): boolean => {
         // E0 || E10 || E1S0 || [E10S0|E1S10] || [E10S10]，比正则再除快
@@ -257,9 +242,9 @@ const isHighWay: (roomName: string) => boolean = config.地图房号最大数字
  * @param {*} ops
  */
 function isSameOps(path: any, ops: any): boolean {
-    return path.ignoreRoads == !!ops.ignoreRoads &&
-        path.ignoreSwamps == !!ops.ignoreSwamps &&
-        path.ignoreStructures == !!ops.ignoreDestructibleStructures;
+    return path.ignoreRoads === !!ops.ignoreRoads &&
+        path.ignoreSwamps === !!ops.ignoreSwamps &&
+        path.ignoreStructures === !!ops.ignoreDestructibleStructures;
 }
 
 /**
@@ -284,7 +269,7 @@ function hasActiveBodypart(body: any, type: any): boolean {
 
 /** 是否敌对且非 public 的 rampart（看不见里面的私有 rampart 当墙处理）。 */
 function isClosedRampart(structure: any): boolean {
-    return structure.structureType == STRUCTURE_RAMPART && !structure.my && !structure.isPublic;
+    return structure.structureType === STRUCTURE_RAMPART && !structure.my && !structure.isPublic;
 }
 
 /**
@@ -318,7 +303,7 @@ function addObTask(path: any, idx: any): void {
     const roomName = path.posArray[idx].roomName;
     for (const obData of observers) {
         if (Game.map.getRoomLinearDistance(obData.roomName, roomName) <= 10) {
-            obData.taskQueue.push({ path: path, idx: idx, roomName: roomName });
+            obData.taskQueue.push({ path, idx, roomName });
             break;
         }
     }
@@ -344,7 +329,7 @@ function doObTask(): void {
                 if (!(Game.time + 1 in obTimer)) {
                     obTimer[Game.time + 1] = [];
                 }
-                obTimer[Game.time + 1].push({ path: task.path, idx: task.idx, roomName: roomName });    // idx 位置无 direction
+                obTimer[Game.time + 1].push({ path: task.path, idx: task.idx, roomName });    // idx 位置无 direction
             } else {
                 observers.splice(observers.indexOf(obData), 1);
             }
@@ -360,7 +345,7 @@ function checkObResult(): void {
         if (tickNum < Game.time) {
             delete obTimer[tick];
             continue;   // 后面可能还有要检查的
-        } else if (tickNum == Game.time) {
+        } else if (tickNum === Game.time) {
             for (const result of obTimer[tick]) {
                 if (result.roomName in Game.rooms) {
                     checkRoom(Game.rooms[result.roomName], result.path, result.idx - 1);    // checkRoom 要传有 direction 的 idx
@@ -386,7 +371,7 @@ function generateCostMatrix(room: any, pos: any): void {
     const totalStructures: any[] = room.find(FIND_STRUCTURES);
     const sources: any[] = room.find(FIND_SOURCES);
     const blockedWallPoints: any[] = ([] as any[]).concat(sources, room.find(FIND_MINERALS), room.find(FIND_DEPOSITS));
-    let x: any, y: any, noviceWall: any, deployingCore: any, centralPortal: any;
+    let x: any; let y: any; let noviceWall: any; let deployingCore: any; let centralPortal: any;
     let clearDelay: any = Infinity;
     for (const object of blockedWallPoints) {
         x = object.pos.x; y = object.pos.y;
@@ -404,14 +389,14 @@ function generateCostMatrix(room: any, pos: any): void {
         }
     }
     for (const s of totalStructures) {
-        if (s.structureType == STRUCTURE_INVADER_CORE) {  // 第 1 种可能无敌的建筑
+        if (s.structureType === STRUCTURE_INVADER_CORE) {  // 第 1 种可能无敌的建筑
             if (s.ticksToDeploy) {
                 deployingCore = true;
                 clearDelay = clearDelay > s.ticksToDeploy ? s.ticksToDeploy : clearDelay;
                 noStructureCostMat.set(s.pos.x, s.pos.y, unWalkableCCost);
             }
             structureCostMat.set(s.pos.x, s.pos.y, unWalkableCCost);
-        } else if (s.structureType == STRUCTURE_PORTAL) {  // 第 2 种无敌建筑
+        } else if (s.structureType === STRUCTURE_PORTAL) {  // 第 2 种无敌建筑
             if (!isHighWay(room.name)) {
                 centralPortal = true;
                 clearDelay = clearDelay > s.ticksToDecay ? s.ticksToDecay : clearDelay;
@@ -419,17 +404,17 @@ function generateCostMatrix(room: any, pos: any): void {
             x = s.pos.x; y = s.pos.y;
             structureCostMat.set(x, y, unWalkableCCost);
             noStructureCostMat.set(x, y, unWalkableCCost);
-        } else if (s.structureType == STRUCTURE_WALL) {    // 第 3 种可能无敌的建筑
+        } else if (s.structureType === STRUCTURE_WALL) {    // 第 3 种可能无敌的建筑
             if (!s.hits) {
                 noviceWall = true;
                 noStructureCostMat.set(s.pos.x, s.pos.y, unWalkableCCost);
             }
             structureCostMat.set(s.pos.x, s.pos.y, unWalkableCCost);
-        } else if (s.structureType == STRUCTURE_ROAD) {    // 路的移动力损耗是 1，此处设置能寻到墙上的路
+        } else if (s.structureType === STRUCTURE_ROAD) {    // 路的移动力损耗是 1，此处设置能寻到墙上的路
             x = s.pos.x; y = s.pos.y;
-            if (noStructureCostMat.get(x, y) == 0) {  // 不是在 3 种无敌建筑或墙中资源上
+            if (noStructureCostMat.get(x, y) === 0) {  // 不是在 3 种无敌建筑或墙中资源上
                 noStructureCostMat.set(x, y, 1);
-                if (structureCostMat.get(x, y) == 0) {     // 不是在不可行走的建筑上
+                if (structureCostMat.get(x, y) === 0) {     // 不是在不可行走的建筑上
                     structureCostMat.set(x, y, 1);
                 }
             }
@@ -459,16 +444,16 @@ function generateCostMatrix(room: any, pos: any): void {
         }
         costMatrixCacheTimer[Game.time + hostileCostMatrixClearDelay].push({
             roomName: room.name,
-            avoids: avoids
+            avoids
         });   // 记录清理时间
     } else if (noviceWall || deployingCore || centralPortal) { // 这 3 种情况下 clearDelay 才可能被赋值为非 Infinity
         if (noviceWall) {    // 如果看见新手墙
             const neighbors: any = Game.map.describeExits(room.name);
             for (const direction in neighbors) {
                 const status: any = Game.map.getRoomStatus(neighbors[direction]);
-                if (status.status == 'closed') {
+                if (status.status === 'closed') {
                     avoidRooms[neighbors[direction]] = 1;
-                } else if (status.status != 'normal' && status.timestamp != null) {
+                } else if (status.status !== 'normal' && status.timestamp != null) {
                     const estimateTickToChange = (status.timestamp - new Date().getTime()) / 10000; // 10s per tick
                     clearDelay = clearDelay > estimateTickToChange ? Math.ceil(estimateTickToChange) : clearDelay;
                 }
@@ -491,7 +476,7 @@ function generateCostMatrix(room: any, pos: any): void {
         }
         costMatrixCacheTimer[Game.time + clearDelay].push({
             roomName: room.name,
-            avoids: avoids  // 因新手墙导致的 avoidRooms 需要更新
+            avoids  // 因新手墙导致的 avoidRooms 需要更新
         });   // 记录清理时间
     }
 }
@@ -534,8 +519,8 @@ function checkRoom(room: any, path: any, startIdx: any): boolean {
     const posArray = path.posArray;
     const directionArray = path.directionArray;
     let i: any;
-    for (i = startIdx; i + 1 in posArray && posArray[i].roomName == thisRoomName; i++) {
-        if (costMat.get(posArray[i].x, posArray[i].y) == unWalkableCCost) {   // 路上有东西挡路
+    for (i = startIdx; i + 1 in posArray && posArray[i].roomName === thisRoomName; i++) {
+        if (costMat.get(posArray[i].x, posArray[i].y) === unWalkableCCost) {   // 路上有东西挡路
             return false;
         }
         directionArray[i + 1] = getDirection(posArray[i], posArray[i + 1]);
@@ -578,7 +563,7 @@ function trySwap(creep: any, pos: any, bypassHostileCreeps: any, ignoreCreeps: a
                 if (c._nukeEvacHandled === Game.time || c.memory.dontPullMe || lockedCivilian(c)) {
                     return ERR_INVALID_TARGET;
                 }
-                if (creepMoveCache[c.name] != Game.time && originMove.call(c, getDirection(pos, creep.pos)) == ERR_NO_BODYPART && creep.pull) {
+                if (creepMoveCache[c.name] !== Game.time && originMove.call(c, getDirection(pos, creep.pos)) === ERR_NO_BODYPART && creep.pull) {
                     creep.pull(c);
                     originMove.call(c, creep);
                 }
@@ -592,7 +577,7 @@ function trySwap(creep: any, pos: any, bypassHostileCreeps: any, ignoreCreeps: a
     return ERR_NOT_FOUND; // 没有 creep
 }
 
-let temporalAvoidFrom: any, temporalAvoidTo: any;
+let temporalAvoidFrom: any; let temporalAvoidTo: any;
 
 /** 是否在 avoidRooms 里且不是自己的房（自己的房即使被列也照走，防止误封）。 */
 function isAvoidedRoom(roomName: any): boolean {
@@ -600,7 +585,7 @@ function isAvoidedRoom(roomName: any): boolean {
 }
 
 /** findRoute 回调：碰到 avoidRooms 给 Infinity，高速路便宜、普通房 1.15。 */
-function routeCallback(nextRoomName: any, fromRoomName: any): number {    // 避开 avoidRooms 设置了的
+function routeCallback(nextRoomName: any): number {    // 避开 avoidRooms 设置了的
     if (isAvoidedRoom(nextRoomName)) {
         return Infinity;
     }
@@ -609,10 +594,10 @@ function routeCallback(nextRoomName: any, fromRoomName: any): number {    // 避
 
 /** 带临时出口封闭的 route 回调（记在 temporalAvoidFrom/To 的那一条边走不通）。 */
 function bypassRouteCallback(nextRoomName: any, fromRoomName: any): number {
-    if (fromRoomName == temporalAvoidFrom && nextRoomName == temporalAvoidTo) {
+    if (fromRoomName === temporalAvoidFrom && nextRoomName === temporalAvoidTo) {
         return Infinity;
     }
-    return routeCallback(nextRoomName, fromRoomName);
+    return routeCallback(nextRoomName);
 }
 
 /**
@@ -668,14 +653,14 @@ function bypassMy(creep: any): boolean {
     return creep.my && (creep.memory.dontPullMe || lockedCivilian(creep));
 }
 
-let bypassRoomName: any, bypassCostMat: any, bypassIgnoreCondition: any, userCostCallback: any, costMat: any, route: any;
+let bypassRoomName: any; let bypassCostMat: any; let bypassIgnoreCondition: any; let userCostCallback: any; let costMat: any; let route: any;
 
 /** findTemporalPath 用的 roomCallback：本房用刚克隆并标了挡路 creep 的矩阵，其余房用缓存矩阵。 */
 function bypassRoomCallback(roomName: any): any {
     if (isAvoidedRoom(roomName)) {
         return false;
     }
-    if (roomName == bypassRoomName) {     // 在 findTemporalPath 函数里刚刚建立了 costMatrix
+    if (roomName === bypassRoomName) {     // 在 findTemporalPath 函数里刚刚建立了 costMatrix
         costMat = bypassCostMat;
     } else {
         costMat = roomName in costMatrixCache ? costMatrixCache[roomName][findPathIgnoreCondition] : emptyCostMatrix;
@@ -693,7 +678,7 @@ function bypassRoomCallback(roomName: any): any {
 /** 同上，但只搜索 route 上的房间（跨房绕路用）。 */
 function bypassRoomCallbackWithRoute(roomName: any): any {
     if (roomName in route) {
-        if (roomName == bypassRoomName) {     // 在 findTemporalPath 函数里刚刚建立了 costMatrix
+        if (roomName === bypassRoomName) {     // 在 findTemporalPath 函数里刚刚建立了 costMatrix
             costMat = bypassCostMat;
         } else {
             costMat = roomName in costMatrixCache ? costMatrixCache[roomName][findPathIgnoreCondition] : emptyCostMatrix;
@@ -758,10 +743,10 @@ function findTemporalPath(creep: any, toPos: any, ops: any): boolean {
         PathFinderOpts.swampCost = ops.swampCost || 10;
     }
 
-    if (creep.pos.roomName != toPos.roomName) { // findRoute 会导致非最优 path 的问题
+    if (creep.pos.roomName !== toPos.roomName) { // findRoute 会导致非最优 path 的问题
         checkTemporalAvoidExit(creep.pos, creep.room, bypassCostMat);   // 因为 creep 挡路导致的无法通行的出口
         route = findRoute(creep.pos.roomName, toPos.roomName, true);
-        if (route == ERR_NO_PATH) {
+        if (route === ERR_NO_PATH) {
             return false;
         }
         PathFinderOpts.maxRooms = PathFinderOpts.maxRooms || route.length + 1;
@@ -858,9 +843,9 @@ function findPath(fromPos: any, toPos: any, ops: any): any {
         PathFinderOpts.swampCost = ops.swampCost || 10;
     }
 
-    if (fromPos.roomName != toPos.roomName) {   // findRoute 会导致非最优 path 的问题
+    if (fromPos.roomName !== toPos.roomName) {   // findRoute 会导致非最优 path 的问题
         route = findRoute(fromPos.roomName, toPos.roomName);
-        if (route == ERR_NO_PATH) {
+        if (route === ERR_NO_PATH) {
             return { path: [] };
         }
         PathFinderOpts.maxOps = ops.maxOps || 4000 + route.length ** 2 * 100;  // 跨 10 room 则有 4000+10*10*100=14000
@@ -879,7 +864,7 @@ function findPath(fromPos: any, toPos: any, ops: any): any {
     return PathFinder.search(fromPos, { pos: toPos, range: ops.range }, PathFinderOpts);
 }
 
-let combinedX: any, combinedY: any;
+let combinedX: any; let combinedY: any;
 
 /**
  * 把新寻得的路塞进全局缓存：键是 start/end 的 (x+y) 组合，数组里放 start、end 对称但 ops 不同的路。
@@ -915,7 +900,7 @@ function deletePath(path: any): void {
     }
 }
 
-let minX: any, maxX: any, minY: any, maxY: any;
+let minX: any; let maxX: any; let minY: any; let maxY: any;
 
 /**
  * 找同房缓存路径：start 允许 ±2 的 (x+y) 漂移、第二步要相邻，避免复用「起点差不多但不是最优」的路。
@@ -982,7 +967,7 @@ function findLongPathInCache(formalFromPos: any, formalToPos: any, creepCache: a
     return false;
 }
 
-let startRoomName: any, endRoomName: any;
+let startRoomName: any; let endRoomName: any;
 
 /**
  * 给跨房路或敌方房间路登记清理时间（起止点都在自己房间的路永不清，省掉重复找路）。
@@ -994,7 +979,7 @@ function setPathTimer(creepCache: any): void {
         startRoomName = posArray[0].roomName;
         endRoomName = posArray[posArray.length - 1].roomName;
         const startRoom: any = Game.rooms[startRoomName];
-        if (startRoomName != endRoomName || (startRoomName in Game.rooms && startRoom.controller && !startRoom.controller.my)) {    // 跨房路或者敌方房间路
+        if (startRoomName !== endRoomName || (startRoomName in Game.rooms && startRoom.controller && !startRoom.controller.my)) {    // 跨房路或者敌方房间路
             if (!(Game.time + pathClearDelay in pathCacheTimer)) {
                 pathCacheTimer[Game.time + pathClearDelay] = [];
             }
@@ -1008,7 +993,7 @@ function setPathTimer(creepCache: any): void {
 const defaultVisualizePathStyle: any = { fill: 'transparent', stroke: '#fff', lineStyle: 'dashed', strokeWidth: .15, opacity: .1 };
 
 /** 复用的画线临时数组（避免每 tick 每个 creep 都新建数组）。 */
-let tempArray: any[] = [];
+const tempArray: any[] = [];
 
 /**
  * 画出本房内的路径段：从 creep 当前位置画到当前房边界或终点，只画本房部分。
@@ -1024,10 +1009,10 @@ function showVisual(creep: any, toPos: any, posArray: any, startIdx: any, idxSte
     tempArray.push(creep.pos);
     const thisRoomName = creep.room.name;
     _.defaults(visualStyle, defaultVisualizePathStyle);
-    for (let i = startIdx; i in posArray && posArray[i].roomName == thisRoomName; i += idxStep) {
+    for (let i = startIdx; i in posArray && posArray[i].roomName === thisRoomName; i += idxStep) {
         tempArray.push(posArray[i]);
     }
-    if (toPos.roomName == thisRoomName) {
+    if (toPos.roomName === thisRoomName) {
         tempArray.push(toPos);
     }
     creep.room.visual.poly(tempArray, visualStyle);
@@ -1068,24 +1053,6 @@ function moveOneStep(creep: any, visualStyle: any, toPos: any): any {
 }
 
 /**
- * 按缓存路径反向走一步（deprecated，0.9.3 起不再反向复用路径，仅保留兼容）。
- * @param {Creep} creep
- * @param {PolyStyle} visualStyle
- * @param {RoomPosition} toPos
- */
-function moveOneStepReverse(creep: any, visualStyle: any, toPos: any): any {
-    const creepCache = creepPathCache[creep.name];
-    if (visualStyle) {
-        showVisual(creep, toPos, creepCache.path.posArray, creepCache.idx, -1, visualStyle);
-    }
-    if (creep.fatigue) {
-        return ERR_TIRED;
-    }
-    creepMoveCache[creep.name] = Game.time;
-    return originMove.call(creep, (creepCache.path.directionArray[creepCache.idx--] + 3) % 8 + 1);
-}
-
-/**
  * 开始走一条路（缓存命中或刚寻到都走这里）：从 creep 当前所在点附近找到路径上的 idx，
  * 先尝试对穿下一格，再朝下一格 move 一步。
  * @param {Creep} creep
@@ -1117,57 +1084,20 @@ function startRoute(creep: any, pathCache: any, visualStyle: any, toPos: any, ig
 }
 
 /**
- * 方向常数 → 目标格坐标（越界返回 undefined），供 Creep.prototype.move 补丁与外部判位用。
- * @param {RoomPosition} pos
- * @param {DirectionConstant} target
- */
-function direction2Pos(pos: any, target: any): any {
-    if (typeof target != "number") {
-        // target 不是方向常数
-        return undefined;
-    }
-
-    const direction = +target;  // 如果是 string 则由此运算转换成 number
-    const tarpos = {
-        x: pos.x,
-        y: pos.y,
-    };
-    if (direction !== 7 && direction !== 3) {
-        if (direction > 7 || direction < 3) {
-            --tarpos.y;
-        } else {
-            ++tarpos.y;
-        }
-    }
-    if (direction !== 1 && direction !== 5) {
-        if (direction < 5) {
-            ++tarpos.x;
-        } else {
-            --tarpos.x;
-        }
-    }
-    if (tarpos.x < 0 || tarpos.y > 49 || tarpos.x > 49 || tarpos.y < 0) {
-        return undefined;
-    } else {
-        return new RoomPosition(tarpos.x, tarpos.y, pos.roomName);
-    }
-}
-
-/**
  * 统一包装：每 tick 第一次调用时补做 ob 结果检查与 ob 任务下发；开启 CPU 统计时记录耗时。
  * @param {Function} fn
  * @param {string} name
  */
 function wrapFn(fn: any, name: any): any {
-    return function (this: any) {
+    return function (this: any, ...args: any[]) {
         if (obTick < Game.time) {
             obTick = Game.time;
             checkObResult();
             doObTask();
         }
-        if (!enableCpuStats) return fn.apply(this, arguments);
+        if (!enableCpuStats) return fn.apply(this, args);
         startTime = Game.cpu.getUsed();
-        const code = fn.apply(this, arguments);
+        const code = fn.apply(this, args);
         endTime = Game.cpu.getUsed();
         if (endTime - startTime >= 0.2) {
             analyzeCPU[name].sum += endTime - startTime;
@@ -1179,7 +1109,7 @@ function wrapFn(fn: any, name: any): any {
 
 /** 清理过期缓存：死亡 creep 的 path 缓存、长期未复用的 path、过期的 costMatrix（含新手墙带来的 avoidRooms）。 */
 function clearUnused(): void {
-    if (Game.time % pathClearDelay == 0) { // 随机清一次已死亡 creep
+    if (Game.time % pathClearDelay === 0) { // 随机清一次已死亡 creep
         for (const name in creepPathCache) {
             if (!(name in Game.creeps)) {
                 delete creepPathCache[name];
@@ -1192,7 +1122,7 @@ function clearUnused(): void {
             break;
         }
         for (const cachedPath of pathCacheTimer[time]) {
-            if (cachedPath.lastTime == timeNum - pathClearDelay) {
+            if (cachedPath.lastTime === timeNum - pathClearDelay) {
                 deletePath(cachedPath);
             }
         }
@@ -1213,11 +1143,11 @@ function clearUnused(): void {
     }
 }
 
-/***************************************
+/** *************************************
  *  功能实现
  */
 /** 共享给 betterMoveTo 的中间变量，避免每次调用都新建对象/数组。 */
-let ops: any, toPos: any, creepCache: any, path: any, idx: any, posArray: any, found: any;
+let ops: any; let toPos: any; let creepCache: any; let path: any; let idx: any; let posArray: any; let found: any;
 
 /**
  * 把 moveTo 重写一遍：先判到达/可达性，再走缓存路；缓存条件不符就查缓存、找不到再寻路。
@@ -1259,7 +1189,7 @@ function betterMoveTo(this: any, firstArg: any, secondArg?: any, opts?: any): an
         if (isEqual(toPos, this.pos) || ops.range) {  // 已到达
             return OK;
         } // else 走一步
-        if (this.pos.roomName == toPos.roomName && ops.ignoreCreeps) {    // 同房间考虑一下对穿
+        if (this.pos.roomName === toPos.roomName && ops.ignoreCreeps) {    // 同房间考虑一下对穿
             trySwap(this, toPos, false, true);
         }
         creepMoveCache[this.name] = Game.time;      // 用于防止自己移动后被误对穿
@@ -1288,13 +1218,13 @@ function betterMoveTo(this: any, firstArg: any, secondArg?: any, opts?: any): an
     if (creepCache) {  // 有缓存
         path = creepCache.path;
         idx = creepCache.idx;
-        if (path && idx in path.posArray && path.ignoreStructures == !!ops.ignoreDestructibleStructures) {  // 缓存路条件相同
+        if (path && idx in path.posArray && path.ignoreStructures === !!ops.ignoreDestructibleStructures) {  // 缓存路条件相同
             posArray = path.posArray;
             if (isEqual(toPos, creepCache.dst) || inRange(posArray[posArray.length - 1], toPos, ops.range)) {   // 正向走，目的地没变
                 if (isEqual(this.pos, posArray[idx])) {    // 正常
                     if (ops.ignoreCreeps && this.room.storage?.pos && inRange(this.room.storage.pos, this.pos, coreLayoutRange)) {
                         testNearStorageCheck++;
-                        if (trySwap(this, posArray[idx + 1], false, true) == OK) {
+                        if (trySwap(this, posArray[idx + 1], false, true) === OK) {
                             testNearStorageSwap++;
                         }
                     }
@@ -1311,8 +1241,8 @@ function betterMoveTo(this: any, firstArg: any, secondArg?: any, opts?: any): an
                     }
                 } else if (isNear(this.pos, posArray[idx])) {  // 堵路了
                     const code = trySwap(this, posArray[idx], ops.bypassHostileCreeps, ops.ignoreCreeps);  // 检查挡路 creep
-                    if (code == OK) {   // 让这个逻辑掉下去
-                    } else if (code == ERR_INVALID_TARGET) {   // 被不可对穿的 creep 或敌对 creep 挡路，临时绕路
+                    if (code === OK) {   // 让这个逻辑掉下去
+                    } else if (code === ERR_INVALID_TARGET) {   // 被不可对穿的 creep 或敌对 creep 挡路，临时绕路
                         testBypass++;
                         ops.bypassRange = ops.bypassRange || 5; // 默认值
                         if (typeof ops.bypassRange != "number" || typeof ops.range != 'number') {
@@ -1323,7 +1253,7 @@ function betterMoveTo(this: any, firstArg: any, secondArg?: any, opts?: any): an
                         } else {  // 没路
                             return ERR_NO_PATH;
                         }
-                    } else if (code == ERR_NOT_FOUND && isObstacleStructure(this.room, posArray[idx], ops.ignoreDestructibleStructures)) {   // 出现新建筑物挡路，删 costMatrix 和 path 缓存后重寻路
+                    } else if (code === ERR_NOT_FOUND && isObstacleStructure(this.room, posArray[idx], ops.ignoreDestructibleStructures)) {   // 出现新建筑物挡路，删 costMatrix 和 path 缓存后重寻路
                         delete costMatrixCache[this.pos.roomName];
                         deletePath(path);
                     } // else 上 tick 移动失败但也不是建筑/creep 挡路：1. 穿墙路消失；2. 出口被另一个 creep 抢了。
@@ -1338,7 +1268,7 @@ function betterMoveTo(this: any, firstArg: any, secondArg?: any, opts?: any): an
                         // 会每 tick 重复同一判断永久死锁；作废这条缓存路让下次 moveTo 重寻。
                         deletePath(path);
                     } else {
-                        if (this.pos.roomName == posArray[idx - 1].roomName && ops.ignoreCreeps) {    // 不是跨房而是偏离，检查对穿
+                        if (this.pos.roomName === posArray[idx - 1].roomName && ops.ignoreCreeps) {    // 不是跨房而是偏离，检查对穿
                             trySwap(this, posArray[idx - 1], false, true);
                         }
                         if (visualStyle) {
@@ -1367,7 +1297,7 @@ function betterMoveTo(this: any, firstArg: any, secondArg?: any, opts?: any): an
         return ERR_INVALID_ARGS;
     }
 
-    found = this.pos.roomName == toPos.roomName ? findShortPathInCache(formalize(this.pos), formalize(toPos), this.pos, creepCache, ops) : findLongPathInCache(formalize(this.pos), formalize(toPos), creepCache, ops);
+    found = this.pos.roomName === toPos.roomName ? findShortPathInCache(formalize(this.pos), formalize(toPos), this.pos, creepCache, ops) : findLongPathInCache(formalize(this.pos), formalize(toPos), creepCache, ops);
     if (found) {
         testCacheHits++;
     } else {  // 没找到缓存路
@@ -1379,7 +1309,7 @@ function betterMoveTo(this: any, firstArg: any, secondArg?: any, opts?: any): an
         }
 
         let result = findPath(this.pos, toPos, ops);
-        if (!result.path.length || (result.incomplete && result.path.length == 1)) {     // 一步也动不了了
+        if (!result.path.length || (result.incomplete && result.path.length === 1)) {     // 一步也动不了了
             return ERR_NO_PATH;
         }
         result = result.path;
@@ -1402,40 +1332,14 @@ function betterMoveTo(this: any, firstArg: any, secondArg?: any, opts?: any): an
     setPathTimer(creepCache);
 
     if (enableCpuStats) {
-        found ? cacheHitCost += Game.cpu.getUsed() - startCacheSearch : cacheMissCost += Game.cpu.getUsed() - startCacheSearch;
+        if (found) cacheHitCost += Game.cpu.getUsed() - startCacheSearch;
+        else cacheMissCost += Game.cpu.getUsed() - startCacheSearch;
     }
 
     return startRoute(this, creepCache, visualStyle, toPos, ops.ignoreCreeps);
 }
 
-/**
- * 【未启用】为 Creep.prototype.move 增加对穿能力的占位实现（源文件同样留空）。
- * @param {DirectionConstant | Creep} target
- */
-function betterMove(target: any): void {
-
-}
-
-/**
- * 【未启用】findClosestByPath 的占位实现（源文件同样留空）。
- * @param {FindConstant} type
- * @param {FindPathOpts & FilterOptions<FIND_STRUCTURES> & { algorithm?: string }} opts
- */
-function betterFindClosestByPath(type: any, opts: any): void {
-
-}
-
-/**
- * 【未启用】小队寻路的占位实现（源文件同样留空）。
- * opts: memberPos:relativePos[], avoidTowersHigherThan:number, avoidObstaclesHigherThan:number
- * @param {RoomPosition} toPos
- * @param {*} opts
- */
-function findSquadPathTo(toPos: any, opts: any): void {
-
-}
-
-/***************************************
+/** *************************************
  *  初始化
  *  v0.9.x 只启用 moveTo 重写；move / findClosestByPath / flee / autoVisual 保持未启用（与源实现一致）。
  */
@@ -1448,7 +1352,7 @@ for (const roomName of Memory.betterMoveAvoidRooms || []) avoidRooms[roomName] =
 observers = observers.reduce((temp: any[], id: any) => {
     const ob: any = Game.getObjectById(id);
     if (ob && ob.observeRoom && ob.my) {
-        temp.push({ id: id, roomName: ob.room.name, taskQueue: [] });
+        temp.push({ id, roomName: ob.room.name, taskQueue: [] });
     }
     return temp;
 }, [] as any[]);
@@ -1471,11 +1375,11 @@ const betterMoveApi: any = {
         return OK;
     },
     /** 【未启用】move 补丁开关，仅重置统计。 */
-    setChangeMove(bool: any) {
+    setChangeMove(_bool: any) {
         analyzeCPU.move = { sum: 0, calls: 0 };
         return OK;
     },
-    creepPathCache: creepPathCache,
+    creepPathCache,
     /** 切换 moveTo 补丁并重置全部统计。 */
     setChangeMoveTo(bool: any) {
         creepProto.moveTo = wrapFn(bool ? betterMoveTo : originMoveTo, 'moveTo');
@@ -1493,30 +1397,30 @@ const betterMoveApi: any = {
         return OK;
     },
     /** 【未启用】findClosestByPath 补丁开关，仅重置统计。 */
-    setChangeFindClosestByPath(bool: any) {
+    setChangeFindClosestByPath(_bool: any) {
         analyzeCPU.findClosestByPath = { sum: 0, calls: 0 };
         return OK;
     },
     // 保留源文件里拼错的接口名，兼容既有 console 片段。
-    setChangeFindClostestByPath(bool: any) {
-        return this.setChangeFindClosestByPath(bool);
+    setChangeFindClostestByPath(_bool: any) {
+        return this.setChangeFindClosestByPath(_bool);
     },
     /** 设置路径清理延迟；传 undefined 表示不清理（此时仍返回 ERR_INVALID_ARGS，与源实现一致）。 */
-    setPathClearDelay(number: any) {
-        if (typeof number == "number" && number > 0) {
-            pathClearDelay = Math.ceil(number);
+    setPathClearDelay(delay: any) {
+        if (typeof delay == "number" && delay > 0) {
+            pathClearDelay = Math.ceil(delay);
             return OK;
-        } else if (number === undefined) {
+        } else if (delay === undefined) {
             pathClearDelay = undefined;
         }
         return ERR_INVALID_ARGS;
     },
     /** 设置敌对房 costMatrix 的清理延迟；传 undefined 表示不清理。 */
-    setHostileCostMatrixClearDelay(number: any) {
-        if (typeof number == "number" && number > 0) {
-            hostileCostMatrixClearDelay = Math.ceil(number);
+    setHostileCostMatrixClearDelay(delay: any) {
+        if (typeof delay == "number" && delay > 0) {
+            hostileCostMatrixClearDelay = Math.ceil(delay);
             return OK;
-        } else if (number === undefined) {
+        } else if (delay === undefined) {
             hostileCostMatrixClearDelay = undefined;
             return OK;
         }
@@ -1534,7 +1438,7 @@ const betterMoveApi: any = {
     /** 永久回避某个房间，并写进 Memory.betterMoveAvoidRooms 以便重启后保留。 */
     addAvoidRooms(roomName: any) {
         const splited: any = reg1.exec(roomName);
-        if (splited && splited.length == 5) {
+        if (splited && splited.length === 5) {
             avoidRooms[roomName] = 1;
             Memory.betterMoveAvoidRooms = Memory.betterMoveAvoidRooms || [];
             if (!Memory.betterMoveAvoidRooms.includes(roomName)) Memory.betterMoveAvoidRooms.push(roomName);
@@ -1546,10 +1450,10 @@ const betterMoveApi: any = {
     /** 解除房间回避（同时从 Memory 里删掉）。 */
     deleteAvoidRooms(roomName: any) {
         const splited: any = reg1.exec(roomName);
-        if (splited && splited.length == 5 && avoidRooms[roomName]) {
+        if (splited && splited.length === 5 && avoidRooms[roomName]) {
             delete avoidRooms[roomName];
             if (Memory.betterMoveAvoidRooms) {
-                Memory.betterMoveAvoidRooms = Memory.betterMoveAvoidRooms.filter((name: any) => name != roomName);
+                Memory.betterMoveAvoidRooms = Memory.betterMoveAvoidRooms.filter((name: any) => name !== roomName);
             }
             return OK;
         } else {
@@ -1559,9 +1463,9 @@ const betterMoveApi: any = {
     /** 删除某房 costMatrix 以及起止点都在该房的所有路径缓存（修路后手动刷新）。 */
     deletePathInRoom(roomName: any) {
         const splited: any = reg1.exec(roomName);
-        if (splited && splited.length == 5) {
+        if (splited && splited.length === 5) {
             this.deleteCostMatrix(roomName);
-            const fromalCentralPos = formalize({ x: 25, y: 25, roomName: roomName });
+            const fromalCentralPos = formalize({ x: 25, y: 25, roomName });
             minX = fromalCentralPos.x + fromalCentralPos.y - 48;
             maxX = fromalCentralPos.x + fromalCentralPos.y + 48;
             minY = minX;
@@ -1572,7 +1476,7 @@ const betterMoveApi: any = {
                         if (combinedY in globalPathCache[combinedX]) {
                             for (const cachedPath of globalPathCache[combinedX][combinedY]) {     // 这个数组应该会很短
                                 const cachedPosArray = cachedPath.posArray;
-                                if (cachedPosArray[0].roomName == roomName && cachedPosArray[cachedPosArray.length - 1].roomName == roomName) {     // 是这个房间的路
+                                if (cachedPosArray[0].roomName === roomName && cachedPosArray[cachedPosArray.length - 1].roomName === roomName) {     // 是这个房间的路
                                     deletePath(cachedPath);
                                 }
                             }
@@ -1589,8 +1493,9 @@ const betterMoveApi: any = {
     addAvoidExits(fromRoomName: any, toRoomName: any) {
         const splited1: any = reg1.exec(fromRoomName);
         const splited2: any = reg1.exec(toRoomName);
-        if (splited1 && splited1.length == 5 && splited2 && splited2.length == 5) {
-            avoidExits[fromRoomName] ? avoidExits[fromRoomName][toRoomName] = 1 : avoidExits[fromRoomName] = { [toRoomName]: 1 };
+        if (splited1 && splited1.length === 5 && splited2 && splited2.length === 5) {
+            if (avoidExits[fromRoomName]) avoidExits[fromRoomName][toRoomName] = 1;
+            else avoidExits[fromRoomName] = { [toRoomName]: 1 };
             return OK;
         } else {
             return ERR_INVALID_ARGS;
@@ -1600,7 +1505,7 @@ const betterMoveApi: any = {
     deleteAvoidExits(fromRoomName: any, toRoomName: any) {
         const splited1: any = reg1.exec(fromRoomName);
         const splited2: any = reg1.exec(toRoomName);
-        if (splited1 && splited1.length == 5 && splited2 && splited2.length == 5) {
+        if (splited1 && splited1.length === 5 && splited2 && splited2.length === 5) {
             if (fromRoomName in avoidExits && toRoomName in avoidExits[fromRoomName]) {
                 delete avoidExits[fromRoomName][toRoomName];
             }
@@ -1624,7 +1529,9 @@ const betterMoveApi: any = {
         text += `\ncache hit avg cost: ${(hitCost).toFixed(5)}, cache miss avg cost: ${(missCost).toFixed(5)}, total avg cost: ${(hitCost * (1 - missRate) + missCost * missRate).toFixed(5)}`;
         return text;
     },
-    clear: () => { }
+    clear: () => {
+        // 统计由外部按需重置，这里没有内部状态需要清理。
+    }
 };
 
 global.BetterMove = betterMoveApi;
@@ -1640,7 +1547,7 @@ if (!creepProto.$moveTo) {
         const pos = this.pos;
         const memory = this.memory;
         const lastPos = memory.lastPos;
-        if (lastPos && lastPos.x == pos.x && lastPos.y == pos.y && lastPos.roomName == pos.roomName) {
+        if (lastPos && lastPos.x === pos.x && lastPos.y === pos.y && lastPos.roomName === pos.roomName) {
             if (lastPos.time < 6) {
                 lastPos.time += 1;
                 if (lastPos.time > 6 && memory.dontPullMe !== true) memory.dontPullMe = true;

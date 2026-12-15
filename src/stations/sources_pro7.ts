@@ -30,12 +30,12 @@ export const sourceMethods7: any = {
      */
     outerDefenseAssignments(roomName: any) {
         const game: any = Game;
-        if (game._outerDefAssignTick != Game.time) {
+        if (game._outerDefAssignTick !== Game.time) {
             game._outerDefAssignTick = Game.time;
             const all: any = game._outerDefAssignAll = {};
             for (const name in Game.creeps) {
                 const c = Game.creeps[name];
-                if (c.memory.role != "outerHarvestDefenser") continue;
+                if (c.memory.role !== "outerHarvestDefenser") continue;
                 const t = c.headTask && c.headTask();
                 if (!t || !t.roomName) continue;
                 (all[t.roomName] = all[t.roomName] || []).push(c);
@@ -51,10 +51,10 @@ export const sourceMethods7: any = {
      */
     squadDefenderShouldRecycle(creep: any, task: any) {
         if (!creep || !task || !task.roomName) return false;
-        if (!creep.room || creep.room.name != task.roomName) return false;   // 到场再判
+        if (!creep.room || creep.room.name !== task.roomName) return false;   // 到场再判
         if (!creep.body || !creep.body.some((p: any) => p.boost)) return false; // 只有 T3 小队体型
         const invaders = creep.room.find(FIND_HOSTILE_CREEPS)
-            .filter((c: any) => c.owner && c.owner.username == "Invader" && pro.outerInvaderIsAggressive(c));
+            .filter((c: any) => c.owner && c.owner.username === "Invader" && pro.outerInvaderIsAggressive(c));
         if (invaders.length) {
             creep.memory.invaderLastSeen = Game.time;
             return false;
@@ -113,12 +113,12 @@ export const sourceMethods7: any = {
         const hostiles = room.find(FIND_HOSTILE_CREEPS);
         // 双怪只由专项策略评估，最多一只近战，不挂 T3；打不过则维持撤退。
         // 只剩 heal-only Invader 不算威胁（用户 2026-11-29）。
-        const invaders = hostiles.filter((c: any) => c.owner && c.owner.username == "Invader"
+        const invaders = hostiles.filter((c: any) => c.owner && c.owner.username === "Invader"
             && pro.outerInvaderIsAggressive(c));
-        const otherHostiles = hostiles.filter((c: any) => !(c.owner && c.owner.username == "Invader"));
+        const otherHostiles = hostiles.filter((c: any) => !(c.owner && c.owner.username === "Invader"));
         if (hostiles.length && !invaders.length && !otherHostiles.length) {
             const lairs = room.find(FIND_STRUCTURES)
-                .filter((s2: any) => s2.structureType == STRUCTURE_KEEPER_LAIR).length;
+                .filter((s2: any) => s2.structureType === STRUCTURE_KEEPER_LAIR).length;
             if (!lairs) return 0;                 // 只剩 heal-only Invader：房间已安全
         }
         if (invaders.length >= 2) return 1;
@@ -126,20 +126,20 @@ export const sourceMethods7: any = {
         // （不压缩编制），普通外矿房一只防守足够。
         if (invaders.length === 1) {
             const lairs = room.find(FIND_STRUCTURES)
-                .filter((s2: any) => s2.structureType == STRUCTURE_KEEPER_LAIR).length;
+                .filter((s2: any) => s2.structureType === STRUCTURE_KEEPER_LAIR).length;
             if (lairs) return Math.max(1, Math.min(4, Math.ceil(lairs / 2)));
             return 1;
         }
         // 用户 2026-10-20：编制按 lair 数量 ÷ 2（一爬管两窝），不再按 Source Keeper 1:1。
         // 一个 keeper 房是 4 lair / 3 源；实测 W34N55 开局 3 只 keeper 派了 3 只，
         // 清到只剩 1 只后第 3 只就白站（且没有退役逻辑）。
-        const lairs = room.find(FIND_STRUCTURES).filter((s2: any) => s2.structureType == STRUCTURE_KEEPER_LAIR).length;
+        const lairs = room.find(FIND_STRUCTURES).filter((s2: any) => s2.structureType === STRUCTURE_KEEPER_LAIR).length;
         if (lairs) return Math.max(base, Math.min(4, Math.ceil(lairs / 2)));
         // 拿不到 lair 数据时按 Source Keeper 数退回旧口径。
-        const keepers = hostiles.filter((c: any) => c.owner && c.owner.username == "Source Keeper").length;
-        const otherFoes = hostiles.some((c: any) => !(c.owner && c.owner.username == "Invader"));
+        const keepers = hostiles.filter((c: any) => c.owner && c.owner.username === "Source Keeper").length;
+        const otherFoes = hostiles.some((c: any) => !(c.owner && c.owner.username === "Invader"));
         // 普通外矿房的玩家/其它敌对：一只近战就够（用户 2026-12-03）。
-        if (keepers == 0 && otherFoes) return 1;
+        if (keepers === 0 && otherFoes) return 1;
         return Math.max(base, Math.min(4, keepers));
     },
     /**
@@ -168,7 +168,7 @@ export const sourceMethods7: any = {
     outerDefenseLairGroups(room: any, lairs: any) {
         const key = lairs.map((e: any) => e.id).join(",");
         const mem = room.memory;
-        if (mem.defenseLairGroups && mem.defenseLairGroupsKey == key) {
+        if (mem.defenseLairGroups && mem.defenseLairGroupsKey === key) {
             const byId: any = {};
             lairs.forEach((e: any) => byId[e.id] = e);
             const cached = mem.defenseLairGroups.map((ids: any) => ids.map((id: any) => byId[id]).filter((e: any) => e));
@@ -179,7 +179,7 @@ export const sourceMethods7: any = {
         for (let i = 0; i < n; i++) {
             dist.push([]);
             for (let j = 0; j < n; j++) {
-                if (i == j) dist[i].push(0);
+                if (i === j) dist[i].push(0);
                 else if (j < i) dist[i].push(dist[j][i]);
                 else {
                     const p = PathFinder.search(lairs[i].pos, lairs[j].pos,
@@ -190,9 +190,9 @@ export const sourceMethods7: any = {
         }
         const target = Math.ceil(n / srcConst.OUTER_DEFENSE_LAIRS_PER_CREEP);
         let best: any = null;
-        const used: boolean[] = [], cur: number[][] = [];
+        const used: boolean[] = []; const cur: number[][] = [];
         const evalCur = () => {
-            if (cur.length != target) return;
+            if (cur.length !== target) return;
             let cost = 0;
             cur.forEach((g: number[]) => {
                 let mx = 0;
@@ -201,7 +201,7 @@ export const sourceMethods7: any = {
                 }
                 cost += mx;
             });
-            if (!best || cost < best.cost) best = { cost: cost, groups: cur.map((g: number[]) => g.slice()) };
+            if (!best || cost < best.cost) best = { cost, groups: cur.map((g: number[]) => g.slice()) };
         };
         const rec = () => {
             if (cur.length > target) return;
@@ -236,7 +236,7 @@ export const sourceMethods7: any = {
         const fixed = Number(Memory.marketSettings && Memory.marketSettings.outerDefensePatrolDwell);
         if (fixed > 0) return fixed;
         if (posts.length < 2) return srcConst.OUTER_DEFENSE_PATROL_DWELL;
-        const a = posts[0].pos, b = posts[1].pos;
+        const a = posts[0].pos; const b = posts[1].pos;
         const travel = Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
         const dwell = Math.round((srcConst.OUTER_DEFENSE_LAIR_CYCLE - travel * 2) / 2);
         return Math.max(srcConst.OUTER_DEFENSE_MIN_DWELL, Math.min(srcConst.OUTER_DEFENSE_MAX_DWELL, dwell));
@@ -245,7 +245,7 @@ export const sourceMethods7: any = {
     nearDefensePosts(pos: any, posts: any) {
         if (!posts || !posts.length) return true;   // 没有窝就不限制，退回原来的全房接战
         for (const p of posts) {
-            if (pos.roomName == p.pos.roomName && pos.getRangeTo(p.pos) <= srcConst.OUTER_DEFENSE_GUARD_RADIUS) return true;
+            if (pos.roomName === p.pos.roomName && pos.getRangeTo(p.pos) <= srcConst.OUTER_DEFENSE_GUARD_RADIUS) return true;
         }
         return false;
     },
@@ -268,7 +268,7 @@ export const sourceMethods7: any = {
         // 只有确实有 Invader 时才保留常规防御（2026-12-03 用户：一只就够了）。
         if (harRoom && Memory.contestRooms && Memory.contestRooms[targetName]) {
             const hasInvader = harRoom.find(FIND_HOSTILE_CREEPS)
-                .some((c: any) => c.owner && c.owner.username == "Invader");
+                .some((c: any) => c.owner && c.owner.username === "Invader");
             if (!hasInvader) return null;
         }
         const retreat = pro.outerRetreatState(targetName);
@@ -311,7 +311,7 @@ export const sourceMethods7: any = {
             if (!harRoom) return;
             let em: any = harRoom.find(FIND_HOSTILE_CREEPS).filter((h: any) => pro.outerHostileIsThreat(h)).head();
             if (!em) em = harRoom.find(FIND_HOSTILE_STRUCTURES)
-                .filter((e: any) => e.structureType == STRUCTURE_INVADER_CORE || e.structureType == STRUCTURE_KEEPER_LAIR).head();
+                .filter((e: any) => e.structureType === STRUCTURE_INVADER_CORE || e.structureType === STRUCTURE_KEEPER_LAIR).head();
             if (em && !front) needSpawn = true;
         }
         if (!needSpawn) return;
@@ -324,7 +324,7 @@ export const sourceMethods7: any = {
         // This is max room capacity, not a temporary partly filled hive.
         // Only a current, bounded NPC matchup may authorize a slower melee body.
         const defenseCapacity = spawnRoom.getEnergyCapacityAvailable?.() ?? spawnRoom.energyCapacityAvailable;
-        let melee: any = undefined;
+        let melee: any;
         const meleeTargets = harRoom && (() => {
             const live = pro.defenseHostiles(harRoom);
             if (live.some((c: any) => !["Invader", "Source Keeper"].includes(c.owner?.username) || !c.body?.length)
@@ -364,7 +364,7 @@ export const sourceMethods7: any = {
         const assign = pro.outerDefenseAssignmentForSpawn(harRoom, front, replacingFront);
         let assignOps: any = assign.group === undefined
             ? undefined : { defenseGroup: assign.group, defenseLairIds: assign.lairIds };
-        if (cfg.kind == "rangedKiter")
+        if (cfg.kind === "rangedKiter")
             assignOps = Object.assign({}, assignOps || {}, { rangedKiter: true });
         const tasks = pro.generatorOuterHarDefenseTask(assign.station || data, assignOps);
         if (cfg.boostRes && _.keys(cfg.boostRes).length) {
@@ -407,14 +407,14 @@ export const sourceMethods7: any = {
     powerSource(room: any, source: any, level: any) {
         const tmp: any = room.memory[pro.stationName] = room.memory[pro.stationName] || {};
         if (source.id && !tmp[source.id]) tmp[source.id] = {};
-        tmp[source.id]["lastPowerTime"] = Game.time;
-        tmp[source.id]["lastPowerLevel"] = level;
+        tmp[source.id].lastPowerTime = Game.time;
+        tmp[source.id].lastPowerLevel = level;
     },
     /** 该矿点缓存的单程寻路时间（没有登记过就退回 50）。 */
     sourcePathTime(room: any, source: any) {
         const tmp: any = room.memory[pro.stationName] = room.memory[pro.stationName] || {};
         if (source.id && !tmp[source.id]) tmp[source.id] = {};
-        return tmp[source.id]["pathTime"] || 50;
+        return tmp[source.id].pathTime || 50;
     },
     /** 仅在 Memory.visualOuterRoad 配置时绘制缓存外矿路线，零常驻开销。 */
     drawOuterRoadDebug() {
@@ -440,7 +440,7 @@ export const sourceMethods7: any = {
             path.forEach((pos: any, index: number) => {
                 const previous = path[index - 1];
                 const visual = new RoomVisual(pos.roomName);
-                if (previous && previous.roomName == pos.roomName) {
+                if (previous && previous.roomName === pos.roomName) {
                     visual.line(previous.x, previous.y, pos.x, pos.y, { color: lineColor, width: 0.12, opacity: 0.75 });
                 }
                 // 每个路点按**当前状态**上色，直接回答「这段路修好了没」：
@@ -450,13 +450,13 @@ export const sourceMethods7: any = {
                 if (!room) return;
                 let state = "gap";
                 const st = room.lookForAt(LOOK_STRUCTURES, pos.x, pos.y);
-                if (st.some((s: any) => s.structureType == STRUCTURE_ROAD)) state = "road";
+                if (st.some((s: any) => s.structureType === STRUCTURE_ROAD)) state = "road";
                 else if (st.length) state = "other";
                 else if (room.lookForAt(LOOK_CONSTRUCTION_SITES, pos.x, pos.y)
-                    .some((s: any) => s.structureType == STRUCTURE_ROAD)) state = "site";
-                const color = state == "road" ? "#22c55e"
-                    : state == "site" ? "#eab308"
-                        : state == "other" ? "#94a3b8" : "#ef4444";
+                    .some((s: any) => s.structureType === STRUCTURE_ROAD)) state = "site";
+                const color = state === "road" ? "#22c55e"
+                    : state === "site" ? "#eab308"
+                        : state === "other" ? "#94a3b8" : "#ef4444";
                 visual.circle(pos.x, pos.y, { radius: 0.12, fill: color, opacity: 0.9 });
             });
             const start = path[0];
@@ -483,7 +483,7 @@ export const sourceMethods7: any = {
         sources.forEach((e: any) => {
             if (!tmp[e.id]) tmp[e.id] = tmp[e.id] || {};
             /** todo 更新寻找的算法 */
-            let container: any = Game.getObjectById(tmp[e.id]["container"]);
+            let container: any = Game.getObjectById(tmp[e.id].container);
             if (!container) container = (room as any)[STRUCTURE_CONTAINER]
                 .filter((c: any) => c.pos.isNearTo(e) && !usedContainer[c.id]).head();
             // "一容器只归一个源"的去重：原来 usedContainer 只读从不写，恒为空对象，
@@ -493,19 +493,19 @@ export const sourceMethods7: any = {
             if (container) {
                 links = (room as any)[STRUCTURE_LINK].filter((e2: any) => container.pos.isNearTo(e2));
             }
-            tmp[e.id]["roomName"] = e.room.name;
-            tmp[e.id]["id"] = e.id;
-            tmp[e.id]["x"] = e.pos.x;
-            tmp[e.id]["y"] = e.pos.y;
-            tmp[e.id]["creeps"] = tmp[e.id]["creeps"] || [];
-            tmp[e.id]["spawnTime"] = tmp[e.id]["spawnTime"] || 0;
-            tmp[e.id]["pathTime"] = tmp[e.id]["pathTime"] || undefined;
+            tmp[e.id].roomName = e.room.name;
+            tmp[e.id].id = e.id;
+            tmp[e.id].x = e.pos.x;
+            tmp[e.id].y = e.pos.y;
+            tmp[e.id].creeps = tmp[e.id].creeps || [];
+            tmp[e.id].spawnTime = tmp[e.id].spawnTime || 0;
+            tmp[e.id].pathTime = tmp[e.id].pathTime || undefined;
             if (!room.controller && e.energyCapacity === (typeof SOURCE_ENERGY_KEEPER_CAPACITY === "number" ? SOURCE_ENERGY_KEEPER_CAPACITY : 4000))
                 tmp[e.id].keeperSource = true;
             else delete tmp[e.id].keeperSource;
-            tmp[e.id]["container"] = container ? container.id : undefined;
-            tmp[e.id]["link"] = links[0] ? links[0].id : undefined;
-            tmp[e.id]["link2"] = links[1] ? links[1].id : undefined;
+            tmp[e.id].container = container ? container.id : undefined;
+            tmp[e.id].link = links[0] ? links[0].id : undefined;
+            tmp[e.id].link2 = links[1] ? links[1].id : undefined;
         });
     },
     // ===== 片段结束（对应源文件 7288 行 update 结尾） =====

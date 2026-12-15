@@ -11,7 +11,7 @@
 import { RES_COLOR_MAP, RES_TREE } from "../data/resourcePalette";
 
 /** 资源 -> 数量。 */
-type ResourceMap = { [resource: string]: number };
+interface ResourceMap { [resource: string]: number }
 
 /** 控制台安全输出：不支持 HTML 时退化为纯文本。 */
 function printRichHtml(html: string): void {
@@ -24,7 +24,7 @@ const roomResSvg = (res: ResourceMap, allCnt: number, len: number): string => {
     const entries = Object.entries(res).sort((a, b) => b[1] - a[1]);
     let left = 0;
     const svgs = entries.map(e => {
-        if (e[0] == "empty") return "";
+        if (e[0] === "empty") return "";
         const t = `<rect x="${left / allCnt * len}" width="${e[1] / allCnt * len}" height="8" fill="${RES_COLOR_MAP[e[0]]}"/>`;
         left += e[1];
         return t;
@@ -236,7 +236,7 @@ const HelperRoomResourceApi = {
         const bWhite = gent("G");
 
         const formatNumber = (n: number): string => {
-            const b = parseInt(String(n)).toString();
+            const b = parseInt(String(n), 10).toString();
             const len = b.length;
             if (len <= 3) return b;
             const r = len % 3;
@@ -306,7 +306,7 @@ const HelperRoomResourceApi = {
             let terminalFreeCap = 0;
             if (room.storage) storageFreeCap += room.storage.store.getFreeCapacity();
             if (room.terminal) terminalFreeCap = room.terminal.store.getFreeCapacity();
-            if (storageFreeCap || terminalFreeCap) res["empty"] = storageFreeCap + terminalFreeCap;
+            if (storageFreeCap || terminalFreeCap) res.empty = storageFreeCap + terminalFreeCap;
 
             const storage = room.storage ? room.storage.store : {};
             const terminal = room.terminal ? room.terminal.store : {};

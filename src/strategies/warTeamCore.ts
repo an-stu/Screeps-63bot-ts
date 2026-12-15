@@ -26,6 +26,7 @@ const teamPathCache: any = {};
 
 /** 空任务：仅作为 registerFlag1t 的落点，孵化完成后立刻登记到旗上。 */
 (Creep.prototype as any).doNothing = function (this: any): void {
+    // 空任务占位：只作为任务栈落点，不产生动作。
 };
 
 /** 把爬登记到任务旗上：flag._creeps 是本 tick 列表，flag.memory.creeps 是持久 id 列表。 */
@@ -72,7 +73,7 @@ const action: any = {
 
     /** 按爬的即时伤害从高到低排序；伤害相同时按 id 字典序，保证排序稳定。 */
     sortTeamByDamage: (creeps: any[]): any[] => creeps.map((e: any) => [e, e.possibleDamage(true, 1, false, true)])
-        .sort((a: any[], b: any[]) => a[1] == b[1] ? a[0].id.localeCompare(b[0].id) : b[1] - a[1])
+        .sort((a: any[], b: any[]) => a[1] === b[1] ? a[0].id.localeCompare(b[0].id) : b[1] - a[1])
         .map((a: any[]) => a[0]),
 
     /** 记录方阵四角各站着谁：flag._directCreeps[方向标记] = creep。 */
@@ -99,9 +100,9 @@ const action: any = {
         const originPos = action.getOriginPos(flag);
         const targetPos = flag._targetPos;
         if (flag._creeps.map((e: any) => e.pos.roomName).toSet().size > 1) return false; // 不都在一个房间
-        if (!targetPos || Game.time % 2 == 0) return false;
+        if (!targetPos || Game.time % 2 === 0) return false;
 
-        if (action.debugShow && targetPos.roomName == originPos.roomName) {
+        if (action.debugShow && targetPos.roomName === originPos.roomName) {
             HelperVisual.showLine(
                 { x: originPos.x + 0.5, y: originPos.y + 0.5, roomName: originPos.roomName },
                 { x: targetPos.x, y: targetPos.y, roomName: targetPos.roomName },
@@ -115,17 +116,16 @@ const action: any = {
 
         const directA = MASK_POS_MAP[diff.x > 0 ? 1 : 0][diff.y > 0 ? 1 : 0]; // 第一个输出位置
         let directB: any; // 第二个输出位置
-        let directC: any; // 第三个输出位置，B 的反方向
         const directD = POS_MARK[(POS_MARK_INDEX[directA] + 2) % 4]; // 第四个输出位置，A 的反方向
 
         const rotate45 = { x: -diff.x + diff.y, y: diff.x + diff.y }; // 目标方向先旋转 45 度
-        if (rotate45.x == 0 || rotate45.y == 0) { // 正好在对角线上
+        if (rotate45.x === 0 || rotate45.y === 0) { // 正好在对角线上
             directB = POS_MARK[(POS_MARK_INDEX[directA] + 3) % 4]; // 直接找邻座
         } else {
             directB = MASK_POS_MAP[rotate45.y > 0 ? 1 : 0][rotate45.x > 0 ? 1 : 0]; // 旋转后的象限就是第二个位置
-            if (directA == directB) directB = POS_MARK[(POS_MARK_INDEX[directA] + 3) % 4]; // 和第一个重了就换方向
+            if (directA === directB) directB = POS_MARK[(POS_MARK_INDEX[directA] + 3) % 4]; // 和第一个重了就换方向
         }
-        directC = POS_MARK[(POS_MARK_INDEX[directB] + 2) % 4];
+        const directC = POS_MARK[(POS_MARK_INDEX[directB] + 2) % 4]; // 第三个输出位置，B 的反方向
 
         // 位置已确定，开始按伤害交换站位
         // A dismantler cannot damage a creep. Give the contact tile to
@@ -137,7 +137,7 @@ const action: any = {
             const currentDamage = flag._directCreeps[dir] ? damageMap[flag._directCreeps[dir].id] : 0;
             let damage = 0;
             let damageCreep: any = 0;
-            let direct: any = undefined;
+            let direct: any;
             others.map((e: any) => [e, flag._directCreeps[e]]).forEach((e: any) => { // 找比他伤害更高的爬
                 if (e[1]) {
                     const d = damageMap[e[1].id];
@@ -165,7 +165,7 @@ const action: any = {
                 if (!vec) continue;
                 if (originPos.x + vec[0] < 0 || originPos.x + vec[0] > 49 || originPos.y + vec[1] < 0 || originPos.y + vec[1] > 49) continue;
                 const pos = new RoomPosition(originPos.x + vec[0], originPos.y + vec[1], creep.pos.roomName);
-                if (pos.x != creep.pos.x || pos.y != creep.pos.y) {
+                if (pos.x !== creep.pos.x || pos.y !== creep.pos.y) {
                     creep.moveTo(pos);
                     switched = true;
                 }
@@ -182,23 +182,23 @@ const action: any = {
 
         const creeps = flag._creeps;
         const pos = (() => {
-            let top: any = undefined; // 右上角（找不到左上角时的备选）
+            let top: any; // 右上角（找不到左上角时的备选）
             for (let i = 0; i < creeps.length; i++) {
                 for (let j = 0; j < creeps.length; j++) {
-                    if (i == j) continue;
+                    if (i === j) continue;
                     const vector = creeps[j].pos.crossRoomSubPos(creeps[i]);
                     if (vector.x >= 1 && vector.y >= 1) return creeps[i].pos; // 就是左上角
-                    if (vector.x >= 1 && vector.y == 0) top = creeps[i].pos; // 记录右上角
+                    if (vector.x >= 1 && vector.y === 0) top = creeps[i].pos; // 记录右上角
                 }
             }
-            if (creeps.length == 3 && top) { // 只有 3 个的时候特判
+            if (creeps.length === 3 && top) { // 只有 3 个的时候特判
                 let cnt = 0;
                 creeps.forEach((e: any) => {
                     const vec = e.pos.crossRoomSubPos(top);
-                    if (vec.x >= 1 && vec.y == 0) cnt += 1;
-                    if (vec.y >= 1 && vec.x == 0) cnt += 1;
+                    if (vec.x >= 1 && vec.y === 0) cnt += 1;
+                    if (vec.y >= 1 && vec.x === 0) cnt += 1;
                 });
-                if (cnt == 2) return top;
+                if (cnt === 2) return top;
             }
             if (top) return top.getDirectPos(LEFT); // 右上角的左边
             return undefined;
@@ -241,16 +241,16 @@ const action: any = {
             const targetPos = flag._attackingTarget.pos;
             const diffX = targetPos.x - startPos.x;
             const diffY = targetPos.y - startPos.y;
-            if (diffX == -1 && diffY == -1) { // 左上角
+            if (diffX === -1 && diffY === -1) { // 左上角
                 if (checkTeamMoveAble(LEFT)) return LEFT;
                 if (checkTeamMoveAble(TOP)) return TOP;
-            } else if (diffX == 2 && diffY == -1) { // 右上角
+            } else if (diffX === 2 && diffY === -1) { // 右上角
                 if (checkTeamMoveAble(TOP)) return TOP;
                 if (checkTeamMoveAble(RIGHT)) return RIGHT;
-            } else if (diffX == 2 && diffY == 2) { // 右下角
+            } else if (diffX === 2 && diffY === 2) { // 右下角
                 if (checkTeamMoveAble(RIGHT)) return RIGHT;
                 if (checkTeamMoveAble(BOTTOM)) return BOTTOM;
-            } else if (diffX == -1 && diffY == 2) { // 左下角
+            } else if (diffX === -1 && diffY === 2) { // 左下角
                 if (checkTeamMoveAble(BOTTOM)) return BOTTOM;
                 if (checkTeamMoveAble(LEFT)) return LEFT;
             }
@@ -276,7 +276,7 @@ const action: any = {
 
     /** 寻路休眠期的兜底：每 7 tick 用 ticksToLive 相位错开做一次微调走位。 */
     stayAndSleepFindPath(flag: any): any {
-        if (flag._creeps.head().ticksToLive % 7 == 0) return action.getSmallMove(flag);
+        if (flag._creeps.head().ticksToLive % 7 === 0) return action.getSmallMove(flag);
         return undefined;
     },
 
@@ -314,7 +314,7 @@ const action: any = {
         flag.memory.pathMode = pathMode;
         const startPos = action.getOriginPos(flag);
 
-        const flee1Tick = pathMode == lastPathMode && (creeps.every((e: any) => e.hitsMax == e.hits) || !creeps.find((e: any) => e.pos.isBorder()));
+        const flee1Tick = pathMode === lastPathMode && (creeps.every((e: any) => e.hitsMax === e.hits) || !creeps.find((e: any) => e.pos.isBorder()));
         if ((flee1Tick && !pathMode) && action.checkCachePathOK(flag))
             return action.directionByCachePath(flag);
 
@@ -324,22 +324,22 @@ const action: any = {
             && goals.some((s: any) => s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_TOWER);
         const checkAttackingStructs = (): any => creeps.every((e: any) => !e.pos.isBorder()) && goals.find((e: any) => creeps.find((c: any) => e.pos.isNearTo(c))); // 已经贴住建筑就不重算路径
         if ((flee1Tick && !pathMode) && (flag.memory.lastCalPath + 10 > Game.time || (forceSpawn && creeps.head().ticksToLive % 30 && checkAttackingStructs()))) {
-            if (flag._creeps.head().ticksToLive % 7 == 0) return action.getSmallMove(flag);
+            if (flag._creeps.head().ticksToLive % 7 === 0) return action.getSmallMove(flag);
             return undefined;
         }
         const newGoals: any[] = [];
 
-        const needFlee = pathMode == "flee" ? 1 : 0;
+        const needFlee = pathMode === "flee" ? 1 : 0;
         const reach = !pathMode && action.checkRanged(flag) ? 3 : 1;
         goals.forEach((e: any) => e._range = (!needFlee || !e.body) ? reach : (e.getActiveBodyparts(RANGED_ATTACK) ? 5 : (e.getActiveBodyparts(ATTACK) ? 3 : 1)));
 
         const visited: any = {};
-        let rangePlus = pathMode == "avoid" ? 2 : (pathMode == "flee" ? 7 : 0);
-        if (creeps.length == 2 && rangePlus) rangePlus += 1; // 两人小队要多一格
+        let rangePlus = pathMode === "avoid" ? 2 : (pathMode === "flee" ? 7 : 0);
+        if (creeps.length === 2 && rangePlus) rangePlus += 1; // 两人小队要多一格
         goals = goals.sort((a: any, b: any) => (b._range || 0) - (a._range || 0));
         if (creeps.length < 3) {
             for (const item of goals) { // 1-2 人模式
-                if (item.pos.x == 0 || item.pos.y == 0 || item.pos.x == 49 || item.pos.y == 49) continue; // 边缘目标会卡房门
+                if (item.pos.x === 0 || item.pos.y === 0 || item.pos.x === 49 || item.pos.y === 49) continue; // 边缘目标会卡房门
                 const p = new RoomPosition(item.pos.x, item.pos.y, item.pos.roomName);
                 if (!visited[p.hashCode()]) {
                     visited[p.hashCode()] = true;
@@ -348,7 +348,7 @@ const action: any = {
             }
         } else {
             for (const item of goals) { // 4 人模式：目标四角都算一次
-                if (item.pos.x == 0 || item.pos.y == 0 || item.pos.x == 49 || item.pos.y == 49) continue;
+                if (item.pos.x === 0 || item.pos.y === 0 || item.pos.x === 49 || item.pos.y === 49) continue;
                 for (const itemA of [[0, 0], [-1, 0], [0, -1], [-1, -1]]) {
                     const p = new RoomPosition(item.pos.x + itemA[0], item.pos.y + itemA[1], item.pos.roomName);
                     if (!visited[p.hashCode()]) {
@@ -359,7 +359,7 @@ const action: any = {
             }
         }
 
-        const avoidHostile = (flag.memory.forceStructs) && (pathMode != "flee" && pathMode != "avoid");
+        const avoidHostile = (flag.memory.forceStructs) && (pathMode !== "flee" && pathMode !== "avoid");
         const ret = PathFinder.search(
             startPos, newGoals, {
                 roomCallback(roomName: string): any {
@@ -375,8 +375,8 @@ const action: any = {
                         pathMode ? 50 : 5, pathMode === "flee"
                     );
                 },
-                flee: pathMode == "flee",
-                maxRooms: creeps.head().pos.roomName == flag.pos.roomName ? 2 : 16,
+                flee: pathMode === "flee",
+                maxRooms: creeps.head().pos.roomName === flag.pos.roomName ? 2 : 16,
                 maxOps: 6000,
             }
         );
@@ -384,7 +384,7 @@ const action: any = {
         if (action.debugShow) {
             if (ret.path.length) HelperVisual.showPath(ret.path, "red");
         }
-        if (ret.path.length == 0 || action.getNextMoveOtherCreepInTheWay(flag, ret.path.head()) !== OK) {
+        if (ret.path.length === 0 || action.getNextMoveOtherCreepInTheWay(flag, ret.path.head()) !== OK) {
             action.stayAndSleepFindPath(flag);
             flag.memory.lastCalPath = Game.time;
             return undefined;
@@ -416,7 +416,7 @@ const action: any = {
                 if (p.ranged && reaches(3)) raw += p.ranged;
                 if (p.melee && reaches(1)) raw += p.melee;
             }
-            const damage = afterTough(c, raw), available = support(c, creeps);
+            const damage = afterTough(c, raw); const available = support(c, creeps);
             const remaining = Math.min(c.hitsMax, c.hits - damage + available);
             // A second volley sees only the armor actually left after healing.
             const unsafe = raw > 0 && (remaining <= 0 || damage > available
@@ -436,7 +436,7 @@ const action: any = {
                 if (enemy.spawning) continue;
                 const p = power(enemy);
                 if (!p.ranged && !p.melee) continue;
-                let focus: any, best = -1, incoming = 0;
+                let focus: any; let best = -1; let incoming = 0;
                 for (const patient of patients) {
                     const d = distance(enemy, patient.c);
                     const raw = (d <= 3 ? p.ranged : 0) + (d <= 1 ? p.melee : 0);
@@ -451,7 +451,7 @@ const action: any = {
         const healers = flag._creeps.filter((c: any) => power(c).heal)
             .sort((a: any, b: any) => power(b).heal - power(a).heal);
         for (const healer of healers) {
-            let best: any, score = 0, amount = 0, ranged: boolean | undefined;
+            let best: any; let score = 0; let amount = 0; let ranged: boolean | undefined;
             for (const patient of patients) {
                 if (patient.need <= 0) continue;
                 const d = distance(healer, patient.c);
@@ -534,15 +534,15 @@ const action: any = {
 
     /** 4 人满血方阵、2 个近战手，且周围只有 1 个不在 rampart 里的近战敌人时，可以正面反打。 */
     antiAttackAble(flag: any): boolean {
-        if (flag._creeps.length != 4) return false;
+        if (flag._creeps.length !== 4) return false;
         if (flag._creeps.find((e: any) => e.pos.isBorder())) return false;
         const attacker = flag._creeps.filter((e: any) => e.getActiveBodyparts(ATTACK));
-        if (attacker.length != 2) return false;
-        if (flag._creeps.find((e: any) => e.hits != e.hitsMax)) return false;
-        const hostile_all = attacker[0].pos.findInRange(FIND_HOSTILE_CREEPS, 4).filter((e: any) => e.getActiveBodyparts(ATTACK) || e.getActiveBodyparts(RANGED_ATTACK));
-        const hostile_attacker = hostile_all.filter((e: any) => e.getActiveBodyparts(ATTACK) && attacker.every((a: any) => e.pos.inRangeTo(a, 3)));
-        if (hostile_attacker.length != 1) return false;
-        if (hostile_attacker[0].pos.findInRange(FIND_HOSTILE_STRUCTURES, 2, { filter: (e: any) => e.structureType == STRUCTURE_RAMPART }).length) return false;
+        if (attacker.length !== 2) return false;
+        if (flag._creeps.find((e: any) => e.hits !== e.hitsMax)) return false;
+        const hostileAll = attacker[0].pos.findInRange(FIND_HOSTILE_CREEPS, 4).filter((e: any) => e.getActiveBodyparts(ATTACK) || e.getActiveBodyparts(RANGED_ATTACK));
+        const hostileAttacker = hostileAll.filter((e: any) => e.getActiveBodyparts(ATTACK) && attacker.every((a: any) => e.pos.inRangeTo(a, 3)));
+        if (hostileAttacker.length !== 1) return false;
+        if (hostileAttacker[0].pos.findInRange(FIND_HOSTILE_STRUCTURES, 2, { filter: (e: any) => e.structureType === STRUCTURE_RAMPART }).length) return false;
         return true;
     },
 
@@ -556,7 +556,7 @@ const action: any = {
             if (enemy.spawning || enemy.owner?.username === "lp136") continue;
             let raw = 0;
             for (const c of members) {
-                const d = distance(c, enemy), p = power(c);
+                const d = distance(c, enemy); const p = power(c);
                 if (d <= 3 && !c._usingRangeAttack) raw += p.ranged;
                 if (d <= 1 && !c._usingHeal) raw += p.melee;
             }
@@ -737,7 +737,7 @@ const action: any = {
     /** 2 人是否已经相邻；在自家房间且队首不在边界时，让后一只往外侧让位。 */
     checkTeam2(flag: any): boolean {
         const isNear = flag._creeps.head().pos.isCrossRoomNearTo(flag._creeps.last());
-        if (isNear && flag._creeps.length == 2) {
+        if (isNear && flag._creeps.length === 2) {
             if (!flag._creeps.head().pos.isBorder()) {
                 flag._creeps.last().moveOuterBorder(flag._creeps.head());
             }
@@ -762,9 +762,9 @@ const action: any = {
         const posVisited: any = {};
         let offset: any = [[1, 1], [0, 1], [1, 0], [0, 0]];
         for (let checkBorder = 0; checkBorder <= 1; checkBorder++) {
-            for (let t = 0; t < creeps.length; t++) {
+            for (const member of creeps) {
                 offset = _.shuffle(offset);
-                const pos = creeps[t].pos;
+                const pos = member.pos;
                 for (const k of offset) {
                     const i = k[0];
                     const j = k[1];
@@ -793,12 +793,12 @@ const action: any = {
     /** 按 flag._direction 整队移动（3 人以上同向走，1~2 人时后者跟前者）。 */
     moveByDirection(flag: any): boolean {
         if (flag._creeps.find((e: any) => e.fatigue)) return false; // 有人疲劳不走
-        if (!flag._direction && flag._creeps.length == 2) {
+        if (!flag._direction && flag._creeps.length === 2) {
             if (flag._creeps[1].pos.isBorder() && flag._creeps[0].pos.isNearTo(flag._creeps[1]))
                 flag._creeps[1].moveOuterBorder(flag._creeps[0]);
         }
         if (!flag._direction) return false; // 没有方向不走
-        if (flag._creeps.length >= 3 && flag._creeps.find((e: any) => e.pos.isBorder() && e.pos.getDirectPos(flag._direction).roomName != e.pos.roomName)) return false; // 下一步要跨房的不走
+        if (flag._creeps.length >= 3 && flag._creeps.find((e: any) => e.pos.isBorder() && e.pos.getDirectPos(flag._direction).roomName !== e.pos.roomName)) return false; // 下一步要跨房的不走
 
         if (flag._creeps.length >= 3) flag._creeps.forEach((e: any) => e.move(flag._direction));
         else {
@@ -819,7 +819,7 @@ const action: any = {
 
         // Rejoin the explicitly flagged structure after a defensive evasive move;
         // nearby support contacts should not silently replace the attack objective.
-        if (flag._support_hostile?.length && flag.memory.mode == 'attack'
+        if (flag._support_hostile?.length && flag.memory.mode === 'attack'
             && (!flag._targets_select?.length || flag._needFlee || flag._needAvoid)) flag._targets = flag._support_hostile;
 
         if (flag._needFlee && flag._avoidObj?.length) {
@@ -858,7 +858,7 @@ const action: any = {
                     out.push(...room.find(FIND_HOSTILE_CREEPS));
                 }
             }
-            if (out.length == 0) out.push(flag);
+            if (out.length === 0) out.push(flag);
             flag._targets = out;
         }
     },
@@ -866,20 +866,20 @@ const action: any = {
     /** 选定本次寻路的目标点 _targetPos：优先正在打的目标，7 格内才锁定。 */
     targetFocus(flag: any): void {
         const originPos = action.getOriginPos(flag);
-        let targetPos: any = undefined;
+        let targetPos: any;
         if (flag._targets) {
             const target = !flag._targets_select?.length && flag._attackingTarget
                 || originPos.findClosestByRange(flag._targets || []);
             if (flag.memory.findTarget) flag.memory.findTarget--;
             if (target && originPos.getRangeTo(target.pos.x + 0.5, target.pos.y + 0.5) < 7) {
                 flag.memory.targetPos = target.pos;
-                if (!target.structureType && target.name != flag.name
+                if (!target.structureType && target.name !== flag.name
                     && teamPathCache[flag.name] && teamPathCache[flag.name].length > 5) {
                     teamPathCache[flag.name] = teamPathCache[flag.name].take(5); // 只留前 5 步，避免绕远
                     flag.memory.lastCalPath = 0; // 取消寻路休眠
                 }
                 flag.memory.findTarget = 3;
-            } else if (flag.memory.findTarget && flag.memory.lastCalPath && flag._creeps.map((e: any) => e.pos.roomName).toSet().size == 1) { // 没找到就马上换下一个目标
+            } else if (flag.memory.findTarget && flag.memory.lastCalPath && flag._creeps.map((e: any) => e.pos.roomName).toSet().size === 1) { // 没找到就马上换下一个目标
                 flag.memory.lastCalPath = 0; // 取消寻路休眠
                 flag.memory.findTarget = 0;
                 delete teamPathCache[flag.name]; // 删除寻路缓存
@@ -900,7 +900,7 @@ const action: any = {
             action.clearPathCache();
             action.checkNotSleep(flag);
             const pathMode = flag._needFlee ? "flee" : (flag._needAvoid ? "avoid" : undefined);
-            if (pathMode == "avoid") {
+            if (pathMode === "avoid") {
                 flag._direction = action.getTeamPathDirection(flag, flag._targets, pathMode);
                 if (!flag._direction && !action.checkRanged(flag) && (flag.memory.lastCheckAvoid || 0) + 7 < Game.time) {
                     flag.memory.lastCheckAvoid = Game.time;
@@ -920,7 +920,7 @@ const action: any = {
         action.clearPathCache();
         action.checkNotSleep(flag);
         const pathMode = flag._needFlee ? "flee" : (flag._needAvoid ? "avoid" : undefined);
-        if (pathMode == "avoid") {
+        if (pathMode === "avoid") {
             flag._direction = action.getTeamPathDirection(flag, flag._targets, pathMode);
             if (!flag._direction && !action.checkRanged(flag)) flag._direction = action.getTeamPathDirection(flag, flag._targets, "flee");
         }
@@ -1034,16 +1034,16 @@ const ManageTeam: any = {
         action.targetFilter(flag);
         const creeps = flag._creeps;
         if (creeps) creeps.forEach((e: any) => WarCache.getRoomStructures(e.room.name)); // 刷新全部建筑缓存
-        if (creeps.length == 1) ManageTeam.execTeam2(flag);
-        else if (creeps.length == 2) ManageTeam.execTeam2(flag);
+        if (creeps.length === 1) ManageTeam.execTeam2(flag);
+        else if (creeps.length === 2) ManageTeam.execTeam2(flag);
         else if (creeps.length > 2) ManageTeam.execTeam4(flag);
     },
 
     /** 2 人队：line 模式排队，没贴上先靠拢，贴上后集火并前进。 */
     execTeam2(flag: any): void {
         if (action.finishPairCrossing(flag)) return;
-        if (flag.memory.mode == "line") {
-            if (flag._creeps.length == 2) action.team4together(flag);
+        if (flag.memory.mode === "line") {
+            if (flag._creeps.length === 2) action.team4together(flag);
             else flag._creeps[0].moveTo(flag);
         }
         else if (!action.checkTeam2(flag)) {
@@ -1058,7 +1058,7 @@ const ManageTeam: any = {
     execTeam4(flag: any): void {
         if (action.debugShow) flag._creeps.filter((e: any) => e.body).map((e: any) => HelperVisual.showText(e, e.possibleHealDamage(), undefined, "green", 0.3));
 
-        if (flag.memory.mode == "line") {
+        if (flag.memory.mode === "line") {
             action.team4together(flag);
         }
         else if (!action.team4checkSquarePos(flag)) {
@@ -1074,9 +1074,9 @@ global.ManageTeam = ManageTeam;
 
 /** 对外聚合入口：其它模块用 global.WarTeamCore.action 复用寻路/队形。 */
 const WarTeamCore: any = {
-    action: action,
-    ManageTeam: ManageTeam,
-    SpawnTeam: SpawnTeam,
+    action,
+    ManageTeam,
+    SpawnTeam,
 };
 global.WarTeamCore = WarTeamCore;
 

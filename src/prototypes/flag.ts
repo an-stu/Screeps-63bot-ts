@@ -42,7 +42,7 @@ Flag.prototype.setPositionNextTick = function (this: Flag, pos: any): void {
 
 /** 名字里是否包含某个字符串。 */
 Flag.prototype.hasOps = function (this: Flag, ops: string): boolean {
-    return this.name.indexOf(ops) != -1;
+    return this.name.indexOf(ops) !== -1;
 };
 
 /** 跨片旗帜的目标 shard 名。 */

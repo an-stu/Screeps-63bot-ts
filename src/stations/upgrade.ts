@@ -69,10 +69,10 @@ function controllerSignFor(roomName: string): string {
     const assignments = Memory.controllerSignAssignments = Memory.controllerSignAssignments || {};
     const ownedRooms: string[] = Object.values(Game.rooms).filter(room => room.my).map(room => room.name);
     const current = assignments[roomName];
-    const duplicated = current && ownedRooms.some(name => name != roomName && assignments[name] == current);
+    const duplicated = current && ownedRooms.some(name => name !== roomName && assignments[name] === current);
     if (current && !duplicated && (CONTROLLER_SIGNS.includes(current) || current.endsWith(" · " + roomName))) return current;
 
-    const used = new Set<string>(ownedRooms.filter(name => name != roomName).map(name => assignments[name]).filter(Boolean));
+    const used = new Set<string>(ownedRooms.filter(name => name !== roomName).map(name => assignments[name]).filter(Boolean));
     const start = textHash(roomName) % CONTROLLER_SIGNS.length;
     for (let offset = 0; offset < CONTROLLER_SIGNS.length; offset++) {
         const sign = CONTROLLER_SIGNS[(start + offset) % CONTROLLER_SIGNS.length];
@@ -83,11 +83,11 @@ function controllerSignFor(roomName: string): string {
 
 /** 该格是否是合法的升级站位（在 controller 3 格内、可走、无阻挡建筑）。 */
 function isWalkableUpgradePosition(position: any, controller: any): boolean {
-    if (!position || position.roomName != controller.pos.roomName || !position.inRangeTo(controller, 3)) return false;
-    if (Game.map.getRoomTerrain(position.roomName).get(position.x, position.y) == TERRAIN_MASK_WALL) return false;
+    if (!position || position.roomName !== controller.pos.roomName || !position.inRangeTo(controller, 3)) return false;
+    if (Game.map.getRoomTerrain(position.roomName).get(position.x, position.y) === TERRAIN_MASK_WALL) return false;
     return !position.lookFor(LOOK_STRUCTURES).some((structure: any) =>
-        structure.structureType == STRUCTURE_CONTROLLER
-        || ((OBSTACLE_OBJECT_TYPES as unknown as string[]).includes(structure.structureType) && structure.structureType != STRUCTURE_RAMPART));
+        structure.structureType === STRUCTURE_CONTROLLER
+        || ((OBSTACLE_OBJECT_TYPES as unknown as string[]).includes(structure.structureType) && structure.structureType !== STRUCTURE_RAMPART));
 }
 
 /** 本升级站的跨站引用占位（第 2 部分挂到 global）。 */
@@ -96,7 +96,7 @@ export type UpgradeApi = typeof pro;
 /** 该 creep 当前任务是不是“升级这个 controller”。 */
 function isControllerUpgradeTask(creep: any, controller: any): boolean {
     const task = creep.memory.tasks && creep.memory.tasks.last();
-    return task && task.id == controller.id && (task.taskName == "upgrade" || task.taskName == "upgradeKeeper");
+    return task && task.id === controller.id && (task.taskName === "upgrade" || task.taskName === "upgradeKeeper");
 }
 
 /** 本 tick 的升级站位预约（含交付格/接近格/交通格；按 creep 名稳定分配）。 */
@@ -110,10 +110,10 @@ function getUpgradeReservations(room: any, controller: any, delivery: any, appro
     room.find(FIND_MY_CREEPS).filter((creep: any) => isControllerUpgradeTask(creep, controller))
         .sort((left: any, right: any) => left.name.localeCompare(right.name)).forEach((creep: any) => {
             const data = creep.memory.upgradePosition;
-            if (!data || data.controllerId != controller.id) return;
+            if (!data || data.controllerId !== controller.id) return;
             const position = new RoomPosition(data.x, data.y, room.name);
             const key = position.x + ":" + position.y;
-            const structurallyValid = Game.time % 100 != 0 || isWalkableUpgradePosition(position, controller);
+            const structurallyValid = Game.time % 100 !== 0 || isWalkableUpgradePosition(position, controller);
             if (position.inRangeTo(controller, 3) && structurallyValid && !reservations[key]) reservations[key] = creep.name;
             else delete creep.memory.upgradePosition;
         });
@@ -123,22 +123,22 @@ function getUpgradeReservations(room: any, controller: any, delivery: any, appro
 
 /** 登记 upgrader（记录出生时间供换代错峰）。 */
 Creep.prototype.registerStationUpgrade = function (this: any): void {
-    const rm = Memory.rooms[this.memory["roomName"]];
+    const rm = Memory.rooms[this.memory.roomName];
     if (rm && rm[pro.stationName]) {
         const source = rm[pro.stationName];
-        if (this.spawning) source["spawnTime"] = Game.time;
-        const rmHarList = source["creeps"];
+        if (this.spawning) source.spawnTime = Game.time;
+        const rmHarList = source.creeps;
         if (!rmHarList.contains(this.id)) rmHarList.push(this.id);
     }
 };
 
 /** 注销 upgrader（回家/退役时）。 */
 Creep.prototype.unregisterStationUpgrade = function (this: any): void {
-    const rm = Memory.rooms[this.memory["roomName"]];
+    const rm = Memory.rooms[this.memory.roomName];
     if (rm && rm[pro.stationName]) {
         const source = rm[pro.stationName];
-        const rmHarList = source["creeps"];
-        if (rmHarList.contains(this.id)) source["creeps"] = rmHarList.without(this.id);
+        const rmHarList = source.creeps;
+        if (rmHarList.contains(this.id)) source.creeps = rmHarList.without(this.id);
     }
 };
 
@@ -154,18 +154,18 @@ Creep.prototype.concatStationUpgrade = function (this: any): void {
     const rm = Memory.rooms[this.headTask().roomName];
     // 记忆被清/房间刚易主时 station 记忆不存在；data["spawnTime"] 缺失会让
     // pathTime 为 NaN 并写回污染后续判据。三重守卫后才动数据。
-    if (rm && rm[pro.stationName] && rm[pro.stationName]["spawnTime"]) {
+    if (rm && rm[pro.stationName] && rm[pro.stationName].spawnTime) {
         const data = rm[pro.stationName];
-        const hatchLead = Game.time - data["spawnTime"];
-        const start = this.memory.boostDoneTime || data["spawnTime"];
-        data["pathTime"] = Math.max(1, Game.time - start);
-        data["spawnTime"] -= hatchLead + this.body.length * 3;
+        const hatchLead = Game.time - data.spawnTime;
+        const start = this.memory.boostDoneTime || data.spawnTime;
+        data.pathTime = Math.max(1, Game.time - start);
+        data.spawnTime -= hatchLead + this.body.length * 3;
     }
 };
 
 /** 登记“本 tick 该升级补给点已被占用”。 */
 Creep.prototype.registerStationUpgradeCarryInRoom = function (this: any): void {
-    const room = Game.rooms[this.memory["roomName"]];
+    const room = Game.rooms[this.memory.roomName];
     room.used = room.used || {};
     const id = this.headTask().id;
     room.used[id] = (room.used[id] || 0) + this.getPartCnt(CARRY) * 50;
@@ -176,14 +176,14 @@ Creep.prototype.registerStationUpgradeCarryInRoom = function (this: any): void {
  * 弹栈后必须 return，否则 ttl 分支会再弹一次、误删刚压入的下一个任务。
  */
 Creep.prototype.upgrade = function (this: any): void {
-    if (this.store[RESOURCE_ENERGY] == 0) {
+    if (this.store[RESOURCE_ENERGY] === 0) {
         this.popTask();
         return;
     }
     const obj: any = this.lastTaskObj();
     const upgradePosition = obj && pro.getUpgradePosition(this, obj);
     const code = this.upgradeController(obj);
-    if (code == ERR_NOT_IN_RANGE) {
+    if (code === ERR_NOT_IN_RANGE) {
         if (upgradePosition) this.moveTo(upgradePosition, { range: 0, reusePath: 20, visualizePathStyle: { stroke: "#fffa00" } });
         else this.moveTo(obj, { range: 3, visualizePathStyle: { stroke: "#fffa00" } });
     } else if (upgradePosition && !this.pos.isEqualTo(upgradePosition)) {
@@ -195,11 +195,11 @@ Creep.prototype.upgrade = function (this: any): void {
         if (this.memory.upgradeStoreId && (this.memory.upgradeStoreRefresh || 0) > Game.time) {
             store = Game.getObjectById(this.memory.upgradeStoreId);
         }
-        if (!store || store.store[RESOURCE_ENERGY] == 0 || (this.memory.upgradeStoreRefresh || 0) <= Game.time) {
-            store = this.pos.findInRange(FIND_STRUCTURES, 4, { filter: (e: any) => e.structureType == STRUCTURE_LINK }).head();
-            if (!store || store.store[RESOURCE_ENERGY] == 0) {
+        if (!store || store.store[RESOURCE_ENERGY] === 0 || (this.memory.upgradeStoreRefresh || 0) <= Game.time) {
+            store = this.pos.findInRange(FIND_STRUCTURES, 4, { filter: (e: any) => e.structureType === STRUCTURE_LINK }).head();
+            if (!store || store.store[RESOURCE_ENERGY] === 0) {
                 store = this.pos.findInRange(FIND_STRUCTURES, 3, {
-                    filter: (e: any) => e.structureType == STRUCTURE_CONTAINER && e.store[RESOURCE_ENERGY] > 0,
+                    filter: (e: any) => e.structureType === STRUCTURE_CONTAINER && e.store[RESOURCE_ENERGY] > 0,
                 }).head();
             }
             this.memory.upgradeStoreId = store ? store.id : undefined;
@@ -207,22 +207,22 @@ Creep.prototype.upgrade = function (this: any): void {
         }
         if (store && store.store[RESOURCE_ENERGY] > 0) {
             const result = this.withdraw(store, RESOURCE_ENERGY);
-            if (result == ERR_NOT_IN_RANGE) {
+            if (result === ERR_NOT_IN_RANGE) {
                 this.moveTo(store, { visualizePathStyle: { stroke: "#ffffff" } });
             }
         }
     }
-    if (this.store[RESOURCE_ENERGY] == 0 || this.mainRoom().controller.upgradeBlocked) {
+    if (this.store[RESOURCE_ENERGY] === 0 || this.mainRoom().controller.upgradeBlocked) {
         this.popTask();
         this.execLastTask();
         return; // 弹栈后必须返回：继续执行会让 ttl 分支再弹一次，误删刚压入的下一个任务
     }
-    if (this.ticksToLive % 300 == 0 && this.room.find(FIND_CONSTRUCTION_SITES).length > 0) { // 有工地则不升级
+    if (this.ticksToLive % 300 === 0 && this.room.find(FIND_CONSTRUCTION_SITES).length > 0) { // 有工地则不升级
         this.popTask();
         this.execLastTask();
         return;
     }
-    if (this.ticksToLive % 3 == 0) this.memory.dontPullMe = false;
+    if (this.ticksToLive % 3 === 0) this.memory.dontPullMe = false;
     if (upgradePosition && this.pos.isEqualTo(upgradePosition)) this.memory.dontPullMe = true;
 };
 
@@ -238,7 +238,7 @@ Creep.prototype.upgradeKeeper = function (this: any): void {
     // 让整只 upgrader 每 tick 中断。无记忆时只做升级本体。
     if (!ms) {
         const code0 = this.upgradeController(obj);
-        if (code0 == ERR_NOT_IN_RANGE) this.moveTo(obj, { range: 3 });
+        if (code0 === ERR_NOT_IN_RANGE) this.moveTo(obj, { range: 3 });
         return;
     }
     // 用户 2026-12-02：卸强化提前量 = pathTime×1.5 + 30；卸完后剩余寿命
@@ -268,8 +268,8 @@ Creep.prototype.upgradeKeeper = function (this: any): void {
         }
     }
 
-    const link: any = Game.getObjectById(ms["link"]);
-    const container: any = Game.getObjectById(ms["container"]);
+    const link: any = Game.getObjectById(ms.link);
+    const container: any = Game.getObjectById(ms.container);
     const upgradePosition = pro.getUpgradePosition(this, obj, [link, container].filter(Boolean));
     if (obj && this.room.name === mainRoom.name && (ms.transitTiles || ms.deliveryPosition)) {
         const traffic = pro.getTransitTiles(mainRoom);
@@ -291,7 +291,7 @@ Creep.prototype.upgradeKeeper = function (this: any): void {
     if (this.store[RESOURCE_ENERGY] > 0) {
         // 存储 <1w 不再阻止升级：总能量闸门已由 main 的 shouldRunCreep(30k/60k) 控制
         const code = this.upgradeController(obj);
-        if (code == ERR_NOT_IN_RANGE && (global.taskDispatchThrottle === false || this.ticksToLive % 3 == 0)) {
+        if (code === ERR_NOT_IN_RANGE && (global.taskDispatchThrottle === false || this.ticksToLive % 3 === 0)) {
             if (upgradePosition) this.moveTo(upgradePosition, { range: 0, reusePath: 20 });
             else this.moveTo(obj, { range: 3 });
         }
@@ -313,7 +313,7 @@ Creep.prototype.upgradeKeeper = function (this: any): void {
         let isWithdrawLink = false;
         if (link && (link._upgrade_used || 0) <= link.store[RESOURCE_ENERGY] && link.store[RESOURCE_ENERGY] > 0) {
             const result = this.withdraw(link, RESOURCE_ENERGY);
-            if (result == ERR_NOT_IN_RANGE) {
+            if (result === ERR_NOT_IN_RANGE) {
                 this.moveTo(link, { visualizePathStyle: { stroke: "#ffffff" } });
                 moved = true;
             } else {
@@ -325,7 +325,7 @@ Creep.prototype.upgradeKeeper = function (this: any): void {
             if (containerNotFull) this.transfer(container, RESOURCE_ENERGY, carryParts * 50 - workParts * 2);
         } else if (!link || this.store.getUsedCapacity(RESOURCE_ENERGY) <= workParts) {
             const result = container && this.withdraw(container, RESOURCE_ENERGY);
-            if (result == ERR_NOT_IN_RANGE) {
+            if (result === ERR_NOT_IN_RANGE) {
                 this.moveTo(container, { visualizePathStyle: { stroke: "#ffffff" } });
                 moved = true;
             }
@@ -333,14 +333,14 @@ Creep.prototype.upgradeKeeper = function (this: any): void {
     }
     if (!moved && upgradePosition && !this.pos.isEqualTo(upgradePosition)) {
         this.moveTo(upgradePosition, { range: 0, reusePath: 20 });
-    } else if (!moved && container && !this.pos.isEqualTo(container) && ms["creeps"].length <= 1) {
+    } else if (!moved && container && !this.pos.isEqualTo(container) && ms.creeps.length <= 1) {
         this.moveTo(container);
     }
     if (upgradePosition && this.pos.isEqualTo(upgradePosition)) this.memory.dontPullMe = true;
-    if (this.ticksToLive % 7 == 0) {
+    if (this.ticksToLive % 7 === 0) {
         // 修理 container
         const wear = this.pos.findInRange(FIND_STRUCTURES, 3, {
-            filter: (e: any) => e.structureType == STRUCTURE_CONTAINER && e.hits / e.hitsMax < 0.9,
+            filter: (e: any) => e.structureType === STRUCTURE_CONTAINER && e.hits / e.hitsMax < 0.9,
         }).head();
         if (wear) this.repair(wear);
     }
@@ -372,7 +372,7 @@ Object.assign(pro, {
             return false;
         }
         const desired = room._controllerSignText || (room._controllerSignText = controllerSignFor(room.name));
-        if (controller.sign && controller.sign.username == WHO_AM_I && controller.sign.text == desired) {
+        if (controller.sign && controller.sign.username === WHO_AM_I && controller.sign.text === desired) {
             delete memory.signPendingTick;
             delete memory.signBlockedUntil;
             room._controllerSignSettledTick = Game.time;
@@ -388,8 +388,8 @@ Object.assign(pro, {
         if (!room._controllerSignerId) {
             const candidates = room.find(FIND_MY_CREEPS).filter((unit: any) => !unit.spawning && unit.getActiveBodyparts(MOVE) > 0);
             candidates.sort((left: any, right: any) => {
-                const leftRole = left.memory.role == "upgrader" ? 0 : left.memory.role == "worker" ? 1 : 2;
-                const rightRole = right.memory.role == "upgrader" ? 0 : right.memory.role == "worker" ? 1 : 2;
+                const leftRole = left.memory.role === "upgrader" ? 0 : left.memory.role === "worker" ? 1 : 2;
+                const rightRole = right.memory.role === "upgrader" ? 0 : right.memory.role === "worker" ? 1 : 2;
                 return leftRole - rightRole || left.pos.getRangeTo(controller) - right.pos.getRangeTo(controller)
                     || left.name.localeCompare(right.name);
             });
@@ -399,20 +399,20 @@ Object.assign(pro, {
                 return false;
             }
         }
-        if (room._controllerSignerId != creep.id) return false;
+        if (room._controllerSignerId !== creep.id) return false;
         if (!creep.pos.isNearTo(controller)) {
             creep.moveTo(controller, { range: 1, reusePath: 20, visualizePathStyle: { stroke: "#a78bfa" } });
             return true;
         }
         const result = creep.signController(controller, desired);
-        if (result == OK) {
+        if (result === OK) {
             memory.controllerSignVersion = CONTROLLER_SIGN_VERSION;
             memory.controllerSignText = desired;
             // 记录「签过」的时刻：下一 tick 如果签名又不是我们的口吻，就是盖不住。
             memory.signPendingTick = Game.time;
             room._controllerSignSettledTick = Game.time;
             Logger.info("Upgrade", "Controller signed", room.name, desired);
-        } else if (result != ERR_NOT_IN_RANGE) {
+        } else if (result !== ERR_NOT_IN_RANGE) {
             // 引擎直接拒绝（不在范围内已由上面的 isNearTo 挡掉）⇒ 同样别再反复试。
             memory.signBlockedUntil = Game.time + CONTROLLER_SIGN_BLOCK_TICKS;
         }
@@ -663,12 +663,12 @@ Object.assign(pro, {
         const reservations = getUpgradeReservations(creep.room, controller, delivery, approach);
         if (typeof creep.room.creeps == "function") {
             const upgraders = creep.room.creeps("upgrader", false).filter((e: any) => e && !e.spawning);
-            const container = supplyTargets.find((t: any) => t && t.structureType == STRUCTURE_CONTAINER);
+            const container = supplyTargets.find((t: any) => t && t.structureType === STRUCTURE_CONTAINER);
             // 注意取 controller.pos：游戏对象本身没有 x/y，直接传对象会得到 NaN
             const ctrlPos = controller.pos || controller;
             if (upgraders.length <= 1 && container && container.pos && container.pos.getRangeTo(ctrlPos) <= 3) {
                 const key = container.pos.x + ":" + container.pos.y;
-                if (!(traffic ? traffic.has(key) : false) && (!reservations[key] || reservations[key] == creep.name)) {
+                if (!(traffic ? traffic.has(key) : false) && (!reservations[key] || reservations[key] === creep.name)) {
                     reservations[key] = creep.name;
                     creep.memory.upgradePosition = { x: container.pos.x, y: container.pos.y, controllerId: controller.id };
                     return container.pos;
@@ -680,12 +680,12 @@ Object.assign(pro, {
         // 站主干道会长期堵路。先记下 storedPosition，候选格算完后再决定：
         // 存在非道路格就换过去；整片候选都只有道路才保留原站位。
         let storedPosition: RoomPosition | undefined;
-        if (stored && stored.controllerId == controller.id) {
+        if (stored && stored.controllerId === controller.id) {
             const position = new RoomPosition(stored.x, stored.y, creep.room.name);
             const key = position.x + ":" + position.y;
-            if (key !== deliveryKey && key !== approachKey && !(traffic ? traffic.has(key) : false) && reservations[key] == creep.name) {
+            if (key !== deliveryKey && key !== approachKey && !(traffic ? traffic.has(key) : false) && reservations[key] === creep.name) {
                 storedPosition = position;
-                if (!position.lookFor(LOOK_STRUCTURES).some((s: any) => s.structureType == STRUCTURE_ROAD)) return position;
+                if (!position.lookFor(LOOK_STRUCTURES).some((s: any) => s.structureType === STRUCTURE_ROAD)) return position;
             }
         }
 
@@ -702,8 +702,8 @@ Object.assign(pro, {
                 const structures = position.lookFor(LOOK_STRUCTURES);
                 // 升级爬默认站非道路格：道路只用于去 link/container 取能量时路过。
                 // 容器格是工作格（货车要交付），同等条件下也尽量让开。
-                const onRoad = structures.some((structure: any) => structure.structureType == STRUCTURE_ROAD);
-                const onContainer = structures.some((structure: any) => structure.structureType == STRUCTURE_CONTAINER);
+                const onRoad = structures.some((structure: any) => structure.structureType === STRUCTURE_ROAD);
+                const onContainer = structures.some((structure: any) => structure.structureType === STRUCTURE_CONTAINER);
                 candidates.push({
                     position, supplyPenalty, supplyRange,
                     roadPenalty: onRoad ? 1 : 0, containerPenalty: onContainer ? 1 : 0,
@@ -762,13 +762,13 @@ Object.assign(pro, {
             // 贴着补给 = 占着送货口那圈，还是会把 carrier 挡在外面
             if (supplies.some((target: any) => position.isNearTo(target))) return false;
             // 道路是主子道：待命站上去等于换个地方堵
-            if (position.lookFor(LOOK_STRUCTURES).some((structure: any) => structure.structureType == STRUCTURE_ROAD)) return false;
+            if (position.lookFor(LOOK_STRUCTURES).some((structure: any) => structure.structureType === STRUCTURE_ROAD)) return false;
             const occupants = position.lookFor(LOOK_CREEPS);
-            return !occupants.some((other: any) => other && other.name != creep.name);
+            return !occupants.some((other: any) => other && other.name !== creep.name);
         };
         let target: RoomPosition | undefined;
         const cached = creep.memory.upgradeWaitTile;
-        if (cached && cached.controllerId == controller.id && usable(cached.x, cached.y)) {
+        if (cached && cached.controllerId === controller.id && usable(cached.x, cached.y)) {
             target = new RoomPosition(cached.x, cached.y, room.name);
         } else {
             const reserved = getUpgradeReservations(room, controller, undefined, undefined);
@@ -825,7 +825,7 @@ Object.assign(pro, {
             ? Math.min(capacity, Math.max(1000, Math.floor(capacity * 0.5)))
             : capacity;
         const emergency = room.controller && room.controller.ticksToDowngrade < 5000
-            && pro.upgraderCoverageCount(room) == 0;
+            && pro.upgraderCoverageCount(room) === 0;
         const bodyBudget = Math.min(capacity, cachedEnergy);
         if (bodyBudget < 300 || (bodyBudget < minBudget && !emergency)) return;
         const getBodyLowLevel = function (budget: number): any[] {
@@ -840,7 +840,7 @@ Object.assign(pro, {
                 if (num >= 16) break;
             }
             let is16 = 0; // 16 的时候溢出，多两个 carry
-            if (num == 16) {
+            if (num === 16) {
                 num -= 1;
                 is16 = 2;
             }
@@ -850,13 +850,13 @@ Object.assign(pro, {
         let body: any[];
         let partCnt = 0;
         let boostLevel = -1;
-        if ((room.level as number) == 8 && room.extension.length >= 20) {
+        if ((room.level as number) === 8 && room.extension.length >= 20) {
             partCnt = 15;
             body = ManagerCreeps.calcBodyPart({ [MOVE]: 8, [WORK]: 15, [CARRY]: 2 });
             if (room.storage) boostLevel = StationLab.boostAbleLevel(room, "upgradeController", 15, 1);
         } else {
             body = getBodyLowLevel(bodyBudget);
-            partCnt = body.filter((e: any) => e == WORK).length;
+            partCnt = body.filter((e: any) => e === WORK).length;
             if (room.storage) boostLevel = StationLab.boostAbleLevel(room, "upgradeController", partCnt, 1);
         }
 
@@ -931,21 +931,21 @@ Object.assign(pro, {
         // 先救「在位的爬」再做孵化决策：这道闸门只该管「要不要再派一只」。
         pro.rescueIdleUpgraders(room);
         if (!sm) return; // 等 stationUpgrade.update 建好站点，再派升级爬。
-        if (!sm["creeps"]) sm["creeps"] = [];
+        if (!sm.creeps) sm.creeps = [];
         // 容器被拆/退化时，只要升级 link 还在，upgradeKeeper 仍能取能量升级；
         // 只有 container 和 link 都没了才放弃本 tick，等 stationUpgrade.update 重建。
-        if (!Game.getObjectById(sm["container"]) && !Game.getObjectById(sm["link"])) return;
+        if (!Game.getObjectById(sm.container) && !Game.getObjectById(sm.link)) return;
 
         // 能量库存闸（用户 2026-11-26）：storage 低于本 RCL 的安全库存时不再孵
         // 新 upgrader，避免把 hive/施工/防守的救命能量抽去升级。只有控制器真的
         // 快降级（<5000 tick）才破例；在位 upgrader 仍照常工作，不受此闸影响。
         if (pro.isSpawnBlockedByEnergyStock(room)) return;
 
-        sm["creeps"] = sm["creeps"].filter((e: string) => Game.getObjectById(e));
+        sm.creeps = sm.creeps.filter((e: string) => Game.getObjectById(e));
         let unboostTime = 0;
-        if ((room.level as number) == 8) { // 有 boost 要算上 unboost 的时间
-            const head: any = Game.getObjectById(sm["creeps"].head());
-            if (head && head.memory.needUnboost) unboostTime = sm["pathTime"] * 0.8;
+        if ((room.level as number) === 8) { // 有 boost 要算上 unboost 的时间
+            const head: any = Game.getObjectById(sm.creeps.head());
+            if (head && head.memory.needUnboost) unboostTime = sm.pathTime * 0.8;
         }
 
         const spawn = (): void => pro.trySpawnUpgrader(room);
@@ -961,7 +961,7 @@ Object.assign(pro, {
             let minUpgraderCnt = 0;
             if (upgradeFlag) {
                 const split = upgradeFlag.getNameSplit();
-                if (split.length >= 2) minUpgraderCnt = parseInt(split[2]);
+                if (split.length >= 2) minUpgraderCnt = parseInt(split[2], 10);
                 else upgradeFlag.remove();
             }
             // 「0 只 upgrader」时的兜底门槛按容量 40%（不是「hive 满格」）：
@@ -969,10 +969,10 @@ Object.assign(pro, {
             // 旧写法会导致整房 0 只 upgrader、控制器进度原地不动。
             const zeroUpgraderNeedEnergy = Math.min(room.getEnergyCapacityAvailable() * 0.4, 4000);
             if (!room.storage || room.controller.progress >= room.controller.progressTotal) spawn();
-            else if (liveUpgraderCnt == 0
+            else if (liveUpgraderCnt === 0
                 && room.energyAvailable >= zeroUpgraderNeedEnergy
                 && (room.controller.ticksToDowngrade < 100000 || room.controller.progress < room.controller.progressTotal)) spawn();
-            else if (WHO_AM_I == "an_w" && minUpgraderCnt > liveUpgraderCnt) spawn();
+            else if (WHO_AM_I === "an_w" && minUpgraderCnt > liveUpgraderCnt) spawn();
             else if (specialMin > liveUpgraderCnt) spawn();
             else if (((room.storage.store[RESOURCE_ENERGY] - ((room.level as number) - 3.5) * 10000) / upgradeDivisor > liveUpgraderCnt)
                 || room.controller.ticksToDowngrade < 500
@@ -983,7 +983,7 @@ Object.assign(pro, {
         else if (checkGCL()
             && room.energyAvailable >= (room.controller.ticksToDowngrade < 5000 ? 2000 : 2500)
             && room.controller.ticksToDowngrade < 80000
-            && (room.creeps("upgrader", false).length == 0 || Game.time - sm["spawnTime"] + unboostTime > 1500)) {
+            && (room.creeps("upgrader", false).length === 0 || Game.time - sm.spawnTime + unboostTime > 1500)) {
             spawn();
             if (upgradeFlag) upgradeFlag.remove();
         }
@@ -1011,11 +1011,11 @@ Object.assign(pro, {
         }
         const objs = room.memory[pro.stationName] || {};
         if (!room.controller) return;
-        objs["creeps"] = objs["creeps"] || [];
+        objs.creeps = objs.creeps || [];
         const container: any = room.controller.pos.findInRange(FIND_STRUCTURES, 1, {
-            filter: (e: any) => e.structureType == STRUCTURE_CONTAINER,
+            filter: (e: any) => e.structureType === STRUCTURE_CONTAINER,
         }).head();
-        if (container && !Game.getObjectById(objs["container"])) objs["container"] = container.id;
+        if (container && !Game.getObjectById(objs.container)) objs.container = container.id;
         if (container) {
             const link = room[STRUCTURE_LINK].filter((e: any) => container.pos.isNearTo(e)).head();
             if (link) objs[STRUCTURE_LINK] = link.id;

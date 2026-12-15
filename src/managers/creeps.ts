@@ -85,7 +85,7 @@ const managerCreeps = {
         if (!gameAny._alivePowerCreeps) {
             const powerCreeps: PowerCreep[] = gameAny._coreObjects ? gameAny._coreObjects.powerCreeps : Object.values(Game.powerCreeps);
             gameAny._alivePowerCreeps = powerCreeps.filter(pc =>
-                pc.ticksToLive && LOCAL_SHARD_NAME == ((pc as any).shard || LOCAL_SHARD_NAME));
+                pc.ticksToLive && LOCAL_SHARD_NAME === ((pc as any).shard || LOCAL_SHARD_NAME));
         }
         return gameAny._alivePowerCreeps;
     },
@@ -101,7 +101,7 @@ const managerCreeps = {
         const powerCreeps: PowerCreep[] = gameAny._coreObjects ? gameAny._coreObjects.powerCreeps : Object.values(Game.powerCreeps);
         // 清理已死 / 跨 shard 的 PC 记忆（私服没有 pc.shard，按本地 shard 处理）。
         for (const pc of powerCreeps) {
-            if (!pc.ticksToLive || LOCAL_SHARD_NAME != ((pc as any).shard || LOCAL_SHARD_NAME)) {
+            if (!pc.ticksToLive || LOCAL_SHARD_NAME !== ((pc as any).shard || LOCAL_SHARD_NAME)) {
                 delete Memory.powerCreeps[pc.name];
             }
         }
@@ -150,7 +150,7 @@ const managerCreeps = {
             }
         }
         for (const groupName in creeps) {
-            if (groupName == "global") managerCreeps.otherCreeps = creeps[groupName];
+            if (groupName === "global") managerCreeps.otherCreeps = creeps[groupName];
             else if (Game.rooms[groupName]) Game.rooms[groupName].setCreepsList(creeps[groupName]);
         }
     },

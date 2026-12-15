@@ -97,7 +97,7 @@ const talkAll: any = function (): void {
     // 所以想静音必须在入口直接返回。
     if (chance <= 0) return;
     _.values(Game.creeps).forEach((e: any) => e.randomSay(chance));
-    if (Game.time % CLEAN_INTERVAL == 0) {
+    if (Game.time % CLEAN_INTERVAL === 0) {
         _.keys(creepMap).forEach((name: string) => {
             if (!Game.creeps[name]) delete creepMap[name];
         });

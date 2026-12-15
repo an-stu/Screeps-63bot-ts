@@ -28,7 +28,7 @@ const pro = {
      * 救急分支生效。调用方用本 tick 预算判断「付不起就等」，不再缩小体型。
      */
     getMiddleLevelWorkerBodyConfig(room: Room, bodyBudget?: number): any[] {
-        const depleted = room.creeps("worker", false).length + room.creeps("carrier", false).length == 0;
+        const depleted = room.creeps("worker", false).length + room.creeps("carrier", false).length === 0;
         let totalEnergy = depleted ? room.getEnergyAvailable() : room.getEnergyCapacityAvailable();
         // 只有 worker+carrier 全没了才允许按预算缩成救急体型；正常运行一律满配。
         if (depleted && bodyBudget !== undefined) totalEnergy = Math.max(200, Math.min(totalEnergy, bodyBudget));
@@ -44,7 +44,7 @@ const pro = {
 
     /** 房间超过 800 能量时的高配 worker（30W/10C/10M，不够则退回中配）。 */
     getHighLevelWorkerBodyConfig(room: Room, bodyBudget?: number): any[] {
-        const depleted = room.creeps("worker", false).length + room.creeps("carrier", false).length == 0;
+        const depleted = room.creeps("worker", false).length + room.creeps("carrier", false).length === 0;
         const totalEnergy = depleted ? room.getEnergyAvailable() : room.getEnergyCapacityAvailable();
         const body = ManagerCreeps.calcBodyPart({ [WORK]: 30, [CARRY]: 10, [MOVE]: 10 });
         if (depleted || Utils.getBodyEnergyNeed(body) > totalEnergy) {
@@ -66,10 +66,10 @@ const pro = {
      */
     buildSitePriority(site: any): number {
         if (!site) return 9;
-        if (site.structureType == "spawn") return 0;
-        if (site.structureType == "lab") return 4;
-        if (site.structureType == "extension") return 3;
-        if (site.structureType == "road") return 2;
+        if (site.structureType === "spawn") return 0;
+        if (site.structureType === "lab") return 4;
+        if (site.structureType === "extension") return 3;
+        if (site.structureType === "road") return 2;
         return 1;
     },
 
@@ -134,7 +134,7 @@ const pro = {
             // 先按结构类型优先级，再按距离；跨房走位时距离无意义，同优先级按清单顺序。
             const sites = room.find(FIND_CONSTRUCTION_SITES).filter((s: any) => !pro.inNukeBlast(room, s.pos));
             if (!sites.length) return [];
-            const inRoom = creep.pos.roomName == room.name;
+            const inRoom = creep.pos.roomName === room.name;
             const target = sites
                 .map((s: any) => [s, pro.buildSitePriority(s), inRoom ? creep.pos.getRangeTo(s) : 0])
                 .sort((a: any[], b: any[]) => a[1] - b[1] || a[2] - b[2])[0][0];
@@ -144,9 +144,9 @@ const pro = {
         // 10 个工地/房的预算常被道路占满，源容器排在后面永远轮不到。
         const sites = room.find(FIND_CONSTRUCTION_SITES).filter((s: any) => !pro.inNukeBlast(room, s.pos));
         if (!sites.length) return [];
-        const priority = (s: any): number => (s.structureType == STRUCTURE_CONTAINER || s.structureType == STRUCTURE_SPAWN) ? 0
-            : s.structureType == STRUCTURE_TOWER ? 1
-                : s.structureType == STRUCTURE_EXTENSION ? 2
+        const priority = (s: any): number => (s.structureType === STRUCTURE_CONTAINER || s.structureType === STRUCTURE_SPAWN) ? 0
+            : s.structureType === STRUCTURE_TOWER ? 1
+                : s.structureType === STRUCTURE_EXTENSION ? 2
                     : 3;
         const target = sites
             .map((s: any) => [s, priority(s), creep.pos.getRangeTo(s)])
@@ -156,7 +156,7 @@ const pro = {
 
     /** 房间是否有工地。 */
     constructionNeedBuild(room: Room): boolean {
-        return !!(room.constructionSite && room.constructionSite.length != 0);
+        return !!(room.constructionSite && room.constructionSite.length !== 0);
     },
 
     exec(room: Room): void {

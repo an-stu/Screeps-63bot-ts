@@ -75,10 +75,10 @@ function renewDuringMinCpu(pc: any, powerSpawn: any): void {
 const pro = {
     /** 取该房的工厂 PC（按 `OPF_x` 旗标名找 Game.powerCreeps）。 */
     getPowerCreep(room: any, flag?: any): any {
-        if (!flag) flag = ManagerFlags.getFlagsByPrefix("OPF").filter((e: any) => e.pos.roomName == room.name).head();
+        if (!flag) flag = ManagerFlags.getFlagsByPrefix("OPF").filter((e: any) => e.pos.roomName === room.name).head();
         if (flag) {
             const pc = Game.powerCreeps[flag.getNameSplit()[1]];
-            if (!pc || !pc.ticksToLive || LOCAL_SHARD_NAME != (pc.shard || LOCAL_SHARD_NAME)) return undefined;
+            if (!pc || !pc.ticksToLive || LOCAL_SHARD_NAME !== (pc.shard || LOCAL_SHARD_NAME)) return undefined;
             return pc;
         }
         return undefined;
@@ -134,7 +134,7 @@ const pro = {
         // 永远轮不到。停车可以稍后再做，先把工厂的电补上（E53S21 曾 16k tick 不推进）。
         if (factoryNeedsPower) {
             const head = pc.headTask && pc.headTask();
-            if (head && head.taskName == "goToNearPop") {
+            if (head && head.taskName === "goToNearPop") {
                 pc.popTask();
                 if (pc.isFree()) {
                     pc.addTask(UtilsTask.task(mainRoom.factory, "OpFactory"));
@@ -143,7 +143,7 @@ const pro = {
             }
         }
         if (pc.isFree()) {
-            let obj: any = undefined;
+            let obj: any;
             if (pc.needGetOps()) pc.getRoomOps();
             else if ((obj = pc.needOpExt())) pc.addTask(UtilsTask.task(obj, "OpExt"));
             else if (mainRoom.storage && (obj = pc.needOpStorage(mainRoom.storage))) pc.addTask(UtilsTask.task(obj, "OpStorage"));
@@ -154,7 +154,7 @@ const pro = {
             else if ((obj = pc.needOpPowerSpawn())) pc.addTask(UtilsTask.task(obj, "OpPowerSpawn"));
             else if ((obj = pc.needOpMineral())) pc.addTask(UtilsTask.task(obj, "OpMineral"));
             else if (pc.needSaveOps()) pc.saveRoomOps();
-            else if (Game.time % 60 == 0 || (pc.room as any).getHostileCreeps().length) {
+            else if (Game.time % 60 === 0 || (pc.room as any).getHostileCreeps().length) {
                 const obj2 = mainRoom.storage || mainRoom.terminal || mainRoom.powerSpawn;
                 if (obj2) pc.addTask(UtilsTask.task(obj2, "goToNearPop"));
             }
@@ -162,7 +162,7 @@ const pro = {
     },
 
     exec(): void {
-        if (global.taskDispatchThrottle !== false && Game.time % 3 != 0) return;
+        if (global.taskDispatchThrottle !== false && Game.time % 3 !== 0) return;
         ManagerFlags.getFlagsByPrefix("OPF").forEach((flag: any) => HelperError.catchError(() => pro.execRoom(flag)));
     },
 };

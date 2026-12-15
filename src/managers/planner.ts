@@ -114,7 +114,7 @@ const managerPlanner = {
         const roomManor = routeDistance as any;
         roomManor.init();
         roomManor.forEach((x: number, y: number) => {
-            if (tarRoot == unionFind.find(x * 50 + y)) roomManor.set(x, y, 1);
+            if (tarRoot === unionFind.find(x * 50 + y)) roomManor.set(x, y, 1);
         });
         // 侵蚀：只有一侧相连且旁边没有墙的格子去掉（避免把走廊当房间）。
         roomManor.forEach((x: number, y: number, val: number) => {
@@ -125,7 +125,7 @@ const managerPlanner = {
                     if (val1) manorCnt += 1;
                     if (!roomWalkable.get(x1, y1)) wallCnt += 1;
                 }, x, y);
-                if (manorCnt == 1 && wallCnt == 0) roomManor.set(x, y, 0);
+                if (manorCnt === 1 && wallCnt === 0) roomManor.set(x, y, 0);
             }
         });
         // 再从“两侧相连 / 一侧相连且两侧有墙”的格子向外扩张，补齐房间主体。
@@ -137,7 +137,7 @@ const managerPlanner = {
                     if (val1) manorCnt += 1;
                     if (!roomWalkable.get(x1, y1)) wallCnt += 1;
                 }, x, y);
-                if (manorCnt >= 2 || (manorCnt == 1 && wallCnt >= 2)) {
+                if (manorCnt >= 2 || (manorCnt === 1 && wallCnt >= 2)) {
                     roomManor.set(x, y, 1);
                     roomManor.for4Direction((x1: number, y1: number, val1: number) => {
                         dfsMoreManor(x1, y1, val1);
@@ -279,7 +279,7 @@ const managerPlanner = {
             // container 位置
             const p = getObjectPos(pos.x, pos.y, "container");
             // link 位置（mineral 不配 link，改记 extractor）
-            if (i != 1) {
+            if (i !== 1) {
                 const linkPos = getObjectPos(p[0], p[1], "link");
                 roomObjectCacheA.link = roomObjectCacheA.link || [];
                 roomObjectCacheA.link.push(linkPos);
@@ -287,7 +287,7 @@ const managerPlanner = {
                 roomObjectCacheA.extractor = [[pos.x, pos.y]];
             }
             roomObjectCacheA.container = roomObjectCacheA.container || [];
-            if (i != 1) roomObjectCacheA.container.unshift(p);
+            if (i !== 1) roomObjectCacheA.container.unshift(p);
             else roomObjectCacheA.container.push(p);
         }
 
@@ -345,7 +345,7 @@ const managerPlanner = {
                 const currentValue = roomArray.get(x, y);
                 if (!visitedA.exec(x, y, 1)) {
                     roomArray.for4Direction((x1: number, y1: number, val: number) => {
-                        if (val && (x1 == x || y1 == y) && val < currentValue) {
+                        if (val && (x1 === x || y1 === y) && val < currentValue) {
                             dfsFindDown(roomArray, x1, y1);
                         }
                     }, x, y);
@@ -410,11 +410,10 @@ const managerPlanner = {
         // 合并小块成大块
         queMinA.whileNoEmpty((nd: any) => {
             const pos = nd.v;
-            if (nd.k != sizeMap[pos]) return; // 已经被合并了
+            if (nd.k !== sizeMap[pos]) return; // 已经被合并了
 
             visitedA.init();
             const nearCntMap: { [root: number]: number } = {};
-            let allNearCnt = 0;
 
             // 搜索附近的块
             posSeqMap[pos].forEach((e: number) => {
@@ -423,8 +422,7 @@ const managerPlanner = {
                 walkable.forNear((x1: number, y1: number, val: number) => {
                     if (val && !visitedA.exec(x1, y1, 1)) {
                         const currentPos = unionFindA.find(x1 * 50 + y1);
-                        if (currentPos == pos) return;
-                        allNearCnt += 1;
+                        if (currentPos === pos) return;
                         const currentSize = sizeMap[currentPos];
                         if (currentSize < 300) {
                             nearCntMap[currentPos] = (nearCntMap[currentPos] || 0) + 1;
@@ -433,14 +431,14 @@ const managerPlanner = {
                 }, x, y);
             });
 
-            let targetPos: any = undefined;
+            let targetPos: any;
             let nearCnt = 0;
             let maxRatio = 0;
 
             // 找出合并附近最优的块（按 邻接数 / sqrt(较小块) 的比值）
             _.keys(nearCntMap).forEach((currentPos: string) => {
                 const currentRatio = nearCntMap[currentPos as any] / Math.sqrt(Math.min(sizeMap[currentPos as any], nd.k));
-                if (currentRatio == maxRatio ? sizeMap[currentPos as any] < sizeMap[targetPos] : currentRatio > maxRatio) {
+                if (currentRatio === maxRatio ? sizeMap[currentPos as any] < sizeMap[targetPos] : currentRatio > maxRatio) {
                     targetPos = currentPos;
                     maxRatio = currentRatio;
                     nearCnt = nearCntMap[currentPos as any];
@@ -469,7 +467,7 @@ const managerPlanner = {
                 unionFindA.union(pos, targetPos);
                 nd.v = unionFindA.find(pos);
 
-                if (pos != nd.v) delete sizeMap[pos];
+                if (pos !== nd.v) delete sizeMap[pos];
                 else delete sizeMap[targetPos];
 
                 nd.k = cnt;
@@ -477,7 +475,7 @@ const managerPlanner = {
                 posSeqMap[nd.v] = posSeqMap[targetPos].concat(posSeqMap[pos]);
                 delete putAbleCacheMap[nd.v];
                 delete putAbleCacheMap[targetPos];
-                if (pos != nd.v) delete posSeqMap[pos];
+                if (pos !== nd.v) delete posSeqMap[pos];
                 else delete posSeqMap[targetPos];
                 queMinA.push(NewNode(nd.k, nd.x, nd.y, nd.v));
             }
@@ -504,7 +502,7 @@ const managerPlanner = {
     computeManor(roomName: string, points: any[], blocked?: any): any {
         managerPlanner.init();
         for (const p of points) {
-            if (p.pos && p.pos.roomName == roomName) objects.push(p.pos);
+            if (p.pos && p.pos.roomName === roomName) objects.push(p.pos);
         }
         const blockArray = managerPlanner.computeBlock(roomName, blocked) as any[];
         const unionFindA: any = blockArray[0];
@@ -525,12 +523,11 @@ const managerPlanner = {
         nearWallA.init();
         queMinA.clear();
 
-        let finalPos: any = undefined;
+        let finalPos: any;
         let wallCnt = 1e9;
-        let putAbleList: any[] = [];
         let innerPutAbleList: any[] = [];
-        let centerX: any = undefined;
-        let centerY: any = undefined;
+        let centerX: any;
+        let centerY: any;
 
         // 选中心区块：可放面积够大、墙最少、内部空间足够开阔
         _.keys(sizeMap).forEach((pos: string) => {
@@ -540,7 +537,7 @@ const managerPlanner = {
             const allList = allCacheMap[key];
             if (currentPutAbleList.length < minPlaneCnt) return;
             const storageFlag = Game.flags[STORAGE_POS_FLAG];
-            if (storageFlag && !currentPutAbleList.find((e: any) => e.x == storageFlag.pos.x && e.y == storageFlag.pos.y)) return;
+            if (storageFlag && !currentPutAbleList.find((e: any) => e.x === storageFlag.pos.x && e.y === storageFlag.pos.y)) return;
 
             wallMap[key] = [];
             visitedA.init();
@@ -577,7 +574,6 @@ const managerPlanner = {
             const currentWallCnt = wallMap[key].length;
             if (minPlaneCnt < currentPutAbleList.length && wallCnt > currentWallCnt
                 && (currentInnerPutAbleList.filter((e: any) => e.k > 1).length > 30 || maxDist > 5)) {
-                putAbleList = currentPutAbleList;
                 innerPutAbleList = currentInnerPutAbleList;
                 wallCnt = currentWallCnt;
                 finalPos = key;
@@ -636,7 +632,7 @@ const managerPlanner = {
                 for (let i = 0; i < 4; i++) {
                     for (let j = 0; j < 4; j++) check(x + i, y + j);
                 }
-                if (checkCnt == 16) {
+                if (checkCnt === 16) {
                     labDistance = distance;
                     labX = x;
                     labY = y;
@@ -652,17 +648,17 @@ const managerPlanner = {
         _.keys(CONTROLLER_STRUCTURES).forEach((e: string) => structMap[e] = []);
 
         // 资源点布局
-        structMap["link"] = roomObjectCacheA.link;
-        structMap["container"] = roomObjectCacheA.container;
-        structMap["extractor"] = roomObjectCacheA.extractor;
+        structMap.link = roomObjectCacheA.link;
+        structMap.container = roomObjectCacheA.container;
+        structMap.extractor = roomObjectCacheA.extractor;
         // 中心布局：storage 周边一圈（storage/factory/terminal/link + 斜向 road）
-        structMap["storage"].push([storageX - 1, storageY]);
-        structMap["terminal"].push([storageX, storageY + 1]);
-        structMap["factory"].push([storageX + 1, storageY]);
-        structMap["link"].push([storageX, storageY - 1]);
+        structMap.storage.push([storageX - 1, storageY]);
+        structMap.terminal.push([storageX, storageY + 1]);
+        structMap.factory.push([storageX + 1, storageY]);
+        structMap.link.push([storageX, storageY - 1]);
         for (let i = -1; i <= 1; i++) {
             for (let j = -1; j <= 1; j++) {
-                structMap["road"].push([storageX + i + j, storageY + i - j]); // 仿射变换 [sin,cos,cos,-sin]
+                structMap.road.push([storageX + i + j, storageY + i - j]); // 仿射变换 [sin,cos,cos,-sin]
             }
         }
 
@@ -681,8 +677,8 @@ const managerPlanner = {
                     vis[i + "_" + j] = 1; // 优先放置中间的 lab
                     const jj = labChangeDirection ? j : 1 - j;
                     const structs = labs[i + 1].charAt(j + 1);
-                    if (structs == "☢") structMap["lab"].push([labX + i, labY + jj]);
-                    else structMap["road"].push([labX + i, labY + jj]);
+                    if (structs === "☢") structMap.lab.push([labX + i, labY + jj]);
+                    else structMap.road.push([labX + i, labY + jj]);
                 }
             }
             for (let i = -1; i < 3; i++) {
@@ -690,16 +686,16 @@ const managerPlanner = {
                     if (vis[i + "_" + j]) continue;
                     const jj = labChangeDirection ? j : 1 - j;
                     const structs = labs[i + 1].charAt(j + 1);
-                    if (structs == "☢") structMap["lab"].push([labX + i, labY + jj]);
-                    else structMap["road"].push([labX + i, labY + jj]);
+                    if (structs === "☢") structMap.lab.push([labX + i, labY + jj]);
+                    else structMap.road.push([labX + i, labY + jj]);
                 }
             }
         }
 
-        walls.forEach((e: any) => structMap["rampart"].push([e.x, e.y]));
+        walls.forEach((e: any) => structMap.rampart.push([e.x, e.y]));
 
         _.keys(CONTROLLER_STRUCTURES).forEach((struct: string) => structMap[struct].forEach((e: any) => roomStructs.set(e[0], e[1], struct)));
-        structMap["road"].forEach((e: any) => roomStructs.set(e[0], e[1], 1));
+        structMap.road.forEach((e: any) => roomStructs.set(e[0], e[1], 1));
 
         // 权值模型：中心格权重 12（spawn 位），斜向 1（road），正交 8（extension），供 BFS 求距离
         const setModel = function (xx: number, yy: number): void {
@@ -741,7 +737,7 @@ const managerPlanner = {
             costRoad.set(nd.x, nd.y, nd.k);
         });
 
-        structMap["road"].forEach((e: any) => roomStructs.set(e[0], e[1], "road")); // 覆盖，防止 road 被当成建筑
+        structMap.road.forEach((e: any) => roomStructs.set(e[0], e[1], "road")); // 覆盖，防止 road 被当成建筑
 
         // 以“最近建筑”的反向补路（方案 2：不密集）
         costRoad.forEach((x: number, y: number, val: number) => {
@@ -751,7 +747,7 @@ const managerPlanner = {
                 if (minVal > val1 && val1 > 0) minVal = val1;
             }, x, y);
             costRoad.forNear((x1: number, y1: number, val1: number) => {
-                if (minVal == val1 && val1 > 0) roomStructs.set(x1, y1, "road");
+                if (minVal === val1 && val1 > 0) roomStructs.set(x1, y1, "road");
             }, x, y);
         });
 
@@ -764,12 +760,12 @@ const managerPlanner = {
                 costRoad.forNear((x1: number, y1: number, val1: number) => {
                     if (val1) dist = Math.min(dist, val1);
                 }, x, y);
-                if (val == 12) spawnPos.push([x, y, dist]);
+                if (val === 12) spawnPos.push([x, y, dist]);
                 else extensionPos.push([x, y, dist]);
             }
         });
         const cmpFunc = (a: any, b: any): number =>
-            a[2] == b[2] ? (a[1] == b[1] ? a[0] - b[0] : a[1] - b[1]) : a[2] - b[2];
+            a[2] === b[2] ? (a[1] === b[1] ? a[0] - b[0] : a[1] - b[1]) : a[2] - b[2];
         const sortedSpawnPos = spawnPos.sort(cmpFunc);
         extensionPos = extensionPos.sort(cmpFunc);
 
@@ -792,7 +788,7 @@ const managerPlanner = {
         let extCnt = 60;
         extensionPos.forEach((e: any) => {
             if (extCnt > 0) {
-                structMap["extension"].push([e[0], e[1]]);
+                structMap.extension.push([e[0], e[1]]);
                 putList.push([e[0], e[1], "extension"]);
                 extCnt -= 1;
             }
@@ -802,7 +798,7 @@ const managerPlanner = {
         roomStructs.init();
         _.keys(CONTROLLER_STRUCTURES).forEach((struct: string) => structMap[struct].forEach((e: any) => roomStructs.set(e[0], e[1], struct)));
         visitedA.init();
-        structMap["road"].forEach((e: any) => visitedA.set(e[0], e[1], 1));
+        structMap.road.forEach((e: any) => visitedA.set(e[0], e[1], 1));
 
         putList.forEach((e: any) => {
             const x = e[0];
@@ -812,21 +808,21 @@ const managerPlanner = {
                 if (minVal > val && val > 0) minVal = val;
             }, x, y);
             costRoad.forNear((x1: number, y1: number, val: number) => {
-                if (minVal == val && val > 0) roomStructs.set(x1, y1, "road");
+                if (minVal === val && val > 0) roomStructs.set(x1, y1, "road");
             }, x, y);
         });
 
         // 在道路基础上补全残缺：把与主路不连通的格子接回去
         roomStructs.forEach((x: number, y: number, val: any) => {
-            if (val == "link" || val == "container") return; // 资源点不放路
+            if (val === "link" || val === "container") return; // 资源点不放路
             if (typeof val !== "string" || val !== "road") return;
             let minVal = 50;
             costRoad.forNear((x1: number, y1: number, val1: number) => {
                 if (minVal > val1 && val1 > 0) minVal = val1;
             }, x, y);
             costRoad.forNear((x1: number, y1: number, val1: number) => {
-                if (minVal == val1 && val1 > 0) {
-                    if (!visitedA.exec(x1, y1, 1)) structMap["road"].push([x1, y1]);
+                if (minVal === val1 && val1 > 0) {
+                    if (!visitedA.exec(x1, y1, 1)) structMap.road.push([x1, y1]);
                 }
             }, x, y);
         });
@@ -837,7 +833,7 @@ const managerPlanner = {
         for (let i = 0; i < 50; i++) {
             for (let j = 0; j < 50; j++) {
                 const te = terrain.get(i, j);
-                costs.set(i, j, te == TERRAIN_MASK_WALL ? 255 : (te == TERRAIN_MASK_SWAMP ? 4 : 2));
+                costs.set(i, j, te === TERRAIN_MASK_WALL ? 255 : (te === TERRAIN_MASK_SWAMP ? 4 : 2));
             }
         }
         for (const struct of OBSTACLE_OBJECT_TYPES) {
@@ -846,17 +842,17 @@ const managerPlanner = {
             }
         }
         for (const p of objects) costs.set(p.x, p.y, 255);
-        const workTiles = Utils.containerWorkTiles(structMap["container"], objects.slice(2), objects[0]);
-        structMap["road"] = structMap["road"].filter((xy: any[]) => !workTiles.has(xy[1] * 50 + xy[0]));
-        structMap["road"].forEach((e: any) => {
+        const workTiles = Utils.containerWorkTiles(structMap.container, objects.slice(2), objects[0]);
+        structMap.road = structMap.road.filter((xy: any[]) => !workTiles.has(xy[1] * 50 + xy[0]));
+        structMap.road.forEach((e: any) => {
             if (costs.get(e[0], e[1]) < 255) costs.set(e[0], e[1], 1);
         });
         Utils.preferOffSourceContainers(costs, workTiles);
 
-        structMap["container"].sort((a: any, b: any) =>
+        structMap.container.sort((a: any, b: any) =>
             Math.sqrt((a[0] - storageX) * (a[0] - storageX) + (a[1] - storageY) * (a[1] - storageY))
             - Math.sqrt((b[0] - storageX) * (b[0] - storageX) + (b[1] - storageY) * (b[1] - storageY)));
-        structMap["container"].forEach((e: any) => {
+        structMap.container.forEach((e: any) => {
             const ret = PathFinder.search(
                 new RoomPosition(centerX, centerY, roomName),
                 { pos: new RoomPosition(e[0], e[1], roomName), range: 1 },
@@ -864,8 +860,8 @@ const managerPlanner = {
             );
             if (ret.incomplete) return;
             ret.path.forEach(pos => {
-                if (!workTiles.has(pos.y * 50 + pos.x) && costs.get(pos.x, pos.y) != 1) {
-                    structMap["road"].push([pos.x, pos.y]);
+                if (!workTiles.has(pos.y * 50 + pos.x) && costs.get(pos.x, pos.y) !== 1) {
+                    structMap.road.push([pos.x, pos.y]);
                     costs.set(pos.x, pos.y, 1);
                 }
             });

@@ -25,7 +25,7 @@ Creep.prototype.moveto = function (this: any): void {
 
 const pro = {
     exec(): void {
-        if (global.taskDispatchThrottle !== false && Game.time % 3 != 0) return;
+        if (global.taskDispatchThrottle !== false && Game.time % 3 !== 0) return;
         if (!ManagerFlags.hasPrefix("moveto")) return;
         ManagerFlags.getFlagsByPrefix("moveto").forEach((flag: any) => {
             let spawnRoom: any;
@@ -39,11 +39,11 @@ const pro = {
             }
             if (!spawnRoom) return;
             const scouter = spawnRoom.creeps("scouter", false)
-                .filter((e: any) => e.headTaskFlag() && e.headTaskFlag().name == flag.name).head();
+                .filter((e: any) => e.headTaskFlag() && e.headTaskFlag().name === flag.name).head();
             // 旗标名 `moveto_x_<minTime>`：距上次孵化不足 minTime 就不重派。
             const nameSplit = flag.name.split("_");
             let minTime = 0;
-            if (nameSplit.length >= 3) minTime = parseInt(nameSplit[2]);
+            if (nameSplit.length >= 3) minTime = parseInt(nameSplit[2], 10);
             if (!scouter && Game.time - (flag.memory.spawnTime || 0) > minTime) {
                 const tasks = [UtilsTask.taskFlag(flag, "moveto", "registerMoveTo")];
                 // spawnFailure 是同 tick 粘滞标记：economy pass 里任何一次失败尝试

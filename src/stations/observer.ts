@@ -48,7 +48,7 @@ const pro = {
             // 有其它键（structMap、station 数据等）的条目一律保留。
             const roomObj = Game.rooms[rn];
             if (!(roomObj && roomObj.my)
-                && !Object.keys(Memory.rooms[rn]).some(k => k != "ttl" && k != "stationObserver")) {
+                && !Object.keys(Memory.rooms[rn]).some(k => k !== "ttl" && k !== "stationObserver")) {
                 delete Memory.rooms[rn];
             }
         }
@@ -110,7 +110,7 @@ const pro = {
                     tmpList.push(nn);
                     visited[nn] = true;
                     if (Game.rooms[nn] && Game.rooms[nn] && Game.rooms[nn].my
-                        && (Game.rooms[nn].level as number) == 8 && Game.rooms[nn].observer) {
+                        && (Game.rooms[nn].level as number) === 8 && Game.rooms[nn].observer) {
                         w.c = nn;
                         w.cl = Game.time;
                         return nn;
@@ -144,10 +144,10 @@ const pro = {
 
     /** 目标是否被新手墙围住（附近 25 格内有 constructedWall）。 */
     inNovice(room: Room, Obj: any): boolean {
-        if (room.find(FIND_STRUCTURES).find((e: any) => e.structureType == STRUCTURE_WALL)) {
+        if (room.find(FIND_STRUCTURES).find((e: any) => e.structureType === STRUCTURE_WALL)) {
             if ((room.lookForAtArea(LOOK_STRUCTURES, Math.min(Obj.pos.y, 25), Math.min(Obj.pos.x, 25),
                 Math.max(Obj.pos.y, 25), Math.max(Obj.pos.x, 25), true) as any[])
-                .find((e: any) => e.structure.structureType == STRUCTURE_WALL)) {
+                .find((e: any) => e.structure.structureType === STRUCTURE_WALL)) {
                 return true;
             }
         }
@@ -177,7 +177,7 @@ const pro = {
         // deployAt（下一次成熟时刻）。
         if (global.StrategyOuterHarvest) {
             Memory.rooms[room.name] = Memory.rooms[room.name] || {};
-            const core: any = room.find(FIND_STRUCTURES).find((e: any) => e.structureType == STRUCTURE_INVADER_CORE);
+            const core: any = room.find(FIND_STRUCTURES).find((e: any) => e.structureType === STRUCTURE_INVADER_CORE);
             if (core) {
                 Memory.rooms[room.name].invaderCore = {
                     lastSeen: Game.time,
@@ -187,7 +187,7 @@ const pro = {
         }
         const deposits: any[] = global.StrategyDeposits && isCpuFeatureEnabled("deposits") ? room.find(FIND_DEPOSITS) : [];
         const powerBanks: any[] = global.StrategyPowerBank && isCpuFeatureEnabled("powerBank")
-            ? room.find(FIND_STRUCTURES, { filter: (e: any) => e.structureType == STRUCTURE_POWER_BANK }) : [];
+            ? room.find(FIND_STRUCTURES, { filter: (e: any) => e.structureType === STRUCTURE_POWER_BANK }) : [];
         deposits.filter((e: any) => !pro.inNovice(room, e)).map((e: any) => ({
             id: e.id, x: e.pos.x, y: e.pos.y, disappearTime: Game.time + e.ticksToDecay,
             depositType: e.depositType, lastCooldown: e.lastCooldown,
@@ -214,14 +214,14 @@ const pro = {
             : regularQueue && regularQueue.length ? regularQueue.shift() : undefined;
         if (roomName) {
             const observeResult = room.observer.observeRoom(roomName);
-            if (observeResult == OK && global.StrategyNpcConvoy
+            if (observeResult === OK && global.StrategyNpcConvoy
                 && StrategyNpcConvoy.watches(roomName)) {
                 StrategyNpcConvoy.recordObservation(room, roomName, Game.time + 1);
             }
-            if (observeResult == OK && isPriorityObservation) {
+            if (observeResult === OK && isPriorityObservation) {
                 pro.watchRoom(roomName).p = Game.time + 1;
             }
-            if (observeResult == OK) stationMemory.lastRoomName = roomName;
+            if (observeResult === OK) stationMemory.lastRoomName = roomName;
             else if (isPriorityObservation && !priorityQueue.includes(roomName)) priorityQueue.unshift(roomName);
         }
     },
@@ -231,7 +231,7 @@ const pro = {
         if (!room.observer) return; // 如果没有 ob 就不动
         pro.migrateWatchMemory();
         const checkTimeDelay = 31 * 7; // checkTimeDelay tick 更新一次
-        if ((Game.time + room.hashCode()) % checkTimeDelay != 0) return;
+        if ((Game.time + room.hashCode()) % checkTimeDelay !== 0) return;
         // 邻居清单只在本次调度内使用，不再持久化到观测者房间的 Memory。
         const roomNames = pro.getNearRoom(room);
         const overRoomNames = roomNames.filter(e => e.indexOf("0") > 0); // 过道

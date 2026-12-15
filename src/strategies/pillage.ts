@@ -18,14 +18,14 @@ Creep.prototype.registerPillage = function (this: any): void {
 /** pillager 主循环：去目标房 → 装满回家 → 按价值搬货 → 搬空删旗。 */
 Creep.prototype.pillage = function (this: any): void {
     const flag = this.headTaskFlag();
-    if ((this.ticksToLive < this.memory.concatTime && this.pos.roomName == this.memory.roomName) || !flag) {
+    if ((this.ticksToLive < this.memory.concatTime && this.pos.roomName === this.memory.roomName) || !flag) {
         // 寿命不够回程（且已在目标房）或旗没了 → 回收
         if (this.mainRoom()) {
             this.popTask().addTask([UtilsTask.taskData("recycleCreep")]);
         }
         return;
     }
-    if (flag.pos.roomName != this.pos.roomName || this.pos.isBorder()) {
+    if (flag.pos.roomName !== this.pos.roomName || this.pos.isBorder()) {
         this.goTo(flag);
         return;
     }
@@ -45,7 +45,7 @@ Creep.prototype.pillage = function (this: any): void {
     });
     if (drop) {
         return this.addTask(UtilsTask.task(drop, "pickupRes"));
-    } else if (flag.name.indexOf("keeper") == -1) {
+    } else if (flag.name.indexOf("keeper") === -1) {
         flag.remove();
         this.popTask();
         this.fillAll(this.mainRoom().storage);
@@ -82,7 +82,7 @@ const pro: any = {
         // terminal：只搬非己方建筑内的（己方 terminal 由市场/平衡逻辑处理）
         const terminal: any = creep.pos.findClosestByPath(FIND_STRUCTURES, {
             filter: (e: any) => e.store
-                && e.structureType == STRUCTURE_TERMINAL
+                && e.structureType === STRUCTURE_TERMINAL
                 && e.store.getAllResTypeCount()
                 && !e.pos.coverRampart()
                 && (!creep.room.my || !e.my),
@@ -123,7 +123,7 @@ const pro: any = {
     },
 
     exec(room: any): void {
-        if (global.taskDispatchThrottle !== false && (Game.time + room.hashCode()) % 30 != 0) return;
+        if (global.taskDispatchThrottle !== false && (Game.time + room.hashCode()) % 30 !== 0) return;
         if (!room.storage) return;
         // 全局扫描 pillage 旗子（旗子物理插在目标掠夺房间，可能非己方房间）
         const flags = ManagerFlags.getFlagsByPrefix("pillage");
@@ -138,13 +138,13 @@ const pro: any = {
                 if (spawnRoom) flag.memory.spawnRoom = spawnRoom.name;
             }
             // 只有被认领的派发房间负责 spawn，避免多房间重复派发
-            if (!spawnRoom || !spawnRoom.storage || spawnRoom.name != room.name) return;
+            if (!spawnRoom || !spawnRoom.storage || spawnRoom.name !== room.name) return;
             // 全局检查该旗子的 pillager（出生后即离开派发房间，不能只看房间内）
-            const pillager = Object.values(Game.creeps).filter((e: any) => e.memory.role == "pillager"
-                && e.headTaskFlag() && e.headTaskFlag().name == flag.name).head();
+            const pillager = Object.values(Game.creeps).filter((e: any) => e.memory.role === "pillager"
+                && e.headTaskFlag() && e.headTaskFlag().name === flag.name).head();
             if (pillager) return;
             let tasks = [UtilsTask.taskFlag(flag, "pillage", "registerPillage")];
-            if (flag.name.indexOf("boost") == -1) {
+            if (flag.name.indexOf("boost") === -1) {
                 StationHive.trySpawn(spawnRoom, spawnRoom.name,
                     pro.getPillagerBodyConfig(spawnRoom.getEnergyCapacityAvailable()), "pillager", tasks);
             } else if (spawnRoom.level >= 7 && StationLab.boostAble(spawnRoom, { KH2O: 30 * 25 })) {

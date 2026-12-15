@@ -94,7 +94,7 @@ Creep.prototype.registerBoostCreep = function (this: any): void {
     this.room._boost_need = this.room._boost_need || [];
     const active = !this.spawning && this.lastTask();
     for (const task of this.memory.tasks) {
-        if (task.taskName == "boostCreepBodyPart") {
+        if (task.taskName === "boostCreepBodyPart") {
             this.room._boost_need.unshift(task.data);
             if (task === active) {
                 const next = nextBoostCompound(task.data);
@@ -170,9 +170,9 @@ Creep.prototype.boostCreepBodyPart = function (this: any): void {
         Math.floor((lab.store[RESOURCE_ENERGY] || 0) / 20), Math.floor(data[resType] / 30));
     if (!boostCnt) return;
     const code = lab._used ? ERR_TIRED : lab.boostCreep(this, boostCnt);
-    if (code == OK) {
+    if (code === OK) {
         lab._used = true;
-        if (boostCnt * 30 == data[resType]) {
+        if (boostCnt * 30 === data[resType]) {
             delete data[resType];
             // The successful Lab intent updates body boosts on the next tick.
             if (!task.requireFullT3 && !nextBoostCompound(data)) {
@@ -211,9 +211,9 @@ Creep.prototype.UnboostCreepBodyPart = function (this: any): void {
     if (needUnboost && container) {
         if (this.pos.isEqualTo(container)) {
             const obj = this.room.memory[pro.stationName];
-            const labs = (obj["centerLabs"].concat(obj["otherLabs"])).map((id: string) => Game.getObjectById(id)).filter(Boolean);
+            const labs = (obj.centerLabs.concat(obj.otherLabs)).map((id: string) => Game.getObjectById(id)).filter(Boolean);
             for (const lab of labs as any[]) {
-                if (lab.pos.isNearTo(this) && lab.cooldown == 0) {
+                if (lab.pos.isNearTo(this) && lab.cooldown === 0) {
                     lab.unboostCreep(this);
                     return;
                 }
@@ -240,7 +240,7 @@ Creep.prototype.UnboostCreepBodyPart = function (this: any): void {
         }
         // 卸强化会把 upgrader 的**唯一一条**任务（upgradeKeeper）弹掉；卸干净
         // 且寿命够、或 !container（卸不了）时，都要把升级任务补回继续干活。
-        if (this.memory.role == "upgrader"
+        if (this.memory.role === "upgrader"
             && this.ticksToLive > 0
             && this.memory.tasks && !this.memory.tasks.length
             && mainRoom && mainRoom.controller
@@ -311,22 +311,22 @@ const pro = {
         if (room && room.storage && boostEnergy < 10000) return false;
         if (room.controller.progress > room.controller.progressTotal) return false;
         const obj = room.memory[pro.stationName] || (room.memory[pro.stationName] = {});
-        if (!obj["centerLabs"] || !obj["centerLabs"].length) return false;
+        if (!obj.centerLabs || !obj.centerLabs.length) return false;
         const fillingRes: { [res: string]: number } = {};
-        if (obj["stat"] == "fill") {
+        if (obj.stat === "fill") {
             // 手工复位（delete memory.stationLab.reacting）会留下
             // stat=='fill' 而 reacting 为空的组合：裸查 LAB_REACTIONS[undefined]
             // 抛 TypeError，之后每次 spawn 规划调 boostAble 都炸。
-            if (!obj["reacting"]) return false;
+            if (!obj.reacting) return false;
             // centerLabs 里的 id 可能已死（lab 被拆后 30 tick 缓存窗口）：
             // 裸取 .store 抛 TypeError 会让**所有** spawn 规划失败。
-            const labA: any = Game.getObjectById(obj["centerLabs"][0]);
-            const labB: any = Game.getObjectById(obj["centerLabs"][1]);
+            const labA: any = Game.getObjectById(obj.centerLabs[0]);
+            const labB: any = Game.getObjectById(obj.centerLabs[1]);
             if (!labA || !labB) return false;
-            const a = LAB_REACTIONS[obj["reacting"]][0];
+            const a = LAB_REACTIONS[obj.reacting][0];
             const aCnt = labA.store[a] || 0;
             fillingRes[a] = 3000 - aCnt;
-            const b = LAB_REACTIONS[obj["reacting"]][1];
+            const b = LAB_REACTIONS[obj.reacting][1];
             const bCnt = labB.store[b] || 0;
             fillingRes[b] = 3000 - bCnt;
             if (room._Lab_reaction_carrier) {
@@ -442,21 +442,21 @@ const pro = {
         const obj = room.memory[pro.stationName] || (room.memory[pro.stationName] = {});
         const boostLabMap = (obj.boostLabMap = obj.boostLabMap || {});
         // 同 getBoostLab：死 id（lab 被拆）过滤后再参与排序/取用。
-        const labs = (obj["otherLabs"].concat(obj["centerLabs"])).map((id: string) => Game.getObjectById(id)).filter(Boolean) as any[];
+        const labs = (obj.otherLabs.concat(obj.centerLabs)).map((id: string) => Game.getObjectById(id)).filter(Boolean) as any[];
         const allUsed = _.values(boostLabMap).flat();
         const free = labs.filter((e: any) => !allUsed.contains(e.id));
         const out = free.find((e: any) => resType && e.store?.[resType] > 0)
             || free.find((e: any) => !e.mineralType) || free[0];
-        if (!obj["centerLabs"] || !out) return undefined;
-        if (obj["centerLabs"].contains(out.id)) { // 如果动到了中心 lab 就停止反应
-            obj["stat"] = "clear";
+        if (!obj.centerLabs || !out) return undefined;
+        if (obj.centerLabs.contains(out.id)) { // 如果动到了中心 lab 就停止反应
+            obj.stat = "clear";
         }
         return out;
     },
 
     /** 计算 lab 还需要填充哪些强化资源（并按需分配 lab）。 */
     checkBoostLabsNeed(room: any, force = false): any {
-        if (!force && Game.shard?.name === "shard3" && (Game.time + room.hashCode()) % 3 != 0) return;
+        if (!force && Game.shard?.name === "shard3" && (Game.time + room.hashCode()) % 3 !== 0) return;
         const obj = room.memory[pro.stationName];
         const boostLabMap = obj.boostLabMap;
         const regBoostMap = pro.getRegBoostMap(room); // 需要的数量
@@ -472,14 +472,14 @@ const pro = {
             const currentSum = currentLabs.reduce((all: number, a: any) => all + (a.store[resType] || 0), 0) + carryCnt;
             if (currentSum < regCnt) {
                 boostRequires[resType] = regCnt - currentSum;
-                while (true) {
-                    const allCap = currentLabs.length * 3000;
-                    if (allCap >= regCnt) break;
+                // 只补到容量够用为止；一次最多补一个 lab，后续再按需扩。
+                const allCap = currentLabs.length * 3000;
+                if (allCap < regCnt) {
                     const freeLab = pro.getNoBoostLab(room, resType);
-                    if (freeLab && currentLabs.length == 0) { // 只填一个，后期再改
+                    if (freeLab && currentLabs.length === 0) {
                         currentLabs.push(freeLab);
                         boostLabMap[resType] = currentLabs.map((e: any) => e.id);
-                    } else break;
+                    }
                 }
             }
         }
@@ -507,14 +507,14 @@ const pro = {
      */
     checkUnboostContainer(room: any, centerLabs: string[]): any {
         const labs = centerLabs.map((id: string) => Game.getObjectById(id)) as any[];
-        if (labs.length != 2 || !labs[0] || !labs[1] || !labs[0].pos || !labs[1].pos
+        if (labs.length !== 2 || !labs[0] || !labs[1] || !labs[0].pos || !labs[1].pos
             || !labs[0].pos.isNearTo(labs[1])) return undefined;
         for (const container of room.container) {
             let cnt = 0;
             for (const lab of labs) {
                 if (lab.pos.isNearTo(container)) cnt += 1;
             }
-            if (cnt == 2) return container;
+            if (cnt === 2) return container;
         }
         // Explicit lab-blueprint opt-in keeps StationLab's fallback container
         // inside the blueprint. Legacy rooms retain the historical auto-place.
@@ -533,7 +533,7 @@ const pro = {
                     const pos = new RoomPosition(x + i, y + j, room.name);
                     if (pos.isNearTo(labs[1]) && pos.walkable()
                         && (!plannedContainerTiles || plannedContainerTiles.has(pos.x + ":" + pos.y))) {
-                        if (pos.lookFor(LOOK_CONSTRUCTION_SITES).length == 0) pos.createConstructionSite(STRUCTURE_CONTAINER);
+                        if (pos.lookFor(LOOK_CONSTRUCTION_SITES).length === 0) pos.createConstructionSite(STRUCTURE_CONTAINER);
                         return undefined;
                     }
                 }
@@ -554,7 +554,7 @@ const pro = {
         const cached = labMem._labCheckedTick;
         const cachedCenters = labMem.centerLabs;
         const cachedOthers = labMem.otherLabs;
-        const cachedLayout = cachedCenters && cachedCenters.length == 2 && cachedOthers && cachedOthers.length > 0;
+        const cachedLayout = cachedCenters && cachedCenters.length === 2 && cachedOthers && cachedOthers.length > 0;
         const cachedNoLayout = labMem._labCheckedNoLayout === true;
         if (cached && Game.time - cached < 30 && labMem._labCheckedLevel === room.level) {
             if (cachedLayout && !cachedNoLayout) return true;
@@ -562,28 +562,28 @@ const pro = {
         }
 
         const obj = labMem;
-        obj["centerLabs"] = obj["centerLabs"] || [];
-        obj["otherLabs"] = obj["otherLabs"] || [];
+        obj.centerLabs = obj.centerLabs || [];
+        obj.otherLabs = obj.otherLabs || [];
         const notCheckActive = (room.level as number) >= 8
             || (CONTROLLER_STRUCTURES as any)[STRUCTURE_LAB][room.level as number] >= room.lab.length;
         const labs = room.lab.filter((e: any) => notCheckActive || e.isActive()).sort((a: any, b: any) => a.id < b.id ? -1 : 1); // 先按 id 排序
         const activeLabIds = new Set(labs.map((e: any) => e.id));
-        const selectedIds = obj["centerLabs"].concat(obj["otherLabs"]);
+        const selectedIds = obj.centerLabs.concat(obj.otherLabs);
         const selectedLabsStillActive = selectedIds.length > 0 && selectedIds.every((id: string) => activeLabIds.has(id));
 
-        const previousCenters = obj["centerLabs"].slice();
-        const previousOthers = obj["otherLabs"].slice();
+        const previousCenters = obj.centerLabs.slice();
+        const previousOthers = obj.otherLabs.slice();
         if (labs.length < 3) {
             // Rooms with no cached labs need no per-tick rewrites. If a prior
             // layout went inactive (for example after an RCL downgrade), clear
             // it once and let the negative cache hold until the next rescan.
-            if (selectedIds.length || obj["reacting"] || (obj["stat"] && obj["stat"] != "clear")) {
+            if (selectedIds.length || obj.reacting || (obj.stat && obj.stat !== "clear")) {
                 obj.task = [];
-                obj["centerLabs"] = [];
-                obj["otherLabs"] = [];
-                obj["unboostContainer"] = undefined;
-                obj["stat"] = "clear";
-                delete obj["reacting"];
+                obj.centerLabs = [];
+                obj.otherLabs = [];
+                obj.unboostContainer = undefined;
+                obj.stat = "clear";
+                delete obj.reacting;
             }
             obj._labCheckedNoLayout = true;
             obj._labCheckedLevel = room.level;
@@ -593,17 +593,17 @@ const pro = {
         }
         const labCnt = selectedIds.filter((id: string) => Game.getObjectById(id)).length;
         const historyCnt = selectedIds.length;
-        if (labCnt != labs.length || historyCnt != labCnt || !selectedLabsStillActive
+        if (labCnt !== labs.length || historyCnt !== labCnt || !selectedLabsStillActive
             || labMem._labCheckedLevel !== room.level || labMem._labCheckedLabCount !== labs.length) {
             let centerLabs: any[] = [undefined, undefined, [] as any[]]; // [labA, labB, others]
-            const previousPairValid = previousCenters.length == 2
+            const previousPairValid = previousCenters.length === 2
                 && activeLabIds.has(previousCenters[0]) && activeLabIds.has(previousCenters[1]);
-            const previousA = previousPairValid ? labs.find((e: any) => e.id == previousCenters[0]) : undefined;
-            const previousB = previousPairValid ? labs.find((e: any) => e.id == previousCenters[1]) : undefined;
+            const previousA = previousPairValid ? labs.find((e: any) => e.id === previousCenters[0]) : undefined;
+            const previousB = previousPairValid ? labs.find((e: any) => e.id === previousCenters[1]) : undefined;
             // Seed with the prior pair when it is still geometrically valid.
             // Equal-scoring layouts then retain the centers (and reagent order).
             if (previousA && previousB && previousA.pos.isNearTo(previousB)) {
-                const prevOthers = labs.filter((labC: any) => labC != previousA && labC != previousB
+                const prevOthers = labs.filter((labC: any) => labC !== previousA && labC !== previousB
                     && previousA.pos.inRangeTo(labC, 2) && previousB.pos.inRangeTo(labC, 2));
                 if (prevOthers.length) centerLabs = [previousA, previousB, prevOthers];
             }
@@ -615,7 +615,7 @@ const pro = {
                     // Keep the existing adjacent-center / range-2 geometry rule.
                     if (labA.pos.isNearTo(labB)) {
                         labs.forEach((labC: any) => {
-                            if (labC != labA && labC != labB && labA.pos.inRangeTo(labC, 2) && labB.pos.inRangeTo(labC, 2)) {
+                            if (labC !== labA && labC !== labB && labA.pos.inRangeTo(labC, 2) && labB.pos.inRangeTo(labC, 2)) {
                                 otherLabs.push(labC);
                             }
                         });
@@ -630,30 +630,30 @@ const pro = {
                 obj.centerLabs = [];
                 obj.otherLabs = [];
             }
-            const sameCenters = previousCenters.length == 2 && obj.centerLabs.length == 2
-                && previousCenters[0] == obj.centerLabs[0] && previousCenters[1] == obj.centerLabs[1];
-            const sameOthers = previousOthers.length == obj.otherLabs.length
+            const sameCenters = previousCenters.length === 2 && obj.centerLabs.length === 2
+                && previousCenters[0] === obj.centerLabs[0] && previousCenters[1] === obj.centerLabs[1];
+            const sameOthers = previousOthers.length === obj.otherLabs.length
                 && previousOthers.every((id: string) => obj.otherLabs.includes(id));
             if (!sameCenters || !sameOthers) {
                 obj.task = [];
-                obj["unboostContainer"] = undefined;
+                obj.unboostContainer = undefined;
             }
             if (!sameCenters) {
-                obj["stat"] = "clear";
-                delete obj["reacting"];
+                obj.stat = "clear";
+                delete obj.reacting;
             }
         }
-        obj._labCheckedNoLayout = !(obj["centerLabs"].length == 2 && obj["otherLabs"].length > 0);
-        if (labs.length >= 3 && obj["centerLabs"].length == 2) {
-            if (!Game.getObjectById(obj["unboostContainer"])) {
-                obj["unboostContainer"] = undefined;
+        obj._labCheckedNoLayout = !(obj.centerLabs.length === 2 && obj.otherLabs.length > 0);
+        if (labs.length >= 3 && obj.centerLabs.length === 2) {
+            if (!Game.getObjectById(obj.unboostContainer)) {
+                obj.unboostContainer = undefined;
                 const container = pro.checkUnboostContainer(room, obj.centerLabs);
-                if (container) obj["unboostContainer"] = container.id;
+                if (container) obj.unboostContainer = container.id;
             }
         }
         obj._labCheckedLevel = room.level;
         obj._labCheckedLabCount = labs.length;
-        const ok = obj["centerLabs"].length == 2 && obj["otherLabs"].length > 0;
+        const ok = obj.centerLabs.length === 2 && obj.otherLabs.length > 0;
         obj._labCheckedTick = Game.time;
         return ok;
     },
@@ -710,10 +710,10 @@ const pro = {
         const obj = room.memory[pro.stationName];
         // 用户 2026-12-08：lab 反应本身**不消耗能量**（runReaction 只扣两种矿物）。
         // 2026-12-15：shard2 不省 CPU，每 tick 检查；反应物够一次用量就开工。
-        if (obj["reacting"]) return obj["reacting"];
-        if (Game.shard?.name === "shard3" && Game.cpu.bucket < 8000) return obj["reacting"];
+        if (obj.reacting) return obj.reacting;
+        if (Game.shard?.name === "shard3" && Game.cpu.bucket < 8000) return obj.reacting;
         const checkGap = Game.shard?.name === "shard3" ? 30 : 0;
-        if (checkGap && Game.time - (obj.lastCheckNeedReactionTick || 0) <= checkGap) return obj["reacting"];
+        if (checkGap && Game.time - (obj.lastCheckNeedReactionTick || 0) <= checkGap) return obj.reacting;
         obj.lastCheckNeedReactionTick = Game.time;
 
         const getTotal = (resType: string): number => roomMassStock(room, resType);
@@ -722,13 +722,13 @@ const pro = {
             const a = LAB_REACTIONS[res][0];
             const b = LAB_REACTIONS[res][1];
             if (getTotal(res) < 3000 && getTotal(a) >= minInput && getTotal(b) >= minInput) {
-                obj["reacting"] = res;
+                obj.reacting = res;
                 break;
             }
         }
         let min = 1e20;
         let currentLevel: any = 9;
-        if (obj["reacting"]) currentLevel = obj["reacting"].length; // 先 t2 再 t3
+        if (obj.reacting) currentLevel = obj.reacting.length; // 先 t2 再 t3
         for (const k in BOOST_RES_HOLD) {
             const total = getTotal(k);
             const a = LAB_REACTIONS[k][0];
@@ -736,10 +736,10 @@ const pro = {
             if ((total < BOOST_RES_HOLD[k] && total < min && currentLevel >= k.length) && getTotal(a) >= minInput && getTotal(b) >= minInput) {
                 currentLevel = k.length;
                 min = total;
-                obj["reacting"] = k;
+                obj.reacting = k;
             }
         }
-        return obj["reacting"];
+        return obj.reacting;
     },
 
     /** 给参与 boost 的 lab 补能量。 */
@@ -755,14 +755,14 @@ const pro = {
     },
 
     /** 给反应中心 lab 补原料（shard2 在 reacting 期间也持续补料）。 */
-    generatorFillReactionTask(room: any, capacity: number = Infinity): any[] {
+    generatorFillReactionTask(room: any, capacity = Infinity): any[] {
         if (room.carryLabs) return [];
         const obj = room.memory[pro.stationName];
         if (!obj || !obj.centerLabs || !obj.centerLabs.length) return [];
-        if (!obj["reacting"] || (obj["stat"] != "fill" && !(fastLabRefill() && obj["stat"] == "reacting"))) return [];
-        const pair = LAB_REACTIONS[obj["reacting"]];
+        if (!obj.reacting || (obj.stat !== "fill" && !(fastLabRefill() && obj.stat === "reacting"))) return [];
+        const pair = LAB_REACTIONS[obj.reacting];
         if (!pair) return [];
-        const a = pair[0], b = pair[1];
+        const a = pair[0]; const b = pair[1];
         const centerLab = obj.centerLabs.map((id: string) => Game.getObjectById(id)) as any[];
         if (centerLab.length < 2 || !centerLab[0] || !centerLab[1]) return [];
         const pending = pendingFillAmounts(room);
@@ -785,12 +785,12 @@ const pro = {
     },
 
     /** 空闲 lab 能量提前充满：boost 请求到达时可直接施放（仅非 shard3）。 */
-    generatorFillLabEnergyTask(room: any, capacity: number = Infinity): any[] {
+    generatorFillLabEnergyTask(room: any, capacity = Infinity): any[] {
         if (!fastLabRefill() || !room || !room.lab || !room.lab.length) return [];
         const available = Math.max(0, roomMassStock(room, RESOURCE_ENERGY) - LAB_ENERGY_RESERVE);
         if (!(available > 0)) return [];
         const pending = pendingFillAmounts(room);
-        let best: any = null, bestEnergy = LAB_ENERGY_CAP;
+        let best: any = null; let bestEnergy = LAB_ENERGY_CAP;
         for (const lab of room.lab) {
             if (!lab || !lab.store) continue;
             const pendingEnergy = pending[lab.id + ":" + RESOURCE_ENERGY] || 0;
@@ -823,11 +823,11 @@ const pro = {
         }
 
         const boostingLab = new Set(_.values(obj.boostLabMap).flat() as any[]);
-        if (obj["stat"] != "clear") {
-            if (obj["stat"] == "reacting") {
+        if (obj.stat !== "clear") {
+            if (obj.stat === "reacting") {
                 fillTask = fillTask.concat(obj.otherLabs.map((id: string) => Game.getObjectById(id))
-                    .filter((e: any) => e && !boostingLab.has(e.id) && e.store.getLabReactionResType() != undefined
-                        && e.store.getLabReactionResType() != obj["reacting"])
+                    .filter((e: any) => e && !boostingLab.has(e.id) && e.store.getLabReactionResType() !== undefined
+                        && e.store.getLabReactionResType() !== obj.reacting)
                     .map((lab: any) => UtilsTask.task(lab, "carryRes", "registerStationLabCarry",
                         { resType: lab.store.getLabReactionResType() })));
                 if (fillTask.length > 1) return fillTask;
@@ -837,7 +837,7 @@ const pro = {
         }
         const labs = obj.centerLabs.concat(obj.otherLabs).map((id: string) => Game.getObjectById(id))
             .filter((e: any) => e && e.store.getLabReactionCnt()) as any[];
-        if (labs.length == 0) obj["stat"] = undefined;
+        if (labs.length === 0) obj.stat = undefined;
         fillTask = fillTask.concat(labs.filter((e: any) => !boostingLab.has(e.id)).map((lab: any) =>
             UtilsTask.task(lab, "carryRes", "registerStationLabCarry", { resType: lab.store.getLabReactionResType() })));
         if (fillTask.length > 1) return fillTask;
@@ -864,80 +864,80 @@ const pro = {
             // 延迟无影响，却能省一半的 map + getObjectById。
             const buffered = Game.shard?.name === "shard3";
             const staggered = buffered && global.taskDispatchThrottle !== false;
-            if (staggered && (Game.time + room.hashCode()) % 2 != 0) return;
+            if (staggered && (Game.time + room.hashCode()) % 2 !== 0) return;
             const otherLabs = obj.otherLabs.map((id: string) => Game.getObjectById(id)) as any[];
             const centerLabs = obj.centerLabs.map((id: string) => Game.getObjectById(id)) as any[];
             // Layout cache can expire between checks, so react defensively to a
             // destroyed center or output lab and let checkLabs rebuild next tick.
             if (centerLabs.some((e: any) => !e) || otherLabs.some((e: any) => !e)) {
-                obj["stat"] = "clear";
-                delete obj["reacting"];
+                obj.stat = "clear";
+                delete obj.reacting;
                 delete obj._labCheckedTick;
                 return;
             }
-            if (obj["stat"] == "clear" || obj["stat"] == undefined) {
-                if (otherLabs.concat(centerLabs).filter((e: any) => e && e.store.getLabReactionCnt()).length == 0) {
-                    obj["stat"] = "fill";
+            if (obj.stat === "clear" || obj.stat === undefined) {
+                if (otherLabs.concat(centerLabs).filter((e: any) => e && e.store.getLabReactionCnt()).length === 0) {
+                    obj.stat = "fill";
                 } else {
-                    obj["stat"] = "clear";
+                    obj.stat = "clear";
                 }
-            } else if (obj["stat"] == "fill") {
-                const a = LAB_REACTIONS[obj["reacting"]][0];
-                const b = LAB_REACTIONS[obj["reacting"]][1];
+            } else if (obj.stat === "fill") {
+                const a = LAB_REACTIONS[obj.reacting][0];
+                const b = LAB_REACTIONS[obj.reacting][1];
                 const centerA = storeAmount(centerLabs[0], a);
                 const centerB = storeAmount(centerLabs[1], b);
                 const minInput = reactionMinInput();
                 if (centerA >= minInput && centerB >= minInput) {
-                    obj["stat"] = "reacting"; // 两边各有足够用量就开跑，carrier 继续补满
+                    obj.stat = "reacting"; // 两边各有足够用量就开跑，carrier 继续补满
                 }
-                if ((centerLabs[0].store.getLabReactionResType() != a && centerLabs[0].store.getLabReactionCnt() != 0)
-                    || (centerLabs[1].store.getLabReactionResType() != b && centerLabs[1].store.getLabReactionCnt() != 0)) {
-                    obj["stat"] = "clear"; // 如果混进其他东西
-                    delete obj["reacting"];
+                if ((centerLabs[0].store.getLabReactionResType() !== a && centerLabs[0].store.getLabReactionCnt() !== 0)
+                    || (centerLabs[1].store.getLabReactionResType() !== b && centerLabs[1].store.getLabReactionCnt() !== 0)) {
+                    obj.stat = "clear"; // 如果混进其他东西
+                    delete obj.reacting;
                 } else if (!room.carryLabs && ((centerA + roomMassStock(room, a) < minInput)
                     || (centerB + roomMassStock(room, b) < minInput))) {
-                    obj["stat"] = "clear";
-                    delete obj["reacting"];
+                    obj.stat = "clear";
+                    delete obj.reacting;
                 }
             }
-            const reactRt = (REACTION_TIME as any)[obj["reacting"]] || 0;
-            if (obj["stat"] == "reacting" && (!obj["reacting"]
-                || (centerLabs[0].store.getLabReactionResType() || LAB_REACTIONS[obj["reacting"]][0]) != LAB_REACTIONS[obj["reacting"]][0]
-                || (centerLabs[1].store.getLabReactionResType() || LAB_REACTIONS[obj["reacting"]][1]) != LAB_REACTIONS[obj["reacting"]][1])) {
-                obj["stat"] = "clear";
-            } else if (obj["stat"] == "reacting" && reactRt > 0) {
+            const reactRt = (REACTION_TIME as any)[obj.reacting] || 0;
+            if (obj.stat === "reacting" && (!obj.reacting
+                || (centerLabs[0].store.getLabReactionResType() || LAB_REACTIONS[obj.reacting][0]) !== LAB_REACTIONS[obj.reacting][0]
+                || (centerLabs[1].store.getLabReactionResType() || LAB_REACTIONS[obj.reacting][1]) !== LAB_REACTIONS[obj.reacting][1])) {
+                obj.stat = "clear";
+            } else if (obj.stat === "reacting" && reactRt > 0) {
                 // Actual cooldown avoids a second phase lock on shard3's
                 // buffered scan, notably for odd reaction durations.
                 if (buffered && Game.cpu.bucket < 8000) return;
-                const a = LAB_REACTIONS[obj["reacting"]][0];
-                const b = LAB_REACTIONS[obj["reacting"]][1];
+                const a = LAB_REACTIONS[obj.reacting][0];
+                const b = LAB_REACTIONS[obj.reacting][1];
                 const boosting = new Set(_.values(boostLabMap).flat() as any[]);
-                let eligible = 0, fullBlocked = 0;
+                let eligible = 0; let fullBlocked = 0;
                 for (const lab of otherLabs) {
                     if (lab.cooldown > 0) continue;
                     if (boosting.has(lab.id)) continue;
                     eligible++;
                     const code = lab.runReaction(centerLabs[0], centerLabs[1]);
-                    if (code == ERR_TIRED) {
+                    if (code === ERR_TIRED) {
                         continue;
-                    } else if (code == ERR_FULL) {
+                    } else if (code === ERR_FULL) {
                         // 单只产物 lab 满了不该中断整间反应
                         fullBlocked++;
                         continue;
-                    } else if (code == ERR_NOT_ENOUGH_RESOURCES) {
+                    } else if (code === ERR_NOT_ENOUGH_RESOURCES) {
                         const supplyA = storeAmount(centerLabs[0], a) + roomMassStock(room, a);
                         const supplyB = storeAmount(centerLabs[1], b) + roomMassStock(room, b);
                         // shard2 仓库/终端还有料、只是 carrier 还在补 center lab：保持反应态等待；
                         // 真正没料了才收尾换配方。shard3 维持原立即收尾。
                         if (fastLabRefill() && supplyA >= REACTION_AMOUNT && supplyB >= REACTION_AMOUNT) break;
-                        obj["stat"] = "clear";
-                        delete obj["reacting"];
+                        obj.stat = "clear";
+                        delete obj.reacting;
                         break;
                     }
                 }
-                if (obj["stat"] == "reacting" && eligible > 0 && fullBlocked == eligible) {
-                    obj["stat"] = "clear";
-                    delete obj["reacting"];
+                if (obj.stat === "reacting" && eligible > 0 && fullBlocked === eligible) {
+                    obj.stat = "clear";
+                    delete obj.reacting;
                 }
             }
         }

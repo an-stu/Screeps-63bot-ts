@@ -5,13 +5,13 @@
  * 后台孵化队列（跨房任务不抢本房 spawn）、以及能量丰沛度判定。
  */
 
-let processName = function (): string {
+const processName = function (): string {
     return randomId();
 };
 
 /** 登记本 tick 往 hive 送能量的预约量（含“前置任务数 > 2 时按满载算”的语义）。 */
 Creep.prototype.registerStationHiveCarryInRoom = function (this: any): void {
-    const room = Game.rooms[this.memory["roomName"]];
+    const room = Game.rooms[this.memory.roomName];
     room.hiveEnergySending = room.hiveEnergySending || 0;
     room.hiveEnergySending += this.memory.tasks.length > 2 ? this.store.getCapacity(RESOURCE_ENERGY) : this.store[RESOURCE_ENERGY];
 
@@ -30,16 +30,16 @@ Creep.prototype.registerStationHiveCarryInRoom = function (this: any): void {
  * storage 里几十万能量出不了门。有 storage 就先装货再回来继续分发。
  */
 Creep.prototype.fillHive = function (this: any): void {
-    if (this.store[RESOURCE_ENERGY] == 0) {
+    if (this.store[RESOURCE_ENERGY] === 0) {
         // 有 storage 就先装货再回来继续分发；storage 真没能量才放弃。
-        if (!this.room.storage || this.room.storage.store[RESOURCE_ENERGY] == 0) {
+        if (!this.room.storage || this.room.storage.store[RESOURCE_ENERGY] === 0) {
             return this.popTask();
         }
         // 零 CARRY 容量的爬（纯 MOVE 侦察爬 / 纯 WORK 爬）搬不了能量：给它加
         // carryRes 会在那边被 storeFull()（0 容量恒真）立刻弹回来，两边互相
         // execLastTask 直到 RangeError: Maximum call stack size exceeded
         // （实测线上 37 次、CPU 均 32.96、桶从 3280 掉到 73）。直接放弃这条链。
-        if (this.store.getCapacity(RESOURCE_ENERGY) == 0) return this.popTask();
+        if (this.store.getCapacity(RESOURCE_ENERGY) === 0) return this.popTask();
         this.addTask(UtilsTask.task(this.room.storage, "carryRes", undefined, { resType: RESOURCE_ENERGY }));
         return this.execLastTask();
     }
@@ -168,7 +168,7 @@ const pro = {
                 return 1;
             },
         };
-        let room: any = undefined;
+        let room: any;
         const getDistinct = function (roomName1: string, roomName2: string): any {
             let dist: any = Game.map.getRoomLinearDistance(roomName1, roomName2, false);
             if (dist < minRoomDistinct) dist = Game.map.findRoute(roomName1, roomName2, ops);
@@ -228,11 +228,11 @@ const pro = {
         // 返回 []）。spawnCreep([]) 只会回 ERR_INVALID_ARGS，还会把 spawnFailure
         // 置真挡掉本 tick 后面所有正常孵化。按「这一轮不生」处理，不写粘滞标记。
         if (!body || !body.length) return null;
-        if (room.currentEnergyAvailable == undefined) room.currentEnergyAvailable = room.getEnergyAvailable(); // 缓存当前的能量
+        if (room.currentEnergyAvailable === undefined) room.currentEnergyAvailable = room.getEnergyAvailable(); // 缓存当前的能量
         const gameAny = Game as any;
         gameAny._name_hash = (gameAny._name_hash || 0) + 1; // 防止同一帧冲突名字
         let name: string;
-        if (room.controller.owner.username == "6g3y") name = processName();
+        if (room.controller.owner.username === "6g3y") name = processName();
         else name = LOCAL_SHARD_NAME + "_" + Game.time + "_" + gameAny._name_hash; // shard+Game.time+第几个生的
         const spawnOpts: any = { memory: { role, roomName: targetRoomName, tasks } };
         if (ops) for (const t in ops) spawnOpts[t] = ops[t];
@@ -241,7 +241,7 @@ const pro = {
             room.spawnFailure = true;
             return undefined;
         }
-        const idle = (e: any): boolean => !e.spawning && !room.spawnedMap[e.id] && ((room.level as number) == 8 || e.isActive());
+        const idle = (e: any): boolean => !e.spawning && !room.spawnedMap[e.id] && ((room.level as number) === 8 || e.isActive());
         let spawn = room.spawn.find(idle);
         if (spawn && room.name === "W31N55" && Game.shard?.name === "shard3") {
             let best = 0;
@@ -257,7 +257,7 @@ const pro = {
             return undefined;
         }
         const code = spawn.spawnCreep(body, name, spawnOpts);
-        if (code == OK) {
+        if (code === OK) {
             room.spawnedMap[spawn.id] = 1;
             room.currentEnergyAvailable -= spend;
             return name;
@@ -291,17 +291,17 @@ const pro = {
                 if (x < 1 || x > 48 || y < 1 || y > 48) return false;
                 if (terrain.get(x, y) & TERRAIN_MASK_WALL) return false;
                 const structures = room.lookForAt(LOOK_STRUCTURES, x, y) || [];
-                if (structures.some((s: any) => s.structureType != STRUCTURE_ROAD
+                if (structures.some((s: any) => s.structureType !== STRUCTURE_ROAD
                     && OBSTACLE_OBJECT_TYPES.includes(s.structureType))) return false;
                 return !(room.lookForAt(LOOK_CREEPS, x, y) || []).length;
             };
             for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
                 if (!dx && !dy) continue;
-                const x = waiting.pos.x + dx, y = waiting.pos.y + dy;
+                const x = waiting.pos.x + dx; const y = waiting.pos.y + dy;
                 if (x < 1 || x > 48 || y < 1 || y > 48) continue;
                 if (terrain.get(x, y) & TERRAIN_MASK_WALL) continue;
                 const structures = room.lookForAt(LOOK_STRUCTURES, x, y) || [];
-                if (structures.some((s: any) => s.structureType != STRUCTURE_ROAD
+                if (structures.some((s: any) => s.structureType !== STRUCTURE_ROAD
                     && OBSTACLE_OBJECT_TYPES.includes(s.structureType))) continue;
                 const creeps = room.lookForAt(LOOK_CREEPS, x, y) || [];
                 if (!creeps.length) { free++; continue; }

@@ -8,16 +8,16 @@
 
 /** 并查集。注意：必须先调用 init() 才能使用 find/union。 */
 export class UnionFind {
-    size: number;
+    public size: number;
     /** 父节点数组，init() 后填充。 */
-    parent?: number[];
+    public parent?: number[];
 
-    constructor(size: number) {
+    public constructor(size: number) {
         this.size = size;
     }
 
     /** 初始化父节点为自身。 */
-    init(): void {
+    public init(): void {
         if (!this.parent) this.parent = new Array(this.size);
         for (let i = 0; i < this.size; i++) {
             this.parent[i] = i;
@@ -25,11 +25,11 @@ export class UnionFind {
     }
 
     /** 查找根节点，同时做路径压缩（迭代版，避免深递归）。 */
-    find(x: number): number {
+    public find(x: number): number {
         const parent = this.parent as number[];
         let root = x;
-        while (parent[root] != root) root = parent[root];
-        while (parent[x] != x) {
+        while (parent[root] !== root) root = parent[root];
+        while (parent[x] !== x) {
             const next = parent[x];
             parent[x] = root;
             x = next;
@@ -38,17 +38,17 @@ export class UnionFind {
     }
 
     /** 合并两个集合（总是把较大的根指向较小的根，与旧实现一致）。 */
-    union(a: number, b: number): void {
+    public union(a: number, b: number): void {
         const parent = this.parent as number[];
         a = this.find(a);
         b = this.find(b);
         if (a > b) parent[a] = b;
-        else if (a != b) parent[b] = a;
+        else if (a !== b) parent[b] = a;
     }
 
     /** 是否属于同一集合。 */
-    same(a: number, b: number): boolean {
-        return this.find(a) == this.find(b);
+    public same(a: number, b: number): boolean {
+        return this.find(a) === this.find(b);
     }
 }
 

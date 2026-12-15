@@ -11,7 +11,7 @@ function positiveKeys(store: StoreDefinition): string[] {
 }
 
 Store.prototype.isEmpty = function (this: StoreDefinition): boolean {
-    return this.getAllResTypeCount() == 0;
+    return this.getAllResTypeCount() === 0;
 };
 
 Store.prototype.isFull = function (this: StoreDefinition): boolean {
@@ -19,14 +19,14 @@ Store.prototype.isFull = function (this: StoreDefinition): boolean {
 };
 
 Store.prototype.getLabReactionEmpty = function (this: StoreDefinition): boolean {
-    return this.getLabReactionCnt() == 0;
+    return this.getLabReactionCnt() === 0;
 };
 
 /** 除 energy 外的资源总量（lab 反应物/产物的判定用）。 */
 Store.prototype.getLabReactionCnt = function (this: StoreDefinition): number {
     let cnt = 0;
     for (const k of Object.keys(this)) {
-        if ((this as any)[k] > 0 && k != RESOURCE_ENERGY) cnt += (this as any)[k];
+        if ((this as any)[k] > 0 && k !== RESOURCE_ENERGY) cnt += (this as any)[k];
     }
     return cnt;
 };
@@ -34,7 +34,7 @@ Store.prototype.getLabReactionCnt = function (this: StoreDefinition): number {
 /** 除 energy 外的第一种资源类型。 */
 Store.prototype.getLabReactionResType = function (this: StoreDefinition): string | undefined {
     for (const k of Object.keys(this)) {
-        if ((this as any)[k] > 0 && k != RESOURCE_ENERGY) return k;
+        if ((this as any)[k] > 0 && k !== RESOURCE_ENERGY) return k;
     }
     return undefined;
 };
@@ -60,7 +60,7 @@ Store.prototype.getLessResTypes = function (this: StoreDefinition): string[] {
 
 /** 按数量升序、排除 energy 的资源类型。 */
 Store.prototype.getLessResTypesExceptEnergy = function (this: StoreDefinition): string[] {
-    return this.getResTypeList().filter((e: string) => e != RESOURCE_ENERGY)
+    return this.getResTypeList().filter((e: string) => e !== RESOURCE_ENERGY)
         .sort((a: string, b: string) => (this as any)[a] - (this as any)[b]);
 };
 
@@ -73,7 +73,7 @@ if (!(StructureTerminal.prototype as any).$send) {
     (StructureTerminal.prototype as any).send = function (this: StructureTerminal, ...args: any[]): number {
         if ((this as any)._send) return ERR_TIRED;
         const code = (this as any).$send(...args);
-        if (code == OK) (this as any)._send = true;
+        if (code === OK) (this as any)._send = true;
         return code;
     };
 }

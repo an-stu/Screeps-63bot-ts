@@ -40,10 +40,10 @@ const DEPO_SET = new Set<string>(BLUE.concat(YELLOW, PINK, GREEN));
 const DEFAULT_DEPO_MUL = 3;
 /** 兜底价格：市场算不出来时按此价格（低于它按它算）。 */
 const DEFAULT_PRICE: { [res: string]: number } = (function buildDefaultPrice(): { [res: string]: number } {
-    if (Game.shard.name == "shard3") {
+    if (Game.shard.name === "shard3") {
         return { energy: 0.5, U: 1.5, L: 0.5, K: 0.7, Z: 0.3, X: 4, O: 0.5, H: 1.1, ops: 1 };
     }
-    if (Game.shard.name == "Screeps.Cc") {
+    if (Game.shard.name === "Screeps.Cc") {
         return { energy: 1, U: 0.3, L: 0.3, K: 0.3, Z: 0.3, X: 0.95, O: 0.1, H: 0.1, ops: 1 };
     }
     return { energy: 1.5, U: 1.8, L: 1, K: 1, Z: 1, X: 8, O: 1.8, H: 1 };
@@ -240,7 +240,7 @@ const pro: any = {
         const getPrice = function (resType: string): number {
             const data = price[resType];
             // G 默认按原矿算（嗯，四矿相加）
-            if (resType == "G") return getPrice("L") + getPrice("U") + getPrice("O") + getPrice("K");
+            if (resType === "G") return getPrice("L") + getPrice("U") + getPrice("O") + getPrice("K");
             if (BASE_DEPOSITS.includes(resType as any)) return defaultDepoPrice;
             return data;
         };
@@ -260,7 +260,7 @@ const pro: any = {
             // 有等级的商品每个合成周期还要烧 ops（100/批）
             if ((COMMODITIES as any)[resType].level) {
                 const batch = Math.ceil(1000 / (COMMODITIES as any)[resType].cooldown);
-                resMap["ops"] = (resMap["ops"] || 0) + (100 / batch) / amount;
+                resMap.ops = (resMap.ops || 0) + (100 / batch) / amount;
             }
             return resMap;
         };
@@ -324,7 +324,7 @@ pro.calculateAllCommoditiesProfit = function (showDetail = false, outputToConsol
     };
     const componentPrice = function (resourceType: string): number {
         // G 按四矿相加（不做整链展开，避免循环放大）
-        if (resourceType == RESOURCE_GHODIUM) {
+        if (resourceType === RESOURCE_GHODIUM) {
             return (basePrices[RESOURCE_LEMERGIUM] || 0) + (basePrices[RESOURCE_UTRIUM] || 0)
                 + (basePrices[RESOURCE_OXYGEN] || 0) + (basePrices[RESOURCE_KEANIUM] || 0);
         }

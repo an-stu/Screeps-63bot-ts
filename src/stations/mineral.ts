@@ -7,36 +7,36 @@
 
 /** 登记矿爬（记录出生时间供错峰换代，并把 creep 加入名单）。 */
 Creep.prototype.registerStationMineral = function (this: any): void {
-    const rm = Memory.rooms[this.memory["roomName"]];
+    const rm = Memory.rooms[this.memory.roomName];
     if (rm && rm[pro.stationName]) {
         const mineral = rm[pro.stationName];
         if (this.spawning) {
             // 因为后面计算时会再减一遍，所以除以 2
-            mineral["spawnTime"] = Game.time - Math.ceil(this.body.length * 3 / 2);
+            mineral.spawnTime = Game.time - Math.ceil(this.body.length * 3 / 2);
         }
-        const rmHarList = mineral["creeps"];
+        const rmHarList = mineral.creeps;
         if (!rmHarList.contains(this.id)) rmHarList.push(this.id);
     }
 };
 
 /** 登记“本 tick 该矿点容器已被搬运占用”。 */
 Creep.prototype.registerStationMineralCarryInRoom = function (this: any): void {
-    const room = Game.rooms[this.memory["roomName"]];
+    const room = Game.rooms[this.memory.roomName];
     room.used = room.used || {};
     room.used[this.headTask().id] = true;
 };
 
 /** 矿爬与容器接触：把出生时间校准成“上一只死亡前刚好接上”。 */
 Creep.prototype.concatStationMineral = function (this: any): void {
-    const rm = Memory.rooms[this.memory["roomName"]];
+    const rm = Memory.rooms[this.memory.roomName];
     if (rm && !this.concated) {
         this.concated = true;
         const data = rm[pro.stationName];
         // update() 会在 extractor 消失时整条删除 stationMineral 记忆，
         // data 缺失时跳过记账（concated 已置位不会重复进入）
-        if (data && data["spawnTime"]) {
+        if (data && data.spawnTime) {
             // 出生时间 - 接触时间，这样下次走到那边就可以刚好前面那只死掉，再缓冲 10 tick
-            data["spawnTime"] -= Game.time - data["spawnTime"] - 10;
+            data.spawnTime -= Game.time - data.spawnTime - 10;
         }
     }
     this.popTask();
@@ -46,30 +46,30 @@ Creep.prototype.concatStationMineral = function (this: any): void {
 /** 矿爬主逻辑：到点挖矿，矿采尽后回收/自杀。 */
 Creep.prototype.harvestMineralKeeper = function (this: any): void {
     const task = this.headTask();
-    if (task.roomName != this.room.name) {
+    if (task.roomName !== this.room.name) {
         this.goTo(task);
     } else {
-        const mineral: any = Game.getObjectById(task["id"]);
+        const mineral: any = Game.getObjectById(task.id);
         const station = this.room.memory[pro.stationName];
         // update() 删除 stationMineral 后仍存活的 keeper 会在这里拿不到
         // station：弹任务回家回收，否则每 tick TypeError、爬原地站到老死
-        if (!station || !station["container"]) {
+        if (!station || !station.container) {
             this.popTask()
                 .addTask([UtilsTask.taskData("recycleCreep")])
                 .execLastTask();
             return;
         }
-        const container: any = Game.getObjectById(station["container"]);
+        const container: any = Game.getObjectById(station.container);
         if (container && !container.pos.isEqualTo(this)) {
             this.addTask(UtilsTask.task(container, "concatStationMineral"));
             this.addTaskAndExec(UtilsTask.task(container, "goToPop"));
             return;
         }
-        if (this.ticksToLive % 6 == 0) {
+        if (this.ticksToLive % 6 === 0) {
             if (container && container.store.getFreeCapacity(station.resType) > 80) {
                 // Mineral 的属性是 mineralAmount（amount 是 Deposit 的，
                 // 原写法永为 undefined，采尽后的回收/自杀分支是死代码）
-                if (mineral && mineral.mineralAmount == 0) {
+                if (mineral && mineral.mineralAmount === 0) {
                     if (this.ticksToLive > 600) {
                         this.popTask()
                             .addTask([UtilsTask.taskData("recycleCreep")])
@@ -159,7 +159,7 @@ const pro = {
     /** 当前政策下该矿点是否值得采。 */
     canMine(room: any, data: any): boolean {
         const policy = pro.getMiningPolicy(data.resType);
-        return policy.mine && (policy.stop == Infinity || pro.getMineralStock(room, data) < policy.stop);
+        return policy.mine && (policy.stop === Infinity || pro.getMineralStock(room, data) < policy.stop);
     },
 
     /** 该矿的现存库存（mass store + 矿点容器）。 */
@@ -187,7 +187,7 @@ const pro = {
     /** 生成矿爬的采集任务。 */
     generatorHarTask(data: any): any[] {
         return [
-            UtilsTask.taskOutView(data["id"], data["roomName"], data["x"], data["y"], "harvestMineralKeeper", "registerStationMineral"),
+            UtilsTask.taskOutView(data.id, data.roomName, data.x, data.y, "harvestMineralKeeper", "registerStationMineral"),
         ];
     },
 
@@ -201,7 +201,7 @@ const pro = {
         room.used = room.used || {};
         const task: any[] = [];
         if (sm) {
-            const container: any = Game.getObjectById(sm["container"]);
+            const container: any = Game.getObjectById(sm.container);
             if (container
                 && (container.store.getFreeCapacity(sm.resType) < 400
                     || (container.store.getFreeCapacity(sm.resType) < 2000 && room.mineral.ticksToRegeneration > 0))
@@ -221,20 +221,20 @@ const pro = {
         if (pro.energyTooLowToMine(room)) return null;
         if (room.mineral.ticksToRegeneration > 0) return; // 矿已再生说明已经在采了
         const data = room.memory[StationMineral.stationName];
-        if (!data || !data["creeps"]) return; // update 尚未执行时（新占领房间）直接返回
+        if (!data || !data.creeps) return; // update 尚未执行时（新占领房间）直接返回
         // 多只矿爬连在一起时死掉一只
-        const allCreeps = data["creeps"].map((e: string) => Game.getObjectById(e)).filter((e: any) => e && e.ticksToLive);
+        const allCreeps = data.creeps.map((e: string) => Game.getObjectById(e)).filter((e: any) => e && e.ticksToLive);
         allCreeps.forEach((a: any) => {
             allCreeps.forEach((b: any) => {
-                if (a.id != b.id && a.pos.isNearTo(b)) {
+                if (a.id !== b.id && a.pos.isNearTo(b)) {
                     if (a.ticksToLive < b.ticksToLive) a.suicide(); else b.suicide();
                 }
             });
         });
 
-        data["creeps"] = data["creeps"].filter((e: string) => Game.getObjectById(e));
-        const container: any = Game.getObjectById(data["container"]);
-        if (container && room.extractor && (Game.time - data["spawnTime"] > 1500 || data["creeps"].length == 0)
+        data.creeps = data.creeps.filter((e: string) => Game.getObjectById(e));
+        const container: any = Game.getObjectById(data.container);
+        if (container && room.extractor && (Game.time - data.spawnTime > 1500 || data.creeps.length === 0)
             && pro.canMine(room, data)) {
             const harBody = StationMineral.getHarvesterBodyConfig(room.getEnergyCapacityAvailable());
             const tasks = StationMineral.generatorHarTask(data);
@@ -250,7 +250,7 @@ const pro = {
         //  2) 改成 `!room.my || !room.extractor` 又会把**外矿房**的矿物记忆删掉 ——
         //     外矿矿物采集依赖这份数据定位 mineral 与 container。
         // 现在：没有 extractor / 没有 mineral 就清理；外矿房必须挂了 har 旗才记录
-        //（否则 observer 扫到的敌房 extractor 也会留一条永远用不上的记忆）。
+        // （否则 observer 扫到的敌房 extractor 也会留一条永远用不上的记忆）。
         const mineral = room.mineral;
         const flagged = !room.my && room.flags && room.flags("har").length > 0;
         if (!room.extractor || !mineral || (!room.my && !flagged)) {
@@ -265,14 +265,14 @@ const pro = {
         const container: any = room[STRUCTURE_CONTAINER].filter((c: any) => c.pos.isNearTo(mineral) && !usedContainer[c.id]).head();
         // 单矿房只有一个矿，去重写不写无实际差别；写入保持与 station_sources 一致
         if (container) usedContainer[container.id] = true;
-        tmp["roomName"] = room.name;
-        tmp["id"] = mineral.id;
-        tmp["resType"] = mineral.mineralType;
-        tmp["x"] = mineral.pos.x;
-        tmp["y"] = mineral.pos.y;
-        tmp["creeps"] = tmp["creeps"] || [];
-        tmp["spawnTime"] = tmp["spawnTime"] || 0;
-        tmp["container"] = container ? container.id : undefined;
+        tmp.roomName = room.name;
+        tmp.id = mineral.id;
+        tmp.resType = mineral.mineralType;
+        tmp.x = mineral.pos.x;
+        tmp.y = mineral.pos.y;
+        tmp.creeps = tmp.creeps || [];
+        tmp.spawnTime = tmp.spawnTime || 0;
+        tmp.container = container ? container.id : undefined;
     },
 };
 

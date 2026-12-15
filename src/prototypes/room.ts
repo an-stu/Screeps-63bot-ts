@@ -20,18 +20,18 @@ Room.prototype.creeps = function (this: any, role?: string, spawned = true): Cre
     if (role) {
         let creeps = this[role + "_creepsList"];
         if (creeps == null) {
-            creeps = this._creepsList.filter((e: Creep) => e.memory.role == role);
+            creeps = this._creepsList.filter((e: Creep) => e.memory.role === role);
             this[role + "_creepsList"] = creeps;
         }
         if (spawned) {
-            if (!this[role + "_creepsListSpawned"]) this[role + "_creepsListSpawned"] = creeps.filter((e: Creep) => e.spawning != true);
+            if (!this[role + "_creepsListSpawned"]) this[role + "_creepsListSpawned"] = creeps.filter((e: Creep) => e.spawning !== true);
             return this[role + "_creepsListSpawned"];
         } else {
             return creeps;
         }
     } else {
         if (spawned) {
-            if (!this._creepsListSpawned) this._creepsListSpawned = this._creepsList.filter((e: Creep) => e.spawning != true);
+            if (!this._creepsListSpawned) this._creepsListSpawned = this._creepsList.filter((e: Creep) => e.spawning !== true);
             return this._creepsListSpawned;
         } else {
             return this._creepsList;
@@ -50,7 +50,7 @@ Room.prototype.flags = function (this: any, prefix?: string): Flag[] {
     if (prefix) {
         let flags = this[prefix + "_flagList"];
         if (flags == null) {
-            flags = this._flagList.filter((e: Flag) => e.getPrefix() == prefix);
+            flags = this._flagList.filter((e: Flag) => e.getPrefix() === prefix);
             this[prefix + "_flagList"] = flags;
         }
         return flags;
@@ -100,7 +100,7 @@ Room.prototype.isDownGrade = function (this: Room): boolean | undefined {
 Room.prototype.getEnergyCapacityAvailable = function (this: any): number {
     if (this.isDownGrade()) {
         return this.extension.filter((e: StructureExtension) => e.isActive()).map((e: StructureExtension) => e.store.getCapacity(RESOURCE_ENERGY)).sum()
-            + this.find(FIND_STRUCTURES, { filter: (e: Structure) => e.structureType == STRUCTURE_SPAWN })
+            + this.find(FIND_STRUCTURES, { filter: (e: Structure) => e.structureType === STRUCTURE_SPAWN })
                 .filter((e: Structure) => e.isActive()).map((e: any) => e.store.getCapacity(RESOURCE_ENERGY)).sum();
     }
     return this.energyCapacityAvailable;
@@ -110,7 +110,7 @@ Room.prototype.getEnergyCapacityAvailable = function (this: any): number {
 Room.prototype.getEnergyAvailable = function (this: any): number {
     if (this.isDownGrade()) {
         return this.extension.filter((e: StructureExtension) => e.isActive()).map((e: StructureExtension) => e.store[RESOURCE_ENERGY]).sum()
-            + this.find(FIND_STRUCTURES, { filter: (e: Structure) => e.structureType == STRUCTURE_SPAWN })
+            + this.find(FIND_STRUCTURES, { filter: (e: Structure) => e.structureType === STRUCTURE_SPAWN })
                 .filter((e: Structure) => e.isActive()).map((e: any) => e.store[RESOURCE_ENERGY]).sum();
     }
     return this.energyAvailable;
@@ -124,5 +124,5 @@ Room.prototype.randomPosition = function (this: Room): RoomPosition {
 /** 所有不可通行的建筑（路/容器/自己的 rampart 除外）。 */
 Room.prototype.findUnWalkAbleStructures = function (this: Room): Structure[] {
     return this.find(FIND_STRUCTURES).filter((e: Structure) =>
-        e.structureType != "road" && e.structureType != "container" && !(e.structureType == "rampart" && this.my));
+        e.structureType !== "road" && e.structureType !== "container" && !(e.structureType === "rampart" && this.my));
 };

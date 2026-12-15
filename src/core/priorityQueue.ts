@@ -1,3 +1,4 @@
+/* eslint-disable max-classes-per-file -- BaseQueue 与 PriorityQueue 共享 wasm 实例，拆文件无收益 */
 /**
  * wasm 优先队列（原 modules/algo_wasm_PriorityQueue.case-conflict.js，global.PriorityQueue）。
  *
@@ -79,17 +80,17 @@ class BaseQueue {
     protected instance!: WasmQueue;
 
     /** 队列元素个数。 */
-    size(): number {
+    public size(): number {
         return this.instance.size();
     }
 
     /** 清空整个队列。 */
-    clear(): void {
+    public clear(): void {
         this.instance.clear();
     }
 
     /** 队列是否为空。 */
-    isEmpty(): boolean {
+    public isEmpty(): boolean {
         return !this.instance.is_empty();
     }
 }
@@ -106,7 +107,7 @@ export class PriorityQueue extends BaseQueue {
     /**
      * @param isMinRoot true 则 pop() 得到优先级最小的节点，否则最大。
      */
-    constructor(isMinRoot = false) {
+    public constructor(isMinRoot = false) {
         super();
         const imports = {
             env: {
@@ -129,7 +130,7 @@ export class PriorityQueue extends BaseQueue {
     }
 
     /** 插入节点（至少包含优先级 k）。 */
-    push(node: PQNode): void {
+    public push(node: PQNode): void {
         try {
             this.instance.push(node.k, this.cache.length);
             this.cache.push(node);
@@ -141,7 +142,7 @@ export class PriorityQueue extends BaseQueue {
     }
 
     /** 取出顶端节点，空队列返回 undefined。 */
-    pop(): PQNode | undefined {
+    public pop(): PQNode | undefined {
         if (this.instance.size() > 0) {
             const pointer = this.instance.top();
             const id = this.instance.get_identifier(pointer);
@@ -154,7 +155,7 @@ export class PriorityQueue extends BaseQueue {
     }
 
     /** 查看顶端节点，空队列返回 undefined。 */
-    top(): PQNode | undefined {
+    public top(): PQNode | undefined {
         if (this.instance.size() > 0) {
             const pointer = this.instance.top();
             return this.cache[this.instance.get_identifier(pointer)];
@@ -163,7 +164,7 @@ export class PriorityQueue extends BaseQueue {
     }
 
     /** 依次弹出所有节点交给回调，并归还节点到对象池。 */
-    whileNoEmpty(func: (node: PQNode | undefined) => void): void {
+    public whileNoEmpty(func: (node: PQNode | undefined) => void): void {
         while (!this.isEmpty()) {
             const node = this.pop();
             func(node);

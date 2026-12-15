@@ -159,7 +159,7 @@ function gateways(terminals: any[], shard: string, peer: string): any {
 function selectPair(local: any, remote: any): any {
     let best: any;
     for (const portal of Object.keys(local).sort()) {
-        const from = local[portal], to = remote?.[portal];
+        const from = local[portal]; const to = remote?.[portal];
         if (!to || !Number.isFinite(to.distance) || typeof to.room !== "string") continue;
         const distance = from.distance + to.distance;
         if (!best || distance < best.distance) best = { portal, from, to, distance };
@@ -229,7 +229,7 @@ function readIntel(): any {
 
 /** 从 from 发一笔货到 to（夹 freightBudget、目标空间与预留），成功返回发货量。 */
 function send(from: any, to: any, resource: string, limit: number, headroom: number,
-    description: string = "cross-shard supply"): number {
+    description = "cross-shard supply"): number {
     const terminal: any = from.terminal;
     if (terminal.cooldown || terminal._send) return 0;
     const space = Math.max(0, free(to.terminal) - headroom - (to._crossShardSupplyIncoming || 0));
@@ -295,11 +295,11 @@ function nextAssignment(current: any): any {
     if (Game.shard.name !== ORIGIN || local?.enabled === false) return null;
     const intel = readIntel();
     if (!intel) return { wait: true };
-    const route = local?.route, end = intel.gateways?.[current.returnRoom];
+    const route = local?.route; const end = intel.gateways?.[current.returnRoom];
     if (!route || route.portal !== current.returnRoom || route.from !== current.sourceRoom
         || route.to !== current.targetRoom || end?.room !== current.targetRoom) return null;
     if (end.free < TERMINAL_HEADROOM) return { wait: true };
-    const source: any = Game.rooms[current.sourceRoom], point = (current.path?.path || current.path)?.[0];
+    const source: any = Game.rooms[current.sourceRoom]; const point = (current.path?.path || current.path)?.[0];
     if (!source?.my || !source.terminal?.my || !source.terminal.isActive() || !point) return null;
     const pair = { portal: route.portal, from: { room: route.from, x: point.x, y: point.y }, to: end };
     const shipments = Memory.crossShardHauls || {};
@@ -313,7 +313,7 @@ function nextAssignment(current: any): any {
             || intel.at <= (local.recheckAfter?.[resource] || 0)) continue;
         const want = Math.min(BATCH, netShortage(local, intel, resource));
         if (want < MIN_BATCH) continue;
-        const key = SUPPLY_JOB_PREFIX + resource, queued = shipments[key];
+        const key = SUPPLY_JOB_PREFIX + resource; const queued = shipments[key];
         if (queued && (!queued.supply || queued.enabled === false || !samePair(queued, pair))) continue;
         const job = queued && !queued.done ? queued : supplyJob(pair, rule);
         const oneStore = Math.max(source.terminal.store[resource] || 0, source.storage?.store[resource] || 0);

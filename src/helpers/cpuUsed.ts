@@ -168,7 +168,7 @@ const HelperCpuUsedApi: HelperCpuUsedApi = {
 
     recordLongTerm(cpu: number): void {
         let telemetry = Memory.cpuTelemetry;
-        if (!telemetry || telemetry.version != 1) {
+        if (!telemetry || telemetry.version !== 1) {
             telemetry = Memory.cpuTelemetry = {
                 version: 1,
                 startTick: Game.time,
@@ -183,7 +183,7 @@ const HelperCpuUsedApi: HelperCpuUsedApi = {
                 buckets: [],
             };
         }
-        if (telemetry.lastTick == Game.time) return;
+        if (telemetry.lastTick === Game.time) return;
         telemetry.lastTick = Game.time;
         telemetry.samples++;
         telemetry.sum += cpu;
@@ -194,7 +194,7 @@ const HelperCpuUsedApi: HelperCpuUsedApi = {
 
         const id = Math.floor(Game.time / this.longTermBucketTicks);
         let bucket: CpuBucket | undefined = telemetry.buckets[telemetry.buckets.length - 1];
-        if (!bucket || bucket.id != id) {
+        if (!bucket || bucket.id !== id) {
             bucket = { id, samples: 0, sum: 0, max: 0, overLimit: 0 };
             telemetry.buckets.push(bucket);
             // 一次裁到位：只 shift 一个永远收敛不回上限（历史遗留数据曾卡在 100 桶）。
@@ -241,13 +241,13 @@ const HelperCpuUsedApi: HelperCpuUsedApi = {
     recordProfile(profile: any): void {
         if (!profile) return;
         let telemetry = Memory.cpuModuleTelemetry;
-        if (!telemetry || telemetry.version != 1) {
+        if (!telemetry || telemetry.version !== 1) {
             telemetry = Memory.cpuModuleTelemetry = {
                 version: 1, startTick: Game.time, lastTick: 0, samples: 0,
                 lastRoomPrune: 0, phases: {}, roles: {}, rooms: {},
             };
         }
-        if (telemetry.lastTick == Game.time) return;
+        if (telemetry.lastTick === Game.time) return;
         telemetry.lastTick = Game.time;
         telemetry.samples++;
         const add = (target: { [key: string]: CpuStat }, key: string, value: any): void => {

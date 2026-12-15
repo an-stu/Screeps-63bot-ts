@@ -102,7 +102,7 @@ global.BALANCE_POWER_FACTORY_LIST = {};
         // bar 至少备 1500 根
         const barNeedCnt = 1500;
         [RESOURCE_UTRIUM_BAR, RESOURCE_KEANIUM_BAR, RESOURCE_LEMERGIUM_BAR, RESOURCE_ZYNTHIUM_BAR].forEach(e => {
-            const r = arr.find(t => t[0] == (e as any));
+            const r = arr.find(t => t[0] === (e as any));
             if (r) r[1] = Math.max(r[1], barNeedCnt);
             else arr.push([e, barNeedCnt]);
             visited[e] = r ? r[1] : barNeedCnt;
@@ -145,7 +145,7 @@ const pro = {
     checkPowerCreep(room: any, pc: any): boolean {
         if (!pc || !pc.ticksToLive) return false;
         const mainRoom = pc.mainRoom();
-        if (mainRoom && mainRoom.name == room.name) return !(pc.store[RESOURCE_OPS] < 100);
+        if (mainRoom && mainRoom.name === room.name) return !(pc.store[RESOURCE_OPS] < 100);
         return false;
     },
 
@@ -156,7 +156,7 @@ const pro = {
         if (!room.factory || room.factory.cooldown) return false;
         const sm = room.memory[pro.stationName];
         return !!(sm && sm.produce
-            && sm.stat == STAT_PRODUCE && (COMMODITIES as any)[sm.produce.produceResType].level
+            && sm.stat === STAT_PRODUCE && (COMMODITIES as any)[sm.produce.produceResType].level
             && !sm.powered);
     },
 
@@ -320,7 +320,7 @@ const pro = {
     generatorFillTask(room: any): any[] {
         if (room._carryFactory || !room.factory) return [];
         const sm = room.memory[pro.stationName];
-        if (sm.stat == STAT_FILL) {
+        if (sm.stat === STAT_FILL) {
             const tasks: any[] = [];
             for (const resCntPair of sm.produce.needs) {
                 const factoryCnt = room.factory.store[resCntPair[0]] || 0;
@@ -331,7 +331,7 @@ const pro = {
             }
             return tasks;
         }
-        if (sm.stat == STAT_CLEAR) {
+        if (sm.stat === STAT_CLEAR) {
             return [UtilsTask.task(room.storage, "fillAllTask", "registerFactoryCarry"),
                 UtilsTask.task(room.factory, "carryAllTask", "registerFactoryCarry")];
         }
@@ -348,9 +348,9 @@ const pro = {
         // 用户 2026-12-08：不再用账号级 isEnergyAbundant 重置 FILL/PRODUCE；
         // 本房阈值由 noLevel/highLevel 的 FACTORY_MIN_ENERGY 控制。
         if (sm.lastCooldown <= Game.time) {
-            if (sm.stat == STAT_CLEAR) { // 清理阶段
+            if (sm.stat === STAT_CLEAR) { // 清理阶段
                 sm.powered = false;
-                if (room.factory.store.getAllResTypeCount() == 0) {
+                if (room.factory.store.getAllResTypeCount() === 0) {
                     // CPU 保护开关：bucket < 8000 时不启动新生产任务
                     if (global.isSaveCpu !== false && Game.cpu.bucket < 8000) {
                         sm.lastCooldown = Game.time + FACTORY_SLEEP_TIME;
@@ -364,7 +364,7 @@ const pro = {
                         sm.stat = STAT_FILL;
                     }
                 }
-            } else if (sm.stat == STAT_FILL) { // 搬运阶段
+            } else if (sm.stat === STAT_FILL) { // 搬运阶段
                 sm.powered = false;
                 if (!sm.produce) {
                     sm.stat = STAT_CLEAR;
@@ -379,8 +379,8 @@ const pro = {
                         return;
                     }
                 }
-                if (sm.produce.needs.length == fullCnt) sm.stat = STAT_PRODUCE;
-            } else if (sm.stat == STAT_PRODUCE) { // 反应阶段
+                if (sm.produce.needs.length === fullCnt) sm.stat = STAT_PRODUCE;
+            } else if (sm.stat === STAT_PRODUCE) { // 反应阶段
                 // CPU 保护开关：bucket < 8000 时暂停生产（已搬入的原料保留，恢复后继续）
                 if (global.isSaveCpu !== false && Game.cpu.bucket < 8000) {
                     sm.lastCooldown = Game.time + 20;
@@ -388,10 +388,10 @@ const pro = {
                 }
                 const resType = sm.produce.produceResType;
                 const code = room.factory.produce(resType);
-                if (code != OK && (COMMODITIES as any)[resType].level) { // 如果需要 OP
+                if (code !== OK && (COMMODITIES as any)[resType].level) { // 如果需要 OP
                     const pc = StrategyFactoryPowerCreep.getPowerCreep(room);
                     const level = StrategyFactoryPowerCreep.getPowerFactoryLevel(room);
-                    if (!pro.checkPowerCreep(room, pc) || (COMMODITIES as any)[resType].level != level) {
+                    if (!pro.checkPowerCreep(room, pc) || (COMMODITIES as any)[resType].level !== level) {
                         // check 一下是不是当前的
                         sm.lastCooldown = Game.time;
                         sm.stat = STAT_CLEAR;
@@ -405,15 +405,15 @@ const pro = {
                     }
                     if (!sm.powered) return; // 等待反应
                 }
-                if (code == OK) {
+                if (code === OK) {
                     if ((COMMODITIES as any)[resType].level) sm.powered = true; // 高级商品改为 powered
                     sm.lastCooldown = Game.time + (COMMODITIES as any)[resType].cooldown;
                     const type = _.keys((COMMODITIES as any)[resType].components)[0];
-                    if (room.factory.store[type] == (COMMODITIES as any)[resType].components[type]) {
+                    if (room.factory.store[type] === (COMMODITIES as any)[resType].components[type]) {
                         sm.lastCooldown = Game.time;
                         sm.stat = STAT_CLEAR;
                     }
-                } else if (code == ERR_TIRED) {
+                } else if (code === ERR_TIRED) {
                     sm.lastCooldown = Game.time + 20; // 冷却中，过 20 tick 再试，避免每 tick 空转
                 } else {
                     sm.stat = STAT_CLEAR;

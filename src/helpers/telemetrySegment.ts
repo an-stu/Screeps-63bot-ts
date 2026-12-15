@@ -51,7 +51,7 @@ function collectResources(): { [resource: string]: number } {
         add(room.storage && room.storage.store);
         add(room.terminal && room.terminal.store);
         add(room.factory && room.factory.store);
-        if (room.labs) for (let i = 0; i < room.labs.length; i++) add(room.labs[i].store);
+        if (room.labs) for (const lab of room.labs) add(lab.store);
     }
     return totals;
 }
@@ -80,7 +80,7 @@ function exec(): void {
             RawMemory.setActiveSegments([SEGMENT_ID]);
             global.__telSegmentOn = Game.time;
         }
-        if (Game.time % INTERVAL != 0) return;
+        if (Game.time % INTERVAL !== 0) return;
         const st = loadState();
         const h = Memory.codeHealth || ({} as any);
         const s = Memory.stats || {};

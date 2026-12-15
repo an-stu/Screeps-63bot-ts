@@ -33,7 +33,7 @@ const RES_BUY_MIN_HOLD_ROOM: { [res: string]: number } = {};
         RES_BUY_MAX_PRICE_ROOM[e] = 3;
         RES_BUY_MIN_HOLD_ROOM[e] = 100000; // 0.1m
     });
-    RES_BUY_MAX_PRICE_ROOM["X"] = 6;
+    RES_BUY_MAX_PRICE_ROOM.X = 6;
     // OPs：工厂耗材，价上限 1
     RES_BUY_MAX_PRICE_ROOM[RESOURCE_OPS] = 1;
     RES_BUY_AMOUNT_ROOM[RESOURCE_OPS] = 12000;
@@ -145,7 +145,7 @@ global.MAX_PIXEL_AMOUNT = 100;
  * 旧实现用 `% 500 == 0` 限频、两个同余式互斥 ⇒ 扫货从未执行过；改为每 5 批跑一次。
  */
 function scanUnderpricedDue(): boolean {
-    return Math.floor(Game.time / 100) % 5 == 0;
+    return Math.floor(Game.time / 100) % 5 === 0;
 }
 
 /**
@@ -197,7 +197,7 @@ function expandCommodityChain(allCommodities: any, product: string, amount: numb
     let otherCost = 0;
     let opsCost = 0;
     let missing = false;
-    const stack: any[] = [{ res: product, amount: amount }];
+    const stack: any[] = [{ res: product, amount }];
     let guard = 0;
     while (stack.length && guard++ < 300) {
         const cur = stack.pop();
@@ -221,7 +221,7 @@ function expandCommodityChain(allCommodities: any, product: string, amount: numb
         }
     }
     if (guard >= 300) missing = true;       // 异常配方/环：整条链作废
-    return { t01: t01, otherCost: otherCost, opsCost: opsCost, missing: missing };
+    return { t01, otherCost, opsCost, missing };
 }
 
 const pro: any = {
@@ -254,7 +254,7 @@ const pro: any = {
         for (const resType in bestCommodities) out[resType] = bestCommodities[resType].price;
         // 合并强制售卖的商品
         for (const k in ON_SALE) out[k] = ON_SALE[k];
-        sellPriceCache = { prices: out, bestCommodities: bestCommodities, updateTime: Game.time };
+        sellPriceCache = { prices: out, bestCommodities, updateTime: Game.time };
         return out;
     },
 
@@ -303,8 +303,8 @@ const pro: any = {
         const key = type + ":" + resourceType;
         const cached = orderCache[key];
         if (cached && Game.time - cached.time < MARKET_ORDER_TTL) return cached.orders;
-        const orders: any[] = Game.market.getAllOrders({ type: type, resourceType: resourceType }) || [];
-        orderCache[key] = { time: Game.time, orders: orders };
+        const orders: any[] = Game.market.getAllOrders({ type, resourceType }) || [];
+        orderCache[key] = { time: Game.time, orders };
         return orders;
     },
 
@@ -336,7 +336,7 @@ const pro: any = {
         const batch = Math.floor(Game.time / 100) % 4;
         for (let i = 0; i < 2; i++) pro.autoBuyMineral(BASIC_MARKET_MINERALS[(batch * 2 + i) % BASIC_MARKET_MINERALS.length]);
         // 利润套利：买入利润率超阈值商品的展开基础原料，供工厂合成后售卖
-        if (batch % 2 == 0) pro.autoBuyHighProfitComponents();
+        if (batch % 2 === 0) pro.autoBuyHighProfitComponents();
         // 所有建单路径跑完后再收敛一次：结束时必须只剩一张同房同资源买单
         // （autoBuyLowRclEnergy 会先撤后建，只靠开头那次会留一个双单窗口）。
         pro.convergeBuyOrders();
@@ -350,14 +350,14 @@ const pro: any = {
     convergeBuyOrders(): void {
         const bestBuy: any = {};
         _.values(Game.market.orders).forEach((e: any) => {
-            if (!isTerminalMarketOrder(e) || e.type != ORDER_BUY || !e.remainingAmount) return;
+            if (!isTerminalMarketOrder(e) || e.type !== ORDER_BUY || !e.remainingAmount) return;
             const key = e.roomName + "|" + e.resourceType;
             const cur = bestBuy[key];
             if (!cur || e.remainingAmount > cur.remainingAmount) bestBuy[key] = e;
         });
         const keepBuyIds = new Set<any>(_.values(bestBuy).map((e: any) => e.id));
         _.values(Game.market.orders).forEach((e: any) => {
-            if (!isTerminalMarketOrder(e) || e.type != ORDER_BUY || !e.remainingAmount || keepBuyIds.has(e.id)) return;
+            if (!isTerminalMarketOrder(e) || e.type !== ORDER_BUY || !e.remainingAmount || keepBuyIds.has(e.id)) return;
             Logger.log("Market", `[cancel] duplicate buy ${e.roomName} ${e.resourceType} ${e.id}`);
             Game.market.cancelOrder(e.id);
         });
@@ -372,8 +372,8 @@ const pro: any = {
         if (game._pauseCommodityBuysTick === Game.time) return;
         game._pauseCommodityBuysTick = Game.time;
         _.values(Game.market.orders).forEach((order: any) => {
-            if (isTerminalMarketOrder(order) && order.type == ORDER_BUY && order.remainingAmount
-                && order.resourceType != RESOURCE_ENERGY) {
+            if (isTerminalMarketOrder(order) && order.type === ORDER_BUY && order.remainingAmount
+                && order.resourceType !== RESOURCE_ENERGY) {
                 Game.market.cancelOrder(order.id);
             }
         });
@@ -407,7 +407,7 @@ const pro: any = {
         // 按利润率降序，只保留达标商品
         const candidates: any[] = Object.keys(analysis.commodities)
             .map((k: string) => [k, analysis.commodities[k]])
-            .filter(([k, d]: any) => d.profitMargin >= threshold && d.marketPrice > 0)
+            .filter(([, d]: any) => d.profitMargin >= threshold && d.marketPrice > 0)
             .sort((a: any, b: any) => b[1].profitMargin - a[1].profitMargin);
         // 工厂房间：有 OPF 旗子且 power creep 在位、能运营工厂的房间
         const factoryRooms: any[] = ManagerFlags.getFlagsByPrefix("OPF")
@@ -418,7 +418,7 @@ const pro: any = {
         const diag: any = {
             t: Game.time,
             credits: Game.market.credits,
-            threshold: threshold,
+            threshold,
             candidates: candidates.slice(0, 3).map(([k, d]: any) => k + ":" + Math.round(d.profitMargin)),
             factoryRooms: factoryRooms.map((r: any) => r.name),
             real: [],
@@ -433,7 +433,7 @@ const pro: any = {
         const bestPriceOf = (resType: any, type: any, fallback: any): number => {
             const list: any[] = pro.getAllOrdersCacheList(resType, type).filter((o: any) => o.amount > 0 && o.price > 0);
             if (!list.length) return fallback || 0;
-            if (type == ORDER_SELL) return list.reduce((min: number, o: any) => Math.min(min, o.price), Infinity);
+            if (type === ORDER_SELL) return list.reduce((min: number, o: any) => Math.min(min, o.price), Infinity);
             return list.reduce((max: number, o: any) => Math.max(max, o.price), 0);
         };
         const keepComponents: any = {};       // 仍有高利润商品需要的原料
@@ -463,7 +463,7 @@ const pro: any = {
             if (skipReason) {
                 diag.skipped.push([resType, skipReason, Math.round(realMargin)]);
                 skippedCandidates.push([resType, components]);
-                if (skipReason == "low-margin") {
+                if (skipReason === "low-margin") {
                     Logger.log("Market", `[buyHighProfit] skip ${resType}: real ${Math.round(realMargin)}% < ${threshold}%`);
                 }
                 return;
@@ -492,7 +492,7 @@ const pro: any = {
                     }
                     // 已有该房间该原料买单则跳过（防止重复挂单）
                     const hasBuyOrder = _.values(Game.market.orders).some((e: any) => e.remainingAmount > 0
-                        && e.resourceType == comp && e.type == ORDER_BUY && e.roomName == room.name);
+                        && e.resourceType === comp && e.type === ORDER_BUY && e.roomName === room.name);
                     if (hasBuyOrder) continue;
                     const amount = Math.min(gap, orderMax);
                     const isBuy = pro.buySome(room, comp, maxBuyPrice, amount);
@@ -507,9 +507,9 @@ const pro: any = {
             for (const comp in components) {
                 if (keepComponents[comp]) continue;
                 _.values(Game.market.orders).forEach((o: any) => {
-                    if (o.type != ORDER_BUY || o.resourceType != comp || !o.remainingAmount) return;
-                    if (!factoryRooms.some((r: any) => r.name == o.roomName)) return;
-                    if (Game.market.cancelOrder(o.id) == OK) {
+                    if (o.type !== ORDER_BUY || o.resourceType !== comp || !o.remainingAmount) return;
+                    if (!factoryRooms.some((r: any) => r.name === o.roomName)) return;
+                    if (Game.market.cancelOrder(o.id) === OK) {
                         diag.canceled.push([o.roomName, comp, o.remainingAmount, resType]);
                         Logger.log("Market", `[buyHighProfit] cancel ${o.roomName} ${comp} ${o.remainingAmount} (${resType} low profit)`);
                     }
@@ -530,11 +530,11 @@ const pro: any = {
      */
     autoBuyDepo(resType: any, maxPrice: any, maxCnt = 10000): any {
         const market: any = Game.market;
-        const room: any = _.shuffle(ManagerRooms.getNormalRoom().filter((e: any) => e.storage && e.terminal)).head();//随机一个房间
+        const room: any = _.shuffle(ManagerRooms.getNormalRoom().filter((e: any) => e.storage && e.terminal)).head();// 随机一个房间
         if (!market.dealed) market.dealed = {};
         const sellList: any[] = pro.getAllOrdersCacheList(resType, ORDER_SELL);
         let minPrice = 1e300;
-        let minOrder: any = undefined;
+        let minOrder: any;
         const energyPrice = StrategyMarketPrice.getResTypeHistory(RESOURCE_ENERGY);
         for (const order of sellList) {
             if (market.dealed[order.id]) continue;
@@ -549,7 +549,7 @@ const pro: any = {
         if (minOrder && minPrice <= maxPrice) {
             const buyAmount = Math.min(minOrder.amount, maxCnt);
             const code = market.deal(minOrder.id, buyAmount, room.name);
-            if (code == OK) {
+            if (code === OK) {
                 Logger.log("Market", "buy depo: ", resType, buyAmount, minPrice, minOrder.id, code, room.name);
                 market.dealed[minOrder.id] = true;
                 return true;
@@ -558,8 +558,8 @@ const pro: any = {
 
         // 这里是自动下单的
         const buyCnt = 1500;
-        const order = _.values(Game.market.orders).filter((e: any) => e.remainingAmount && e.resourceType == resType
-            && e.type == ORDER_BUY && e.remainingAmount <= buyCnt).maxBy((e: any) => e.price);
+        const order = _.values(Game.market.orders).filter((e: any) => e.remainingAmount && e.resourceType === resType
+            && e.type === ORDER_BUY && e.remainingAmount <= buyCnt).maxBy((e: any) => e.price);
         const otherOrder = StrategyMarket.getAllOrdersCacheList(resType, ORDER_BUY).maxBy((e: any) => e.price);
         const buyPrice = Math.max(otherOrder ? otherOrder.price : 0, maxPrice * 0.6);
         if (order) {
@@ -584,7 +584,7 @@ const pro: any = {
      */
     autoBuyEnergy(): void {
         const myRoomSet = ManagerRooms.getNormalRoom().map((e: any) => e.name).toSet();
-        const myRooms = _.values(Game.market.orders).filter((e: any) => e.remainingAmount && e.resourceType == "energy")
+        const myRooms = _.values(Game.market.orders).filter((e: any) => e.remainingAmount && e.resourceType === "energy")
             .map((e: any) => e.roomName).filter((e: any) => myRoomSet.has(e)).toSet();
         if (!Memory.market) Memory.market = {}; // 记录价格
         const changed: any = {}; // 记录哪些是改过价格的
@@ -592,12 +592,12 @@ const pro: any = {
         const avg = StrategyMarketPrice.getResTypeHistory(RESOURCE_ENERGY);
         let maxOrderPrice = StrategyMarket.getAllOrdersCacheList(RESOURCE_ENERGY, ORDER_BUY).maxBy((e: any) => e.price);
         maxOrderPrice = maxOrderPrice && maxOrderPrice.price || avg;
-        _.values(Game.market.orders).filter((e: any) => e.remainingAmount && e.resourceType == "energy" && e.type == ORDER_BUY)
+        _.values(Game.market.orders).filter((e: any) => e.remainingAmount && e.resourceType === "energy" && e.type === ORDER_BUY)
             .forEach((e: any) => {
                 if (myRoomSet.has(e.roomName)) {
                     const energyCnt = StationCarry.roomMassStoreCnt(Game.rooms[e.roomName], RESOURCE_ENERGY);
                     const myRoomLevel = (Game.rooms[e.roomName] as any)?.level;
-                    if ((energyCnt < 210000 && myRoomLevel == 8) || (energyCnt < 250000 && myRoomLevel < 8)) {
+                    if ((energyCnt < 210000 && myRoomLevel === 8) || (energyCnt < 250000 && myRoomLevel < 8)) {
                         const newPrice = Math.min(e.price * (energyCnt > 170000 ? 1.005 : (energyCnt > 120000 ? 1.01 : 1.025)), avg * 5);
                         Game.market.changeOrderPrice(e.id, newPrice);
                         Memory.market[e.roomName] = newPrice;
@@ -611,8 +611,8 @@ const pro: any = {
         ManagerRooms.getNormalRoom().filter((e: any) => !myRooms.has(e.name) && e.terminal).map((room: any) => {
             const energyCnt = StationCarry.roomMassStoreCnt(room, RESOURCE_ENERGY);
             const powerCnt = StationCarry.roomMassStoreCnt(room, RESOURCE_POWER);
-            if ((energyCnt < 220000 && powerCnt >= 6000) || (energyCnt < 210000 && room.level == 8) || (energyCnt < 250000 && room.level < 8)) {
-                const price = Math.min(Memory.market[room.name] || avg, maxOrderPrice * 1.1);//限定最大值，从价格开始
+            if ((energyCnt < 220000 && powerCnt >= 6000) || (energyCnt < 210000 && room.level === 8) || (energyCnt < 250000 && room.level < 8)) {
+                const price = Math.min(Memory.market[room.name] || avg, maxOrderPrice * 1.1);// 限定最大值，从价格开始
                 Game.market.createOrder({
                     type: ORDER_BUY,
                     resourceType: RESOURCE_ENERGY,
@@ -635,7 +635,7 @@ const pro: any = {
         const ownOrders: any = Game.market.orders;
         const ownIds = new Set<any>(Object.keys(ownOrders));
         const energyOrderRooms = new Set<any>(_.values(ownOrders)
-            .filter((o: any) => o.remainingAmount > 0 && o.resourceType == RESOURCE_ENERGY && o.type == ORDER_BUY)
+            .filter((o: any) => o.remainingAmount > 0 && o.resourceType === RESOURCE_ENERGY && o.type === ORDER_BUY)
             .map((o: any) => o.roomName));
         const rooms: any[] = ManagerRooms.getNormalRoom().filter((e: any) => e.my && e.terminal?.my && e.terminal.isActive()
             && ((e.level < 8 && e.controller && e.controller.progress < e.controller.progressTotal)
@@ -660,7 +660,7 @@ const pro: any = {
             const target = activelyUpgrading ? 120000 : (room.name === HIGH_ENERGY_UPGRADE_ROOM && room.level < 8 ? 800000 : 100000);
             const energyCnt = StationCarry.roomMassStoreCnt(room, RESOURCE_ENERGY);
             const orders = _.values(ownOrders).filter((e: any) => e.remainingAmount > 0
-                && e.resourceType == RESOURCE_ENERGY && e.type == ORDER_BUY && e.roomName == room.name);
+                && e.resourceType === RESOURCE_ENERGY && e.type === ORDER_BUY && e.roomName === room.name);
             // 同房间只保留一个 energy buy 单；历史遗留/重复单会互相干扰计价。
             orders.slice(1).forEach((e: any) => Game.market.cancelOrder(e.id));
             const order = orders[0];
@@ -709,8 +709,8 @@ const pro: any = {
         if (!tradeRoom) return;
 
         const marginPct = Number(Memory.marketSettings && Memory.marketSettings.scanMarginPct) || 1000;
-        // 能量价：链内统一走 priceOf 取价，这里保留一次调用以命中价格缓存。
-        const energyPrice = StrategyMarketPrice.getResTypeHistory(RESOURCE_ENERGY) || 0.05;
+        // 预热能量价格缓存；实际取价统一走下面的 priceOf/histOf。
+        StrategyMarketPrice.getResTypeHistory(RESOURCE_ENERGY);
         // ops 也是成本：工厂每轮生产消耗 100/floor(1000/cooldown) 点 ops，
         // COMMODITIES.components 只含能量与原料，不计入会高估利润。
         const opsPrice = StrategyMarketPrice.getResTypeHistory(RESOURCE_OPS) || 0;
@@ -749,8 +749,8 @@ const pro: any = {
             const totalCost = (otherCost + t01Cost + opsCost) * (1 + cpuPremium);
             if (!(totalCost > 0)) continue;
             const margin = (revenue - totalCost) / totalCost * 100;
-            results.push({ product: product, margin: margin, revenue: revenue, otherCost: otherCost,
-                opsCost: opsCost, t01: exp.t01, t01Cost: t01Cost });
+            results.push({ product, margin, revenue, otherCost,
+                opsCost, t01: exp.t01, t01Cost });
         }
 
         // 按利润率降序；两条上限分开算：
@@ -789,25 +789,25 @@ const pro: any = {
         for (const comp in capByComp) scanComps[comp] = true;
         for (const comp in buyCaps) if (Number(buyCaps[comp]) > 0) scanComps[comp] = true;
         _.values(Game.market.orders).forEach((o: any) => {
-            if (o.type == ORDER_BUY && o.remainingAmount > 0
+            if (o.type === ORDER_BUY && o.remainingAmount > 0
                 && (beCapByComp[o.resourceType] || Number(buyCaps[o.resourceType]) > 0)) {
                 scanComps[o.resourceType] = true;
             }
         });
         for (const comp in scanComps) {
             const our = _.values(Game.market.orders).find((o: any) => o.remainingAmount > 0
-                && o.resourceType == comp && o.type == ORDER_BUY);
+                && o.resourceType === comp && o.type === ORDER_BUY);
             const chainCap = our ? beCapByComp[comp] : capByComp[comp];
             const resCap = Number(buyCaps[comp]) > 0 ? Number(buyCaps[comp]) : 0;
             const cap = chainCap && resCap ? Math.min(chainCap, resCap) : (chainCap || resCap);
             if (!(cap > 0)) continue;
             // 竞争对手最高买价（排除自家单）
-            const buyList: any[] = pro.getAllOrdersCacheList(comp, ORDER_BUY).filter((o: any) => !our || o.id != our.id);
+            const buyList: any[] = pro.getAllOrdersCacheList(comp, ORDER_BUY).filter((o: any) => !our || o.id !== our.id);
             const buyHigh = buyList.length ? buyList.maxBy((o: any) => o.price).price : 0;
             const histPrice = StrategyMarketPrice.getResTypeHistory(comp) || 0.01;
             const decision = commodityBuyDecision(our ? our.price : undefined, buyHigh, histPrice, cap);
-            if (decision.action == "none") continue;
-            if (decision.action == "recreate") {
+            if (decision.action === "none") continue;
+            if (decision.action === "recreate") {
                 Game.market.cancelOrder(our.id);
                 Logger.log("Market", `[scanUnderpriced] recreate ${comp} ${our.price.toFixed(2)} -> ${decision.price.toFixed(2)} (cap ${cap.toFixed(2)})`);
             }
@@ -818,7 +818,7 @@ const pro: any = {
                 totalAmount: 50000,
                 roomName: tradeRoom.name,
             } as any);
-            if (result === OK && decision.action == "create") {
+            if (result === OK && decision.action === "create") {
                 Logger.log("Market", `[scanUnderpriced] ${comp} buy 50000 @ ${decision.price.toFixed(2)} (chain margin ${Math.round(marginByComp[comp] || 0)}%)`);
             }
         }
@@ -845,17 +845,17 @@ const pro: any = {
             const sellAmount = total - keep;
             if (sellAmount < 100) continue;
             const hasOrder = _.values(Game.market.orders).some((e: any) => e.remainingAmount > 0
-                && e.resourceType == resType && e.type == ORDER_SELL && e.roomName == room.name);
+                && e.resourceType === resType && e.type === ORDER_SELL && e.roomName === room.name);
             if (hasOrder) continue;
             const price = pro.getMineralSellPrice(resType);
             const code = Game.market.createOrder({
                 type: ORDER_SELL,
                 resourceType: resType,
-                price: price,
+                price,
                 totalAmount: sellAmount,
                 roomName: room.name,
             });
-            if (code == OK) Logger.log("Market", `[sellDeposit] ${room.name} ${resType} ${sellAmount} @ ${price}`);
+            if (code === OK) Logger.log("Market", `[sellDeposit] ${room.name} ${resType} ${sellAmount} @ ${price}`);
         }
     },
 
@@ -869,7 +869,7 @@ const pro: any = {
         if (!market.dealed) market.dealed = {};
         const sellList: any[] = pro.getAllOrdersCacheList(resType, ORDER_SELL);
         let minPrice = 1e300;
-        let minOrder: any = undefined;
+        let minOrder: any;
         const energyPrice = StrategyMarketPrice.getResTypeHistory(RESOURCE_ENERGY);
         for (const order of sellList) {
             if (market.dealed[order.id]) continue;
@@ -884,7 +884,7 @@ const pro: any = {
         if (minOrder && minPrice <= maxPrice) {
             const buyAmount = Math.min(minOrder.amount, maxCnt);
             const code = market.deal(minOrder.id, buyAmount, room.name);
-            if (code == OK) {
+            if (code === OK) {
                 Logger.log("Market", "buy some: ", resType, buyAmount, minPrice, minOrder.id, code, room.name);
                 market.dealed[minOrder.id] = true;
                 return true;
@@ -900,7 +900,7 @@ const pro: any = {
      */
     autoBuyPower(): void {
         _.values(Game.market.orders).forEach((e: any) => {
-            if (e.type != ORDER_BUY || !e.remainingAmount || e.resourceType != RESOURCE_POWER) return;
+            if (e.type !== ORDER_BUY || !e.remainingAmount || e.resourceType !== RESOURCE_POWER) return;
             Game.market.cancelOrder(e.id);
         });
     },
@@ -915,7 +915,7 @@ const pro: any = {
         // （否则本房一张 SELL 单会让该房再也补不到货）。
         const myBuyRemain: any = {};
         _.values(Game.market.orders).forEach((e: any) => {
-            if (e.type != ORDER_BUY || !e.remainingAmount || e.resourceType != resType) return;
+            if (e.type !== ORDER_BUY || !e.remainingAmount || e.resourceType !== resType) return;
             if (!myRoomSet.has(e.roomName)) return;
             myBuyRemain[e.roomName] = (myBuyRemain[e.roomName] || 0) + e.remainingAmount;
         });
@@ -925,7 +925,7 @@ const pro: any = {
         maxPrice += StrategyMarketPrice.getResTypeHistory(RESOURCE_ENERGY) * 0.1;
         // 只改自己的买单，且价格真的变了才调（抬价按增量收 5% 信用点）
         _.values(Game.market.orders).forEach((e: any) => {
-            if (e.type != ORDER_BUY || !e.remainingAmount || e.resourceType != resType) return;
+            if (e.type !== ORDER_BUY || !e.remainingAmount || e.resourceType !== resType) return;
             if (Math.abs(e.price - maxPrice) < 0.001) return;
             Game.market.changeOrderPrice(e.id, maxPrice);
         });
@@ -954,7 +954,7 @@ const pro: any = {
     autoBuyMineral(resType: any): void {
         // Game.* 每 tick 重置，缓存必须放在 global 并按 tick 校验
         if (!global._resCnt) global._resCnt = { tick: -1 };
-        if (global._resCnt.tick != Game.time || global._resCnt[resType] == null) {
+        if (global._resCnt.tick !== Game.time || global._resCnt[resType] == null) {
             global._resCnt[resType] = ManagerRooms.getNormalRoom().map((e: any) => StationCarry.roomMassStoreCnt(e, resType)).sum();
             global._resCnt.tick = Game.time;
         }
@@ -969,12 +969,12 @@ const pro: any = {
             const hold = global.BOOST_RES_HOLD || {};
             for (const prod in hold) {
                 const comps = (global.LAB_REACTIONS && global.LAB_REACTIONS[prod]) || [];
-                if (comps[0] == resType || comps[1] == resType) labNeed += hold[prod] / 2;
+                if (comps[0] === resType || comps[1] === resType) labNeed += hold[prod] / 2;
             }
             labNeed = Math.min(labNeed, 300000);
         }
         const need = ManagerRooms.getNormalRoom().length * 6000 + 10000 + labNeed;
-        if (global._resCnt[resType] >= need) return;//如果资源有剩下就不买,从别的房间拿
+        if (global._resCnt[resType] >= need) return;// 如果资源有剩下就不买,从别的房间拿
 
         const buyCnt = Math.min(need - global._resCnt[resType], 30000);
         const myRoomSet = ManagerRooms.getNormalRoom().map((e: any) => e.name).toSet();
@@ -983,7 +983,7 @@ const pro: any = {
         //  2. 漏了 type 过滤 ⇒ 本房一张 SELL 单（数量 <= buyCnt）会把该房剔出买入名单。
         const myBuyRemain: any = {};
         _.values(Game.market.orders).forEach((e: any) => {
-            if (e.type != ORDER_BUY || !e.remainingAmount || e.resourceType != resType) return;
+            if (e.type !== ORDER_BUY || !e.remainingAmount || e.resourceType !== resType) return;
             if (!myRoomSet.has(e.roomName)) return;
             myBuyRemain[e.roomName] = (myBuyRemain[e.roomName] || 0) + e.remainingAmount;
         });
@@ -999,7 +999,7 @@ const pro: any = {
         // 只改我们自己的**买单**，而且价格真的变了才调。漏 type 会把自家 SELL 单价格
         // 改写成买入价（等于贱卖），价格没变也调则白付抬价费。
         _.values(Game.market.orders).forEach((e: any) => {
-            if (e.type != ORDER_BUY || !e.remainingAmount || e.resourceType != resType) return;
+            if (e.type !== ORDER_BUY || !e.remainingAmount || e.resourceType !== resType) return;
             if (Math.abs(e.price - maxPrice) < 0.001) return;
             Game.market.changeOrderPrice(e.id, maxPrice);
         });
@@ -1042,10 +1042,10 @@ const pro: any = {
     autoBuyPixel(): void {
         if (Game.market.credits < global.MIN_PIXEL_HAS_CR) return;// 如果没什么钱的时候不买
         const myMax = _.values(Game.market.orders)
-            .filter((e: any) => e.remainingAmount <= 100 && e.remainingAmount > 0 && e.resourceType == PIXEL)
+            .filter((e: any) => e.remainingAmount <= 100 && e.remainingAmount > 0 && e.resourceType === PIXEL)
             .maxBy((e: any) => e.price);
         const marketMax = Game.market.getAllOrders({ type: ORDER_BUY, resourceType: PIXEL } as any)
-            .filter((e: any) => e.id != (myMax ? myMax.id : null) && e.amount).maxBy((e: any) => e.price);
+            .filter((e: any) => e.id !== (myMax ? myMax.id : null) && e.amount).maxBy((e: any) => e.price);
         const maxPrice = Game.market.credits / 100000;
         if (marketMax && marketMax.price > maxPrice) return;// 如果价格太高不买
         if (myMax && !marketMax) return;// 如果只剩下自己的订单不做操作
@@ -1060,7 +1060,7 @@ const pro: any = {
                 Game.market.createOrder({
                     type: ORDER_BUY,
                     resourceType: PIXEL,
-                    price: price, totalAmount: 13,
+                    price, totalAmount: 13,
                 } as any);
             }
         }
@@ -1075,7 +1075,7 @@ const pro: any = {
         const room: any = Game.rooms[roomName];
         if (!room || !room.terminal || !room.terminal.my) return undefined;
         if (!resType) {
-            resType = Object.keys(room.terminal.store).filter((e: any) => e != RESOURCE_ENERGY).maxBy((e: string) => room.storage.store[e]);
+            resType = Object.keys(room.terminal.store).filter((e: any) => e !== RESOURCE_ENERGY).maxBy((e: string) => room.storage.store[e]);
         }
         if (!amount) {
             amount = room.storage.store[resType] > 50000 ? 50000 : room.terminal.store[resType] / 2;
@@ -1086,9 +1086,9 @@ const pro: any = {
         const code = Game.market.createOrder({
             type: ORDER_SELL,
             resourceType: resType,
-            price: price,
+            price,
             totalAmount: amount,
-            roomName: roomName,
+            roomName,
         });
         return code;
     },
@@ -1101,13 +1101,13 @@ const pro: any = {
      */
     autoSell(resType: any, room: any): any {
         // 能量：RCL<8 的房间（升级/恢复期）不自动卖能量，保证升级能源不流失
-        if (resType == RESOURCE_ENERGY && room.level < 8) return undefined;
+        if (resType === RESOURCE_ENERGY && room.level < 8) return undefined;
         // 获取该房间该资源类型的所有售卖订单
         let orders = _.values(Game.market.orders).filter((e: any) =>
             e.remainingAmount > 0 &&
-            e.resourceType == resType &&
-            e.type == ORDER_SELL &&
-            e.roomName == room.name
+            e.resourceType === resType &&
+            e.type === ORDER_SELL &&
+            e.roomName === room.name
         );
 
         // 如果订单数量超过1个，取消所有订单
@@ -1123,7 +1123,7 @@ const pro: any = {
         // 计算价格：先取房间中该资源的存量
         const resCnt = StationCarry.roomMassStoreCnt(room, resType);
         let maxPrice: number;
-        if (resType == RESOURCE_ENERGY) {
+        if (resType === RESOURCE_ENERGY) {
             // 能量卖价：超量越多折扣越大（最高 25%），但设硬底价防止与别人互相破价
             const buyOrders: any[] = pro.getAllOrdersCacheList(RESOURCE_ENERGY, ORDER_BUY);
             // 他人卖单（排除自己的订单），用于"贴单不砸盘"
@@ -1217,8 +1217,8 @@ const pro: any = {
             if (total <= keep) {
                 // 存量回落到保留量以下：把本房残留卖单撤掉，否则旧单继续成交、矿物被卖到 keep 以下。
                 const belowKeep = _.values(Game.market.orders).filter((e: any) =>
-                    e.resourceType == resType && e.type == ORDER_SELL
-                    && e.roomName == room.name && e.remainingAmount > 0);
+                    e.resourceType === resType && e.type === ORDER_SELL
+                    && e.roomName === room.name && e.remainingAmount > 0);
                 belowKeep.forEach((e: any) => {
                     Game.market.cancelOrder(e.id);
                     Logger.log("Market", `[cancel] ${room.name} ${resType} below keep ${e.id}`);
@@ -1227,7 +1227,7 @@ const pro: any = {
             }
             // 全局存量不足买入线时保留，避免卖出后又触发 autoBuyMineral 自买自卖
             if (!global._resCnt) global._resCnt = { tick: -1 };
-            if (global._resCnt.tick != Game.time) {
+            if (global._resCnt.tick !== Game.time) {
                 global._resCnt.tick = Game.time;
                 for (const r of sellable) global._resCnt[r] = ManagerRooms.getNormalRoom().map((e: any) => StationCarry.roomMassStoreCnt(e, r)).sum();
             }
@@ -1240,7 +1240,7 @@ const pro: any = {
             const sellAmount = total - keep;
             // 清理已完全成交的残留订单（remainingAmount = 0），防止占位/重复挂单
             const myOrders = _.values(Game.market.orders).filter((e: any) =>
-                e.resourceType == resType && e.type == ORDER_SELL && e.roomName == room.name);
+                e.resourceType === resType && e.type === ORDER_SELL && e.roomName === room.name);
             myOrders.filter((e: any) => !e.remainingAmount).forEach((e: any) => {
                 Game.market.cancelOrder(e.id);
                 Logger.log("Market", `[cancel] ${room.name} ${resType} spent order ${e.id}`);
@@ -1262,7 +1262,7 @@ const pro: any = {
                 if (carrier) {
                     if (room.terminal.store.getFreeCapacity(resType) < 1000) {
                         // 找一个非 energy 非本资源的 terminal 存量搬回 storage 腾位
-                        const victim = _.keys(room.terminal.store).find((r: any) => r != RESOURCE_ENERGY && r != resType
+                        const victim = _.keys(room.terminal.store).find((r: any) => r !== RESOURCE_ENERGY && r !== resType
                             && (room.terminal.store[r] || 0) > 0);
                         if (victim && room.storage.store.getFreeCapacity(victim) > 0) {
                             const amount = Math.min(room.terminal.store[victim], room.storage.store.getFreeCapacity(victim), 3000);
@@ -1274,24 +1274,24 @@ const pro: any = {
                     } else {
                         const amount = Math.min(storeCnt, room.terminal.store.getFreeCapacity(resType), 20000);
                         carrier.addTask([
-                            UtilsTask.task(room.terminal, "fillRes", undefined, { resType: resType, resCount: amount }),
-                            UtilsTask.task(room.storage, "carryRes", undefined, { resType: resType, resCount: amount }),
+                            UtilsTask.task(room.terminal, "fillRes", undefined, { resType, resCount: amount }),
+                            UtilsTask.task(room.storage, "carryRes", undefined, { resType, resCount: amount }),
                         ]);
                     }
                 }
             }
             // 一次挂足量卖单：挂单量 = 全部可卖量（像能量卖单一样不管 terminal 现存量，
             // terminal 由上面的搬运任务持续补货）。
-            if (orders.length == 0 && sellAmount >= 1000) {
+            if (orders.length === 0 && sellAmount >= 1000) {
                 const price = pro.getMineralSellPrice(resType);
                 const code = Game.market.createOrder({
                     type: ORDER_SELL,
                     resourceType: resType,
-                    price: price,
+                    price,
                     totalAmount: sellAmount,
                     roomName: room.name,
                 } as any);
-                if (code == OK) Logger.log("Market", `[sellMineral] ${room.name} ${resType} ${sellAmount} @ ${price}`);
+                if (code === OK) Logger.log("Market", `[sellMineral] ${room.name} ${resType} ${sellAmount} @ ${price}`);
             }
         }
     },
@@ -1365,7 +1365,7 @@ const pro: any = {
             .filter((resType: string) => bestCommodities[resType] || ON_SALE[resType]) // 只考虑最佳商品和强制售卖
             .map((resType: string) => {
                 return {
-                    resType: resType,
+                    resType,
                     price: sellPrice[resType],
                     profitMargin: bestCommodities[resType] ? bestCommodities[resType].profitMargin : 0,
                     series: bestCommodities[resType] ? bestCommodities[resType].series : "强制",
@@ -1411,7 +1411,7 @@ const pro: any = {
                 };
             }
             const buyList: any[] = pro.getAllOrdersCacheList(resType, ORDER_BUY);
-            let maxOrder: any = undefined;
+            let maxOrder: any;
             let bestPrice = 0;
 
             // 寻找最佳购买订单
@@ -1447,7 +1447,7 @@ const pro: any = {
                 if (bestPrice < maxPrice) continue;
 
                 const code = Game.market.deal(maxOrder.id, sellAmount, room.name);
-                if (code == OK) {
+                if (code === OK) {
                     if (commodityLevel >= 5) {
                         Memory.diagSell.ok = true;
                         Memory.diagSell.amt = sellAmount;
@@ -1484,7 +1484,7 @@ const pro: any = {
                     && (allRoomRes.res[resType] || 0) < RES_BUY_MIN_HOLD_ROOM[resType]) {
                     const sellList: any[] = pro.getAllOrdersCacheList(resType, ORDER_SELL);
                     let minPrice = 1e30;
-                    let minOrder: any = undefined;
+                    let minOrder: any;
                     for (const order of sellList) {
                         if (dealed[order.id]) continue;
                         const energyNeed = txCost(order.amount, order.roomName);
@@ -1498,7 +1498,7 @@ const pro: any = {
                     if (minOrder && minPrice < RES_BUY_MAX_PRICE_ROOM[resType]) {
                         const buyAmount = Math.min(minOrder.amount, 10000);
                         const code = Game.market.deal(minOrder.id, buyAmount, room.name);
-                        if (code == OK) {
+                        if (code === OK) {
                             Logger.log("Market", "buy res: ", resType, buyAmount, minPrice, minOrder.id, code, room.name);
                             dealed[minOrder.id] = true;
                         }
@@ -1531,7 +1531,7 @@ pro.getBestCommoditiesToSell = function (showDetail: any = false): any {
             if (allCommodities[resType]) {
                 const data = allCommodities[resType];
                 seriesItems.push({
-                    resType: resType,
+                    resType,
                     profit: data.profit,
                     profitMargin: data.profitMargin,
                     level: data.level,
@@ -1584,7 +1584,7 @@ pro.showBestCommodities = function (): void {
         const seriesItems: any[] = Object.keys(bestCommodities)
             .filter((resType: any) => bestCommodities[resType].series === seriesName)
             .map((resType: any) => ({
-                resType: resType,
+                resType,
                 price: sellPrice[resType],
                 profitMargin: bestCommodities[resType].profitMargin,
             }))

@@ -27,7 +27,7 @@ const PEACEFUL_REPAIR_EXTRA = (typeof isSaveCpu !== "undefined" && isSaveCpu) ? 
 
 /** 登记“本 tick 该塔的补能被占用”，避免多只爬同时送同一塔。 */
 (Creep.prototype as any).registerTowerCarryInRoom = function (this: any): void {
-    const room = Game.rooms[this.memory["roomName"]];
+    const room = Game.rooms[this.memory.roomName];
     room.used = room.used || {};
     const id = this.headTask().id;
     room.used[id] = (room.used[id] || 0) + this.getPartCnt(CARRY) * 50;
@@ -85,10 +85,10 @@ const pro = {
         // refreshRoom tick 里 Defense.update 也要全房结构，省一次重复扫描。
         const repairs: { id: string; ratio: number }[] = [];
         for (const e of room.getStructures()) {
-            if (e.structureType == STRUCTURE_WALL || e.structureType == STRUCTURE_RAMPART) continue;
-            if (noRoadRepair && e.structureType == STRUCTURE_ROAD) continue;
+            if (e.structureType === STRUCTURE_WALL || e.structureType === STRUCTURE_RAMPART) continue;
+            if (noRoadRepair && e.structureType === STRUCTURE_ROAD) continue;
             if (e.hits >= 10000000) continue;
-            if (roadNeedRepair && e.structureType == STRUCTURE_ROAD
+            if (roadNeedRepair && e.structureType === STRUCTURE_ROAD
                 && !roadNeedRepair[e.pos.x * 50 + e.pos.y]) continue;
             const ratio = e.hits / e.hitsMax;
             if (ratio < 0.8) repairs.push({ id: e.id, ratio });
@@ -141,7 +141,7 @@ const pro = {
         const scanTick = global.taskDispatchThrottle === false || maintenanceTick
             || !!room._siege || !!localSentry || !!room._defenseHits || (strictMeleeTowerWindow && liveInjuredMark);
         let hostiles: any = scanTick ? room.getHostileCreeps() : undefined;
-        if (global.taskDispatchThrottle === false || (Game.time + room.hashCode()) % SAFE_MODE_CHECK_INTERVAL == 0) {
+        if (global.taskDispatchThrottle === false || (Game.time + room.hashCode()) % SAFE_MODE_CHECK_INTERVAL === 0) {
             StationDefense.checkSafeMode(room, hostiles);
         }
         if (scanTick) {
@@ -160,9 +160,9 @@ const pro = {
             // Skip all combat targeting closures and maps; only heal injured
             // creeps on the existing cadence and service maintenance repairs.
             if (!hostiles.length && !strictMeleeTowerWindow) {
-                let injured: any = undefined;
+                let injured: any;
                 const injuredMark = gameAny._injuredRoomTick && gameAny._injuredRoomTick[room.name];
-                if (injuredMark == Game.time || (pro.lastHostileTimeMap[room.name] || 0) + PEACEFUL_HEAL_WINDOW > Game.time) {
+                if (injuredMark === Game.time || (pro.lastHostileTimeMap[room.name] || 0) + PEACEFUL_HEAL_WINDOW > Game.time) {
                     const damaged = room.find(FIND_MY_CREEPS, { filter: (e: any) => e.hits < e.hitsMax })
                         .concat(room.find(FIND_MY_POWER_CREEPS, { filter: (e: any) => e.hits < e.hitsMax }) as any);
                     injured = damaged.minBy((e: any) => e.hits / e.hitsMax);
@@ -193,10 +193,10 @@ const pro = {
             if (hostiles.length) {
                 pro.lastUpdateMap[room.name] = 0;
                 hostiles = hostiles.slice().sort((a: any, b: any) =>
-                    a.hits / a.hitsMax != b.hits / b.hitsMax ? (a.hits / a.hitsMax - b.hits / b.hitsMax) : a.hits - b.hits);
+                    a.hits / a.hitsMax !== b.hits / b.hitsMax ? (a.hits / a.hitsMax - b.hits / b.hitsMax) : a.hits - b.hits);
             }
 
-            let injured: any = undefined;
+            let injured: any;
             if (hostiles.length) {
                 pro.lastHostileTimeMap[room.name] = Game.time;
             }
@@ -231,7 +231,7 @@ const pro = {
             const urgentMeleeCombatHeal = strictMeleeTowerWindow && hostiles.length
                 && injuredMark === Game.time && !squadAid;
             if ((!hostiles.length
-                && (injuredMark == Game.time
+                && (injuredMark === Game.time
                     || (pro.lastHostileTimeMap[room.name] || 0) + PEACEFUL_HEAL_WINDOW > Game.time))
                 || urgentMeleeCombatHeal) {
                 let damaged: any[] = room.find(FIND_MY_CREEPS, { filter: (e: any) => e.hits < e.hitsMax })
@@ -307,7 +307,7 @@ const pro = {
                 : creep.getActiveBodyparts(ATTACK) + creep.getActiveBodyparts(RANGED_ATTACK);
             const isNpc = (creep: any): boolean => {
                 const owner = creep.owner && creep.owner.username;
-                return owner == "Invader" || owner == "Source Keeper";
+                return owner === "Invader" || owner === "Source Keeper";
             };
             const totalTowerEnergy = room.tower.reduce((sum: number, tower: any) =>
                 sum + (tower.store ? (tower.store[RESOURCE_ENERGY] || 0) : Infinity), 0);
@@ -325,7 +325,7 @@ const pro = {
                 : [];
             const lastSticky = lastAttackCreepMap[room.name]
                 && hostiles.find((h: any) => h.id === lastAttackCreepMap[room.name].id);
-            let focus: any = undefined;
+            let focus: any;
             let holdFire = false;
             if (safeMode) {
                 // Safe Mode 期间敌人打不动我们，塔也不必烧电；

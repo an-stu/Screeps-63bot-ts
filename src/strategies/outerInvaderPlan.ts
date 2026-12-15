@@ -444,7 +444,7 @@ function oipUnboostedKiter(profiles: any): any {
     const totalMelee = list.reduce((n: any, p: any) => n + (p.attack || 0), 0);
     let effHp = 0;
     for (const p of list) {
-        let toughHp = 0, armor = 1;
+        let toughHp = 0; let armor = 1;
         for (const use of p.boostProvenance || []) {
             if (use.type !== OIP_PART.TOUGH) continue;
             toughHp += 100;
@@ -492,7 +492,7 @@ function oipLegacyBoostedKiter(profiles: any): any {
     const enemyHeal = profiles.reduce((sum: any, p: any) => sum + p.heal, 0);
     let effectiveHp = 0;
     for (const p of profiles) {
-        let toughHp = 0, armor = 1;
+        let toughHp = 0; let armor = 1;
         for (const use of p.boostProvenance || []) {
             if (use.type !== OIP_PART.TOUGH) continue;
             toughHp += 100;
@@ -585,7 +585,7 @@ function oipTwoCandidate(profiles: any, capacity: any): any {
         if (melee.a >= 1 && melee.a <= 3 && melee.r <= 1 && melee.h === 0 &&
             oipPureHealer(healer)) {
             // 105 局/组实测 ATTACK 前置可快 7 tick，但保守“持续对拼”边界
-            //（无自愈、敌人不掉输出）会以 -20 血失败；MOVE 前置更稳，不改。
+            // （无自愈、敌人不掉输出）会以 -20 血失败；MOVE 前置更稳，不改。
             return oipPlan("melee-plus-healer", "melee", [
                 [OIP_PART.MOVE, 11], [OIP_PART.ATTACK, 10], [OIP_PART.HEAL, 1],
             ], "attack", true);
@@ -596,7 +596,7 @@ function oipTwoCandidate(profiles: any, capacity: any): any {
         if (oipPureRanged(ranged) && hybrid.a === 1 && hybrid.r === 1 && hybrid.h === 0) {
             // 用户 2026-12-07：填充件最优解是 1 TOUGH + 1 MOVE 成对，而不是 CARRY。
             // 官方重量：TOUGH 计入移动重量、CARRY 空载不计；为保持 MOVE=重量
-            //（平地 1 格/tick），每加 1 TOUGH 必须加 1 MOVE。收益：
+            // （平地 1 格/tick），每加 1 TOUGH 必须加 1 MOVE。收益：
             //   每对 60 能量 = 200 血（TOUGH 与 MOVE 各 100），即 0.30 能量/血；
             //   CARRY 50 能量/100 血 = 0.50 能量/血。
             // 引擎 105 局/组（3 地形 × 35 随机站位）对 Light ranger+hybrid：
@@ -604,7 +604,7 @@ function oipTwoCandidate(profiles: any, capacity: any): any {
             //   最低剩余 82.7%；5 对 ⇒ 26 部件/78 tick，只是把最低剩余抬到 85.7%，
             //   清场 tick 不变。故取**孵化时间不增加的 3 对**（2180 能量、2200 血）。
             // TOUGH 必须放最前（先吸收伤害），HEAL 最后；填充件不能放尾部
-            //（同血量的 CARRY 尾置版对同一组合只剩 76/105）。
+            // （同血量的 CARRY 尾置版对同一组合只剩 76/105）。
             return oipPlan("ranged-plus-hybrid", "ranged", [
                 [OIP_PART.TOUGH, 3], [OIP_PART.RANGED_ATTACK, 4], [OIP_PART.MOVE, 11],
                 [OIP_PART.HEAL, 4],
@@ -769,7 +769,7 @@ function oipReducedMelee(body: any, capacity: any, targets: any): any {
     // 同一只爬可能先撞上任意一只：按两种顺序都算，各自死前按满攻击力、计入反击，
     // ATTACK 回合不把自己的 HEAL 算进来，并为慢体型限制接近时的远程暴露。
     for (const order of [targets, targets.slice().reverse()]) {
-        let damage = 3 * travelFactor * targets.reduce((n: any, t: any) => n + t.ranged, 0), turns = 0;
+        let damage = 3 * travelFactor * targets.reduce((n: any, t: any) => n + t.ranged, 0); let turns = 0;
         for (const [i, t] of order.entries()) {
             const live = order.slice(i);
             const dps = attack - live.reduce((n: any, e: any) => n + e.heal, 0) / t.toughness;
@@ -786,7 +786,7 @@ function oipReducedMelee(body: any, capacity: any, targets: any): any {
 
 /** 把 profile 转成削体型算法要的靶子数据（TOUGH 折成 toughness + 额外血量）。 */
 function oipMeleeTarget(profile: any): any {
-    let toughness = 1, extraArmor = 0;
+    let toughness = 1; let extraArmor = 0;
     for (const part of profile.boostProvenance) {
         if (part.type !== OIP_PART.TOUGH) continue;
         const ratio = (globalThis as any).BOOSTS?.[OIP_PART.TOUGH]?.[part.mineral]?.damage;

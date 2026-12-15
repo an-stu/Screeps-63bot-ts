@@ -211,8 +211,8 @@ function regroup(creep: any, plan: any, dest: any, goalRange: number): void {
 function reachable(creep: any, sector: any, cover: Map<number, any>): any[] {
     const queue: any[] = [{ pos: creep.pos, step: null, steps: 0 }];
     const seen = new Set<number>([keyOf(creep.pos)]);
-    for (let i = 0; i < queue.length; i++) {
-        const { pos, step, steps } = queue[i];
+    for (const item of queue) {
+        const { pos, step, steps } = item;
         for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
             if (!dx && !dy) continue;
             const x = pos.x + dx;

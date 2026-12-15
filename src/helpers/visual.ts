@@ -52,12 +52,12 @@ const TOWER_DAMAGE_FLAG = "showRoomTowerDamage";
 const HelperVisualApi = {
     /** seed 的随机颜色（复用 Utils.rnd，避免重复实现线性同余）。 */
     randomColor(seed: number | string): string {
-        let seedValue = parseInt(String(seed));
+        let seedValue = parseInt(String(seed), 10);
         const str = "12334567890ABCDEF";
         let out = "#";
         for (let i = 0; i < 6; i++) {
             seedValue = Utils.rnd(seedValue + Game.time % 100);
-            out += str[parseInt(String(seedValue)) % str.length];
+            out += str[parseInt(String(seedValue), 10) % str.length];
         }
         return out;
     },
@@ -91,16 +91,16 @@ const HelperVisualApi = {
         roomStructs.init();
         const visual = new RoomVisual(roomName);
         if (!structMap) structMap = Memory.rooms[roomName].structMap;
-        if (structMap["road"]) {
-            Utils.decodePosArray(structMap["road"]).forEach((e: { x: number; y: number }) => roomStructs.set(e.x, e.y, "road"));
+        if (structMap.road) {
+            Utils.decodePosArray(structMap.road).forEach((e: { x: number; y: number }) => roomStructs.set(e.x, e.y, "road"));
         }
         _.keys(CONTROLLER_STRUCTURES).forEach((struct: string) => {
             // 低等级蓝图只保存实际存在的结构类型键，link/lab/nuker 等键可能缺失。
             if (!structMap[struct]) return;
-            if (struct == "road") {
+            if (struct === "road") {
                 Utils.decodePosArray(structMap[struct]).forEach((e: { x: number; y: number }) => {
                     roomStructs.forNear((x, y, val) => {
-                        if (val == "road" && ((e.x >= x && e.y >= y) || (e.x > x && e.y < y))) {
+                        if (val === "road" && ((e.x >= x && e.y >= y) || (e.x > x && e.y < y))) {
                             visual.line(x, y, e.x, e.y, { color: (global as any).structuresColor[struct] });
                         }
                     }, e.x, e.y);

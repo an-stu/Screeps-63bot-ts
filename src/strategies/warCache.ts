@@ -25,12 +25,12 @@ const pro: any = {
 
     /** 取房内塔伤图（房可见则按塔的实际状态刷新，不可见则用记忆里的塔列表）。 */
     getTowerDamageRoomArray(roomName: string): any {
-        if (pro._towerArr[roomName] && pro._towerArr[roomName + "_time"] == Game.time) {
+        if (pro._towerArr[roomName] && pro._towerArr[roomName + "_time"] === Game.time) {
             return pro._towerArr[roomName];
         } else if (Game.rooms[roomName]) {
             pro._towerArr[roomName + "_time"] = Game.time;
-            const towers = Game.rooms[roomName].getStructures().filter((e: any) => e.structureType == STRUCTURE_TOWER);
-            if (towers.length == 0) {
+            const towers = Game.rooms[roomName].getStructures().filter((e: any) => e.structureType === STRUCTURE_TOWER);
+            if (towers.length === 0) {
                 // 塔全灭后清掉记忆与缓存：否则旧 list 永不清洗，房间失明后寻路继续按
                 // 「满编塔」回避，直到 TTL 或新塔出现才恢复。
                 if (Memory.rooms[roomName]) delete Memory.rooms[roomName].tower;
@@ -48,7 +48,7 @@ const pro: any = {
                 // 但替换（拆一建一）时会漏报，塔伤图不重建。
                 const ids = processed.map((e: any) => e.id + e.work + e.effect);
                 const oldIds = Memory.rooms[roomName].tower.list.map((e: any) => e.id + e.work + e.effect);
-                if (ids.length != oldIds.length || oldIds.some((o: any) => !ids.includes(o))) {
+                if (ids.length !== oldIds.length || oldIds.some((o: any) => !ids.includes(o))) {
                     pro._towerArr[roomName] = pro.createTowerDamageMap(processed);
                 }
             }
@@ -95,8 +95,8 @@ const pro: any = {
             arr.initRoomTerrainWalkAble(roomName);
 
             const structures = Game.rooms[roomName].getStructures();
-            const ramparts = structures.filter((e: any) => e.structureType == STRUCTURE_RAMPART);
-            const walls = structures.filter((e: any) => e.structureType == STRUCTURE_WALL);
+            const ramparts = structures.filter((e: any) => e.structureType === STRUCTURE_RAMPART);
+            const walls = structures.filter((e: any) => e.structureType === STRUCTURE_WALL);
 
             ramparts.filter((e: any) => e.hits > 30000).forEach((e: any) => arr.set(e.pos.x, e.pos.y, STRUCTURE_RAMPART));
             walls.filter((e: any) => e.hits > 30000).forEach((e: any) => arr.set(e.pos.x, e.pos.y, STRUCTURE_WALL));
@@ -104,7 +104,7 @@ const pro: any = {
             visited.init();
             queMin.clear();
             const cal = function (a: number, b: number, c: number, d: number): number {
-                if ([a, b, c, d].every(e => e == 1 || e == 2)) return Math.max(a, b, c, d);
+                if ([a, b, c, d].every(e => e === 1 || e === 2)) return Math.max(a, b, c, d);
                 return Math.min(a, b, c, d);
             };
             if (isFourTeam) { // 四人小队：2×2 池化，避免单格缝隙
@@ -163,8 +163,8 @@ const pro: any = {
             arr.initRoomTerrainWalkAble(roomName);
 
             const structures = Game.rooms[roomName].getStructures();
-            const ramparts = structures.filter((e: any) => e.structureType == STRUCTURE_RAMPART);
-            const walls = structures.filter((e: any) => e.structureType == STRUCTURE_WALL);
+            const ramparts = structures.filter((e: any) => e.structureType === STRUCTURE_RAMPART);
+            const walls = structures.filter((e: any) => e.structureType === STRUCTURE_WALL);
 
             ramparts.filter((e: any) => e.hits > 30000).forEach((e: any) => arr.set(e.pos.x, e.pos.y, 1));
             walls.filter((e: any) => e.hits > 30000).forEach((e: any) => arr.set(e.pos.x, e.pos.y, 0));
@@ -197,7 +197,7 @@ const pro: any = {
     /** 房内全部建筑（按 tick 缓存，只保留战斗需要的字段）。 */
     getRoomStructures(roomName: string): any[] {
         const room = Game.rooms[roomName];
-        if (room && pro._structsTime[roomName] != Game.time) {
+        if (room && pro._structsTime[roomName] !== Game.time) {
             pro._structsTime[roomName] = Game.time;
             pro._structs[roomName] = room.getStructures().map((e: any) =>
                 ({ pos: e.pos, my: e.my, owner: e.owner, structureType: e.structureType, hits: e.hits }));
@@ -229,17 +229,17 @@ const pro: any = {
             for (let y = 0; y < 50; y++) {
                 for (let x = 0; x < 50; x++) {
                     const t = terrain.get(x, y);
-                    base.set(x, y, t == TERRAIN_MASK_WALL ? 255 : (t == TERRAIN_MASK_SWAMP ? swampCost : 1));
+                    base.set(x, y, t === TERRAIN_MASK_WALL ? 255 : (t === TERRAIN_MASK_SWAMP ? swampCost : 1));
                 }
             }
             const myName = myCreeps[0].owner.username;
-            const structs = pro.getRoomStructures(roomName).filter((e: any) => e && e.structureType != STRUCTURE_ROAD);
+            const structs = pro.getRoomStructures(roomName).filter((e: any) => e && e.structureType !== STRUCTURE_ROAD);
             // Clearing the last spawn must not make the remaining towers
             // unreachable behind extensions or ramparts.
             const siege = forceSpawn && room?.controller?.owner && !room.my
                 && structs.some((s: any) => s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_TOWER);
             structs.forEach((e: any) => {
-                if (e.structureType == "container" || (e.structureType == "rampart" && e.owner?.username == myName)) {
+                if (e.structureType === "container" || (e.structureType === "rampart" && e.owner?.username === myName)) {
                     // container 与自家 rampart 可走
                 } else {
                     if (siege && e.hits > 100000) base.set(e.pos.x, e.pos.y, Math.min(254, Math.ceil(e.hits / 2000000) + 100));
@@ -271,7 +271,7 @@ const pro: any = {
             (room.find(FIND_CREEPS) as any[]).concat(room.find(FIND_POWER_CREEPS) as any[]).forEach((e: any) => {
                 // 躲避房间里不属于小队的友方爬（以及可选的敌对爬）
                 if (!myCreepsIdSet.has(e.id) && ((!e.my && avoidHostile)
-                    || (e.my && (!e.body || e.body.find((p: any) => p.type != MOVE || p.type != CARRY))))) {
+                    || (e.my && (!e.body || e.body.find((p: any) => p.type !== MOVE || p.type !== CARRY))))) {
                     cm.set(e.pos.x, e.pos.y, 255);
                 }
                 if (!e.my) {
@@ -307,7 +307,7 @@ const pro: any = {
 
         if (avoidObjects) {
             avoidObjects.forEach((e: any) => {
-                if (e.pos.roomName == roomName) {
+                if (e.pos.roomName === roomName) {
                     pro._tmpRoomArray.forNear((x: number, y: number) => {
                         if (cm.get(x, y) < 254) cm.set(x, y, 254);
                     }, e.pos.x, e.pos.y, e.range);
@@ -318,7 +318,7 @@ const pro: any = {
         if (isFourTeam) { // 四人小队：2×2 取最大代价，边界抬高便于沿边行进
             for (let x = 0; x < 49; x++) {
                 for (let y = 0; y < 49; y++) {
-                    if (x == 0 || y == 0 || y == 48 || x == 48) cm.set(x, y, Math.max(50, cm.get(x, y)));
+                    if (x === 0 || y === 0 || y === 48 || x === 48) cm.set(x, y, Math.max(50, cm.get(x, y)));
                     const c = Math.max(cm.get(x, y), cm.get(x + 1, y), cm.get(x, y + 1), cm.get(x + 1, y + 1));
                     cm.set(x, y, c);
                 }

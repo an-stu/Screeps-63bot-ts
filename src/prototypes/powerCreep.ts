@@ -43,7 +43,7 @@ PowerCreep.prototype.renewMainRoom = function (this: any): void {
     if (room && room.my && room.powerSpawn) {
         if (!this.pos.isNearTo(room.powerSpawn)) {
             this.moveTo(room.powerSpawn, { reusePath: 25 });
-        } else if (OK == this.renew(room.powerSpawn)) {
+        } else if (OK === this.renew(room.powerSpawn)) {
             this.popTask().execLastTask();
         }
     }
@@ -139,7 +139,7 @@ PowerCreep.prototype.OpStorage = function (this: any): void {
         return;
     }
     const code = this.usePower(PWR_OPERATE_STORAGE, storage);
-    if (code == OK || code == ERR_INVALID_ARGS || code == ERR_NOT_ENOUGH_RESOURCES) {
+    if (code === OK || code === ERR_INVALID_ARGS || code === ERR_NOT_ENOUGH_RESOURCES) {
         this.popTask().execLastTask();
     }
 };
@@ -184,7 +184,7 @@ PowerCreep.prototype.OpSource = function (this: any): void {
     }
     if (pcPower.cooldown) return;
     const code = this.usePower(PWR_REGEN_SOURCE, source);
-    if (code == OK) {
+    if (code === OK) {
         this.memory.opSourceStuck = 0;
         delete this.memory.opSourceLastPos;
         if (this.memory.opSourceUnreachable) delete this.memory.opSourceUnreachable[source.id];
@@ -311,9 +311,9 @@ PowerCreep.prototype.needOpTower = function (this: any): StructureTower | false 
     const room = this.mainRoom();
     if (!room || !room.my || !room.tower || !room.tower.length) return false;
     const hostile = room.getHostileCreeps();
-    if (!hostile.length && room.find(FIND_HOSTILE_POWER_CREEPS).length == 0) return false;
+    if (!hostile.length && room.find(FIND_HOSTILE_POWER_CREEPS).length === 0) return false;
     const tower = room.tower.find((t: any) => (t.energy || 0) >= 10
-        && (!t.effects || !t.effects.some((e: any) => e.power == PWR_OPERATE_TOWER)));
+        && (!t.effects || !t.effects.some((e: any) => e.power === PWR_OPERATE_TOWER)));
     return tower || false;
 };
 
@@ -329,7 +329,7 @@ PowerCreep.prototype.OpTower = function (this: any): void {
         return;
     }
     const code = this.usePower(PWR_OPERATE_TOWER, tower);
-    if (code != ERR_NOT_IN_RANGE) this.popTask().execLastTask();
+    if (code !== ERR_NOT_IN_RANGE) this.popTask().execLastTask();
 };
 
 /** PC 身上 ops 太多时是否该存回主房（主房 ops 不足或仓满）。 */
@@ -457,7 +457,7 @@ PowerCreep.prototype.OpFactory = function (this: any): void {
     // 下一 tick 原样重试，PC 在任务栈上永久卡死（isFree 恒 false，
     // needGetOps 再也轮不到）。非 OK 且非 NOT_IN_RANGE 一律弹栈。
     const code = this.usePower(PWR_OPERATE_FACTORY, factory);
-    if (code != OK && code != ERR_NOT_IN_RANGE) this.popTask().execLastTask();
+    if (code !== OK && code !== ERR_NOT_IN_RANGE) this.popTask().execLastTask();
 };
 
 /** 是否该对 extension 放 OP_EXTENSION（能量缺口够大时才用）。 */
@@ -473,7 +473,7 @@ PowerCreep.prototype.needOpExt = function (this: any): any {
         const t = [room.storage, room.terminal].maxBy((e: any) => e.store[RESOURCE_ENERGY]);
         if (t && t.store[RESOURCE_ENERGY] > room.energyCapacityAvailable) {
             // 隔一次放一次，避免每次 fill 都触发（旧逻辑保留）。
-            if (this.memory.opExtSleep == 1) {
+            if (this.memory.opExtSleep === 1) {
                 this.memory.opExtSleep = 0;
                 return t;
             }
@@ -508,7 +508,7 @@ PowerCreep.prototype.needOpLab = function (this: any): any {
     const pcPower = this.powers[PWR_OPERATE_LAB];
     if (pcPower && pcPower.level < 4) return false;
     if (pcPower && pcPower.cooldown < OP_SOURCE_WAIT_TIME
-        && (global.taskDispatchThrottle === false || Game.time % 5 == 1)) {
+        && (global.taskDispatchThrottle === false || Game.time % 5 === 1)) {
         const room = this.mainRoom();
         const obj = room?.memory?.[StationLab.stationName];
         if (!obj?.otherLabs) return false;
@@ -570,5 +570,5 @@ PowerCreep.prototype.OpMineral = function (this: any): void {
     // 与 OpFactory 同理：ops 耗尽返回 ERR_NOT_ENOUGH_RESOURCES 时必须弹栈，
     // 否则 PC 永久卡死在本任务上（needGetOps 永远轮不到）。
     const code = this.usePower(PWR_REGEN_MINERAL, mineral);
-    if (code != OK && code != ERR_NOT_IN_RANGE) this.popTask().execLastTask();
+    if (code !== OK && code !== ERR_NOT_IN_RANGE) this.popTask().execLastTask();
 };

@@ -16,7 +16,7 @@ const POWER_BURN_MIN_BUCKET = 6000;
 
 /** 登记掉落物拾取占用。 */
 Creep.prototype.registerStationCarryDrop = function (this: any): void {
-    const room = Game.rooms[this.memory["roomName"]];
+    const room = Game.rooms[this.memory.roomName];
     room.dropUsed = room.dropUsed || {};
     const id = this.headTask().id;
     room.dropUsed[id] = true;
@@ -27,8 +27,8 @@ const pro = {
 
     /** 目标是否是房间 mass store（storage/terminal）。 */
     isRoomMassStore(room: any, obj: any): boolean {
-        if (room.storage && room.storage.id == obj.id) return true;
-        if (room.terminal && room.terminal.id == obj.id) return true;
+        if (room.storage && room.storage.id === obj.id) return true;
+        if (room.terminal && room.terminal.id === obj.id) return true;
         return false;
     },
 
@@ -64,7 +64,7 @@ const pro = {
         let num = 0;
         // 仅当 worker 和 carrier 都缺失（房间挨饿/bootstrap 阶段）时，按实际可用能量
         // 定身体并保证最小 300 能量；正常运行用完整的按容量配置。
-        const starving = room.creeps("worker", false).length == 0 && room.creeps("carrier", false).length == 0;
+        const starving = room.creeps("worker", false).length === 0 && room.creeps("carrier", false).length === 0;
         let budget = starving ? Math.max(300, Math.min(totalEnergy, room.energyAvailable)) : totalEnergy;
         // 只有救急分支允许按本 tick 预算缩小；正常补员必须满配，付不起就等。
         if (starving && bodyBudget !== undefined) budget = Math.max(300, Math.min(budget, bodyBudget));
@@ -105,7 +105,7 @@ const pro = {
             }).filter((e: any) => e);
         return room.find(FIND_DROPPED_RESOURCES)
             .filter((e: any) => !room.dropUsed[e.id])
-            .filter((e: any) => (e.resourceType != RESOURCE_ENERGY || e.amount > 100) && (onlyEnergy ? e.resourceType == RESOURCE_ENERGY : true))
+            .filter((e: any) => (e.resourceType !== RESOURCE_ENERGY || e.amount > 100) && (onlyEnergy ? e.resourceType === RESOURCE_ENERGY : true))
             .map((dropRes: any) => {
                 return [UtilsTask.task(dropRes, "pickupRes", "registerStationCarryDrop", { resType: dropRes.resourceType })];
             }).concat(tasks);
@@ -129,11 +129,11 @@ const pro = {
             .filter((e: any) => e && typeof e == "object" && e.id);
         mines.sort((a: any, b: any) => (a.lastLinkSend || 0) - (b.lastLinkSend || 0));
         for (const e of mines) {
-            let link: any = Game.getObjectById(e["link"]);
+            let link: any = Game.getObjectById(e.link);
             let link2: any;
             const minFreeSend = 100;
-            if (link && e["link2"]) {
-                link2 = Game.getObjectById(e["link2"]);
+            if (link && e.link2) {
+                link2 = Game.getObjectById(e.link2);
                 if ((link.store[RESOURCE_ENERGY] || 0) < 800 - minFreeSend || link.cooldown) link = link2;
             }
             if (!link) continue;
@@ -239,7 +239,7 @@ const pro = {
             if (typeof MIN_CPU !== "undefined" && MIN_CPU) return;
             const bucket = Game.cpu && typeof Game.cpu.bucket === "number" ? Game.cpu.bucket : 10000;
             if (bucket < POWER_BURN_MIN_BUCKET) {
-                if (!s.effects || !s.effects.some((e: any) => e.power == PWR_OPERATE_POWER)) {
+                if (!s.effects || !s.effects.some((e: any) => e.power === PWR_OPERATE_POWER)) {
                     ms.powerBurning = false;
                     ms.powerBurnCredit = 0;
                 }
@@ -254,10 +254,10 @@ const pro = {
         // 会把 storage 见底的房也算成「可烧」。
         const energy = room.storage ? (room.storage.store[RESOURCE_ENERGY] || 0) : 0;
         const target = ms.powerSpawnRoom === undefined ? POWER_BURN_ROOM : ms.powerSpawnRoom;
-        const isTarget = !!target && room.name == target;
+        const isTarget = !!target && room.name === target;
         // 没有 OPERATE_POWER 效果的房间：正常烧（一次 1 power + 50 能量）。
         // 只受本房 power/能量下限约束；可用 powerSpawnOtherRooms=false 关掉。
-        const fx0 = s.effects && s.effects.find((e: any) => e.power == PWR_OPERATE_POWER);
+        const fx0 = s.effects && s.effects.find((e: any) => e.power === PWR_OPERATE_POWER);
         if (!fx0) {
             // ★ 2026-11-11（0.78.238）：**没有效果窗口就不许留着窗口状态**。
             // powerBurning / powerBurnCredit 只在 fx 分支里写，效果一过期就从这个
@@ -317,7 +317,7 @@ const pro = {
         const powerCnt = pro.roomMassStoreCnt(room, RESOURCE_POWER);
         // powerSpawn 只是喷嘴：power 容量 100、能量 5000，每 tick 吃 1 power + 50 能量。
         const msC = Memory.marketSettings || {};
-        const burnRoom = (msC.powerSpawnRoom === undefined ? POWER_BURN_ROOM : msC.powerSpawnRoom) == room.name;
+        const burnRoom = (msC.powerSpawnRoom === undefined ? POWER_BURN_ROOM : msC.powerSpawnRoom) === room.name;
         const highC = Number(msC.powerSpawnHigh) > 0 ? Number(msC.powerSpawnHigh) : 500;
         const floorC = Number(msC.powerSpawnEnergy) > 0 ? Number(msC.powerSpawnEnergy) : 100000;
         const wantBurn = burnRoom && (!!msC.powerBurning || (powerCnt >= highC && energyCnt >= floorC));

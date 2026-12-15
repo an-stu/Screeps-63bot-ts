@@ -61,9 +61,9 @@ export const sourceMethods3: any = {
         const attack = pro.outerInvaderDuoStats({body}).attack;
         if (!attack || !body.some((p: any) => p.type === MOVE && p.hits > 0)
             || !body.some((p: any) => p.type === HEAL && p.hits > 0)) return 0;
-        let rounds = 0, damage = 3 * targets.reduce((n: any, t: any) => n + t.ranged, 0);
+        let rounds = 0; let damage = 3 * targets.reduce((n: any, t: any) => n + t.ranged, 0);
         for (let i = 0; i < targets.length; i++) {
-            const target = targets[i], remaining = targets.slice(i);
+            const target = targets[i]; const remaining = targets.slice(i);
             const net = attack - remaining.reduce((n: any, t: any) => n + t.heal, 0) / target.toughness;
             if (net <= 0) return 0;
             const ticks = Math.ceil((target.hits + target.extraArmor) / net);
@@ -80,7 +80,7 @@ export const sourceMethods3: any = {
     outerInvaderDuoFighter(roomName: any, state: any) {
         const duo = state.count === 2 && state.duo;
         if (!duo || Game.time >= duo.until || Game.time - state.lastSeen > srcConst.OUTER_INVADER_DUO_INTEL_TTL) return;
-        let best: any, rank = Infinity;
+        let best: any; let rank = Infinity;
         for (const c of pro.outerDefenseAssignments(roomName)) {
             if (c.spawning || c.headTask().invaderDuoAbandoned === duo.key
                 || (typeof c.lastTask === "function" && c.lastTask()?.taskName !== "outerDefense")) continue;
@@ -101,12 +101,12 @@ export const sourceMethods3: any = {
      */
     outerDefenseRangedKiter(creep: any, task: any) {
         if (!creep || !task) return;
-        if (creep.room.name != task.roomName) {
+        if (creep.room.name !== task.roomName) {
             creep.goTo(new RoomPosition(25, 25, task.roomName));
             return;
         }
         const live = pro.defenseHostiles(creep.room)
-            .filter((c: any) => c.owner && c.owner.username == "Invader" && pro.outerInvaderIsAggressive(c));
+            .filter((c: any) => c.owner && c.owner.username === "Invader" && pro.outerInvaderIsAggressive(c));
         if (!live.length) {
             return creep.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
         }
@@ -127,15 +127,15 @@ export const sourceMethods3: any = {
             return;
         }
         // 已经能打到最近目标：找一格同时拉开与所有 Invader 距离的落点，避免站在两只的 3 格交集里。
-        let best: any, bestMin = -1, bestTarget = -1;
+        let best: any; let bestMin = -1; let bestTarget = -1;
         for (let dx = -1; dx <= 1; dx++) {
             for (let dy = -1; dy <= 1; dy++) {
                 if (!dx && !dy) continue;
-                const x = creep.pos.x + dx, y = creep.pos.y + dy;
+                const x = creep.pos.x + dx; const y = creep.pos.y + dy;
                 if (x < 1 || x > 48 || y < 1 || y > 48) continue;
                 const pos = new RoomPosition(x, y, creep.room.name);
                 if (typeof pos.walkable == "function" && !pos.walkable()) continue;
-                let minRange = Infinity, targetRange = 0;
+                let minRange = Infinity; let targetRange = 0;
                 for (const enemy of live) {
                     const range = pos.getRangeTo(enemy.pos);
                     if (range < minRange) minRange = range;
@@ -220,7 +220,7 @@ export const sourceMethods3: any = {
         if (hit && hit.t === Game.time) return hit.n;
         const hostiles = room.getHostileCreeps ? room.getHostileCreeps() : room.find(FIND_HOSTILE_CREEPS);
         global.OuterInvaderDefense?.observe(room, hostiles);
-        const invaders = hostiles.filter((e: any) => e.owner && e.owner.username == "Invader");
+        const invaders = hostiles.filter((e: any) => e.owner && e.owner.username === "Invader");
         const aggressive = invaders.filter(pro.outerInvaderIsAggressive);
         const n = invaders.length;                 // 总数：双怪判定仍要含 healer
         const threatCount = aggressive.length;     // 只有带攻击部件的才算威胁
@@ -235,7 +235,7 @@ export const sourceMethods3: any = {
         const invadersOnly = n > 0 && otherHostiles === 0;
         const duo = invaders.length === 2 && !otherHostiles
             ? pro.outerInvaderDuoIntel(room, invaders) : undefined;
-        cache[room.name] = {t: Game.time, n: n, threatCount: threatCount, maxTtl: maxTtl, duo, invadersOnly, otherHostiles};
+        cache[room.name] = {t: Game.time, n, threatCount, maxTtl, duo, invadersOnly, otherHostiles};
         // 有变化或每 50 tick 落一次，避免 Memory 抖动；零视野不能抹掉仍在等待的目击记录。
         const mem = Memory.rooms[room.name] || (Memory.rooms[room.name] = {});
         const seen = mem.outerInvaderSeen;
@@ -251,9 +251,9 @@ export const sourceMethods3: any = {
                 for (const part of (invader.body || [])) {
                     if (!part || part.hits === 0) continue;
                     if (part.boost) profile.boosted = true;
-                    if (part.type == RANGED_ATTACK) profile.ranged++;
-                    else if (part.type == ATTACK) profile.attack++;
-                    else if (part.type == HEAL) profile.heal++;
+                    if (part.type === RANGED_ATTACK) profile.ranged++;
+                    else if (part.type === ATTACK) profile.attack++;
+                    else if (part.type === HEAL) profile.heal++;
                 }
             }
             mem.outerInvaderSeen = {n: threatCount, t: Game.time, otherHostiles: otherHostiles || undefined,
@@ -407,15 +407,15 @@ export const sourceMethods3: any = {
                         tick: Game.time,
                         count: total + otherHostiles,
                         threatCount: threatCount + otherHostiles,
-                        firstSeen: firstSeen,
+                        firstSeen,
                         lastSeen: Game.time,
-                        maxTtl: maxTtl,
+                        maxTtl,
                         npc: total > 0,
                         expireAt: Game.time + maxTtl + (total > 0 ? 0 : srcConst.OUTER_INVADER_EXPIRE_MARGIN),
                         duo: info.duo,
                         duoSent: info.duo && info.duo.key === prev?.duo?.key ? prev.duoSent : undefined,
-                        invadersOnly: invadersOnly,
-                        otherHostiles: otherHostiles,
+                        invadersOnly,
+                        otherHostiles,
                     };
                 }
             } else if (mem.outerRetreat) delete mem.outerRetreat;
@@ -428,20 +428,20 @@ export const sourceMethods3: any = {
      * 沿矿区方向的边界深度；已在矿区房内或与该房不相邻时返回负值。
      */
     outerRetreatEdgeDistance(pos: any, mineRoom: any) {
-        if (!pos || !mineRoom || pos.roomName == mineRoom) return -1;
+        if (!pos || !mineRoom || pos.roomName === mineRoom) return -1;
         const exits = Game.map && Game.map.describeExits ? Game.map.describeExits(pos.roomName) : null;
         if (!exits) return -2;
         for (const dir in exits) {
-            if ((exits as any)[dir] != mineRoom) continue;
+            if ((exits as any)[dir] !== mineRoom) continue;
             const d = Number(dir);
-            if (d == 1) return pos.y;                 // 上方
-            if (d == 5) return 49 - pos.y;            // 下方
-            if (d == 7) return pos.x;                 // 左侧
-            if (d == 3) return 49 - pos.x;            // 右侧
-            if (d == 8) return Math.max(pos.x, pos.y); // 左上角
-            if (d == 2) return Math.max(49 - pos.x, pos.y);
-            if (d == 6) return Math.max(pos.x, 49 - pos.y);
-            if (d == 4) return Math.max(49 - pos.x, 49 - pos.y);
+            if (d === 1) return pos.y;                 // 上方
+            if (d === 5) return 49 - pos.y;            // 下方
+            if (d === 7) return pos.x;                 // 左侧
+            if (d === 3) return 49 - pos.x;            // 右侧
+            if (d === 8) return Math.max(pos.x, pos.y); // 左上角
+            if (d === 2) return Math.max(49 - pos.x, pos.y);
+            if (d === 6) return Math.max(pos.x, 49 - pos.y);
+            if (d === 4) return Math.max(49 - pos.x, 49 - pos.y);
         }
         return -2; // 不与该矿区房相邻
     },
@@ -461,7 +461,7 @@ export const sourceMethods3: any = {
         for (let i = nearest.index; i < end; i++) {
             const point = path[i];
             for (const h of threats) {
-                if (!h.pos || h.pos.roomName != point.roomName) continue;
+                if (!h.pos || h.pos.roomName !== point.roomName) continue;
                 if (h.pos.getRangeTo(point) <= srcConst.OUTER_RETREAT_ROUTE_DANGER) return true;
             }
         }
@@ -475,7 +475,7 @@ export const sourceMethods3: any = {
             for (const id in station) {
                 const path = pro.getOuterRoadPath(station[id]);
                 for (const p of path || []) {
-                    if (p.roomName == roomName) tiles.add(p.x + ":" + p.y);
+                    if (p.roomName === roomName) tiles.add(p.x + ":" + p.y);
                 }
             }
         }
@@ -485,7 +485,7 @@ export const sourceMethods3: any = {
             for (const id in mineralStation) {
                 const path = pro.getOuterRoadPath(mineralStation[id]);
                 for (const p of path || []) {
-                    if (p.roomName == roomName) tiles.add(p.x + ":" + p.y);
+                    if (p.roomName === roomName) tiles.add(p.x + ":" + p.y);
                 }
             }
         }
@@ -501,11 +501,11 @@ export const sourceMethods3: any = {
         if (!room) return null;
         const roadTiles = pro.outerRoadTiles(room.name);
         const usable = (pos: any) => {
-            if (pos.getRangeTo(controller.pos) != 1) return false;
+            if (pos.getRangeTo(controller.pos) !== 1) return false;
             if (roadTiles.has(pos.x + ":" + pos.y)) return false;
             if (typeof pos.walkable === "function" && !pos.walkable()) return false;
             if (typeof pos.lookFor === "function") {
-                const road = pos.lookFor(LOOK_STRUCTURES).some((s: any) => s.structureType == STRUCTURE_ROAD);
+                const road = pos.lookFor(LOOK_STRUCTURES).some((s: any) => s.structureType === STRUCTURE_ROAD);
                 if (road) return false;
             }
             return true;
@@ -515,11 +515,11 @@ export const sourceMethods3: any = {
             const pos = new RoomPosition(cached.x, cached.y, room.name);
             if (usable(pos)) return pos;
         }
-        let best: any, bestScore = Infinity;
+        let best: any; let bestScore = Infinity;
         for (let dx = -1; dx <= 1; dx++) {
             for (let dy = -1; dy <= 1; dy++) {
                 if (!dx && !dy) continue;
-                const x = controller.pos.x + dx, y = controller.pos.y + dy;
+                const x = controller.pos.x + dx; const y = controller.pos.y + dy;
                 if (x < 1 || x > 48 || y < 1 || y > 48) continue;
                 const pos = new RoomPosition(x, y, room.name);
                 if (!usable(pos)) continue;
@@ -548,25 +548,25 @@ export const sourceMethods3: any = {
             const adjacent = (exits as any)[dirKey];
             if (!adjacent) continue;
             const dir = Number(dirKey);
-            let bx = creep.pos.x, by = creep.pos.y;
-            if (dir == 1) by = 0;
-            else if (dir == 5) by = 49;
-            else if (dir == 7) bx = 0;
-            else if (dir == 3) bx = 49;
+            let bx = creep.pos.x; let by = creep.pos.y;
+            if (dir === 1) by = 0;
+            else if (dir === 5) by = 49;
+            else if (dir === 7) bx = 0;
+            else if (dir === 3) bx = 49;
             else continue; // describeExits 只有四个正方向
             const border = new RoomPosition(bx, by, roomName);
             const dist = Math.max(Math.abs(bx - hunter.pos.x), Math.abs(by - hunter.pos.y));
-            targets.push({dir:dir, adjacent:adjacent, border:border, dist:dist});
+            targets.push({dir, adjacent, border, dist});
         }
         targets.sort((a: any, b: any) => b.dist - a.dist);
         const result = [];
         for (const t of targets) {
             // 已在本房边界格：直接跨进相邻房；否则先走到这条边的边界格。
-            if (creep.pos.x == t.border.x && creep.pos.y == t.border.y) {
+            if (creep.pos.x === t.border.x && creep.pos.y === t.border.y) {
                 let across;
-                if (t.dir == 1) across = new RoomPosition(creep.pos.x, 49, t.adjacent);
-                else if (t.dir == 5) across = new RoomPosition(creep.pos.x, 0, t.adjacent);
-                else if (t.dir == 7) across = new RoomPosition(49, creep.pos.y, t.adjacent);
+                if (t.dir === 1) across = new RoomPosition(creep.pos.x, 49, t.adjacent);
+                else if (t.dir === 5) across = new RoomPosition(creep.pos.x, 0, t.adjacent);
+                else if (t.dir === 7) across = new RoomPosition(49, creep.pos.y, t.adjacent);
                 else across = new RoomPosition(0, creep.pos.y, t.adjacent);
                 result.push(across);
             }
@@ -579,7 +579,7 @@ export const sourceMethods3: any = {
         const exits = Game.map && Game.map.describeExits ? Game.map.describeExits(roomName) : null;
         if (!exits) return null;
         for (const dir in exits) {
-            if ((exits as any)[dir] == mineRoom) return Number(dir);
+            if ((exits as any)[dir] === mineRoom) return Number(dir);
         }
         return null;
     },
@@ -589,7 +589,7 @@ export const sourceMethods3: any = {
     outerHomeRoom(mineRoom: any) {
         for (const name in Game.flags) {
             const flag = Game.flags[name];
-            if (flag.pos.roomName == mineRoom && name.indexOf("har_") == 0) {
+            if (flag.pos.roomName === mineRoom && name.indexOf("har_") === 0) {
                 const home = flag.memory?.spawnRoom || name.slice(4).split("_")[0];
                 if (home) return home;
             }

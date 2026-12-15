@@ -380,9 +380,9 @@ Creep.prototype.registerStationSources = function (this: any): void {
     const rm = Memory.rooms[head.roomName];
     if (rm && rm[pro.stationName] && rm[pro.stationName][head.id]) {
         const source = rm[pro.stationName][head.id];
-        if (this.spawning) source["spawnTime"] = Game.time;
+        if (this.spawning) source.spawnTime = Game.time;
         // 只在实际内容变化时写回 Memory：清理死爬、首次注册自己。
-        const rmHarList: string[] = source["creeps"] || [];
+        const rmHarList: string[] = source.creeps || [];
         let changed = false;
         const alive: string[] = [];
         for (const id of rmHarList) {
@@ -393,13 +393,13 @@ Creep.prototype.registerStationSources = function (this: any): void {
             alive.push(this.id);
             changed = true;
         }
-        if (changed) source["creeps"] = alive;
+        if (changed) source.creeps = alive;
     }
 };
 
 /** 登记“本 tick 该矿点搬运目标已被占用”（并用 room.used 取代旧的持久认领表）。 */
 Creep.prototype.registerStationSourcesCarryInRoom = function (this: any): void {
-    const room = Game.rooms[this.memory["roomName"]];
+    const room = Game.rooms[this.memory.roomName];
     if (!room) return;
     room.used = room.used || {};
     room.used[this.headTask().id] = true;
@@ -419,7 +419,7 @@ Creep.prototype.registerStationSourcesCarryInRoom = function (this: any): void {
  * 「在岗那只的 ticksToLive ≤ 提前量就派」，接班人会在老那只死前余量 tick 到位。
  * 用户 10-16 定案：6 → 16（所有 energykeeper 的接力再加 10 tick）。
  */
-let KEEPER_SUCCESSION_MARGIN = 16;
+const KEEPER_SUCCESSION_MARGIN = 16;
 const KEEPER_TRAVEL_CAP = 600;
 
 /**
@@ -454,9 +454,9 @@ Creep.prototype.concatStationSources = function (this: any): void {
         // 运力需求仍要留个有上界的值，避免「堵 → pathTime 变大 → 派更多车 → 更堵」。
         const path = pro.getOuterRoadPath(data);
         const cap = path && path.length ? Math.round(path.length * 1.2) : 300;
-        data["pathTime"] = Math.min(travel, cap);
+        data.pathTime = Math.min(travel, cap);
         // 提前量 = 移动时间 + 孵化时间 + 余量；赋值而不是累减。
-        data["spawnTime"] = Game.time - (travel + this.body.length * 3 + KEEPER_SUCCESSION_MARGIN);
+        data.spawnTime = Game.time - (travel + this.body.length * 3 + KEEPER_SUCCESSION_MARGIN);
     }
     this.popTask();
     this.execLastTask();
@@ -477,10 +477,10 @@ Creep.prototype.harvestEnergyOuterKeeper = function (this: any): void {
         return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
     }
     if (task && pro.outerRetreatCheck(task.roomName)) return pro.outerRetreatMove(this, true);
-    if (task.roomName != this.room.name) {
+    if (task.roomName !== this.room.name) {
         // 去程沿缓存路径走（路径方向 source→storage，去程是反向 -1），不脱离路线
         const data = Memory.rooms[task.roomName] && Memory.rooms[task.roomName][pro.stationName]
-            && Memory.rooms[task.roomName][pro.stationName][task["id"]];
+            && Memory.rooms[task.roomName][pro.stationName][task.id];
         if (!pro.moveOuterCarrierOnRoad(this, task, data, -1)
             && !pro.outerTransitHold(this, task.roomName)) this.goTo(task);
         return;
@@ -488,9 +488,9 @@ Creep.prototype.harvestEnergyOuterKeeper = function (this: any): void {
     const hunter = this.pos.findInRange(FIND_HOSTILE_CREEPS, OUTER_KEEPER_FLEE_RANGE)
         .find(pro.outerHostileIsThreat);
     if (hunter && !pro.defenseAllies(this.room).some((c: any) =>
-        c.memory.role == "outerHarvestDefenser" && c.pos.getRangeTo(hunter.pos) <= OUTER_DEFENSE_GUARD_RADIUS)) {
+        c.memory.role === "outerHarvestDefenser" && c.pos.getRangeTo(hunter.pos) <= OUTER_DEFENSE_GUARD_RADIUS)) {
         let fs = this.memory.fleeStep;
-        if (!fs || Game.time - fs.t >= 4 || (this.pos.x == fs.x && this.pos.y == fs.y)) {
+        if (!fs || Game.time - fs.t >= 4 || (this.pos.x === fs.x && this.pos.y === fs.y)) {
             const step = PathFinder.search(this.pos, { pos: hunter.pos, range: OUTER_KEEPER_FLEE_RANGE + 4 },
                 { flee: true, maxRooms: 1 }).path[0];
             if (step) {
@@ -505,10 +505,10 @@ Creep.prototype.harvestEnergyOuterKeeper = function (this: any): void {
         return;
     }
 
-    const source: any = Game.getObjectById(task["id"]);
+    const source: any = Game.getObjectById(task.id);
     const station = Memory.rooms[task.roomName]?.[pro.stationName]?.[task.id];
     if (!station) return; // 可见矿房的站点刚初始化时，等待登记再工作。
-    const container: any = Game.getObjectById(station["container"]);
+    const container: any = Game.getObjectById(station.container);
     if (container && !container.pos.isEqualTo(this)) {
         // Do not issue an exact-tile task when the outgoing keeper still
         // occupies the container. The successor can approach the source
@@ -549,7 +549,7 @@ Creep.prototype.harvestEnergyOuterKeeper = function (this: any): void {
     // 容器也满时溢出直接掉地（所以上面那道闸必须存在）。若容器被占只能站旁边，
     // 则仍手动 transfer 兜底，避免能量滞留 keeper 身上/掉地上。
     if (container && this.store[RESOURCE_ENERGY] > 0) {
-        if (container.hits < container.hitsMax * 0.95 && this.ticksToLive % 3 == 0) {
+        if (container.hits < container.hitsMax * 0.95 && this.ticksToLive % 3 === 0) {
             this.repair(container);
         }
         if (!this.pos.isEqualTo(container)) {
@@ -591,10 +591,10 @@ Creep.prototype.harvestEnergyOuterKeeper = function (this: any): void {
 Creep.prototype.harvestMineralOuterKeeper = function (this: any): void {
     const task = this.headTask();
     if (task && pro.outerRetreatCheck(task.roomName)) return pro.outerRetreatMove(this, false);
-    const mineral: any = Game.getObjectById(task["id"]);
+    const mineral: any = Game.getObjectById(task.id);
     const station = Memory.rooms[task.roomName] && Memory.rooms[task.roomName][StationMineral.stationName];
-    const container: any = station && Game.getObjectById(station["container"]);
-    if (task.roomName != this.room.name) {
+    const container: any = station && Game.getObjectById(station.container);
+    if (task.roomName !== this.room.name) {
         this.goTo(task);
         return;
     }
@@ -616,7 +616,7 @@ Creep.prototype.harvestMineralOuterKeeper = function (this: any): void {
             this.repair(container);
         }
     }
-    if (this.ticksToLive % 17 == 0 && this.ticksToLive > 40 && container
+    if (this.ticksToLive % 17 === 0 && this.ticksToLive > 40 && container
         && container.store.getFreeCapacity() > 50) {
         // 容器没空位就不捡（捡了卸不下，200 容量的爬会被自己拿的东西塞死，
         // harvest ERR_FULL + repair 空操作 = 卡到老死）。搬运爬会来清出空间。
@@ -659,8 +659,8 @@ Creep.prototype.harvestMineralOuterCarry = function (this: any): void {
     if (task && pro.outerRetreatCheck(task.roomName)) return pro.outerRetreatMove(this, false);
     const rm = Memory.rooms[task.roomName];
     const data = rm && rm[StationMineral.stationName];
-    const resType = data && data["resType"];
-    const container: any = data && Game.getObjectById(data["container"]);
+    const resType = data && data.resType;
+    const container: any = data && Game.getObjectById(data.container);
     // 记录被清 / 容器没了 → 回主房回收，不留闲爬
     if (!data || !resType || !container) {
         return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
@@ -690,7 +690,7 @@ Creep.prototype.harvestMineralOuterCarry = function (this: any): void {
     }
     const cap = this.store.getCapacity(resType) || this.store.getCapacity();
     const storedH = container.store[resType] || 0;
-    const mineral: any = Game.getObjectById(data["id"]);
+    const mineral: any = Game.getObjectById(data.id);
     const mining = mineral && mineral.mineralAmount > 0;
     // 攒够一趟就搬；矿已采空则把尾量清回来，避免永远留在外矿
     if (storedH > 0 && (storedH >= cap * 0.8 || !mining)) {
@@ -721,20 +721,20 @@ Creep.prototype.buildOuterMineralContainer = function (this: any): void {
     if (task && pro.outerRetreatCheck(task.roomName)) return pro.outerRetreatMove(this, false);
     const rm = Memory.rooms[task.roomName];
     const data = rm && rm[StationMineral.stationName];
-    const container: any = data && Game.getObjectById(data["container"]);
+    const container: any = data && Game.getObjectById(data.container);
     if (!data || container) {
         return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
     }
-    const site: any = (data["containerSite"] && Game.getObjectById(data["containerSite"]))
+    const site: any = (data.containerSite && Game.getObjectById(data.containerSite))
         || Game.getObjectById(task.id);
     if (!site) {
         return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
     }
-    if (this.store[RESOURCE_ENERGY] == 0) {
+    if (this.store[RESOURCE_ENERGY] === 0) {
         const home = Game.rooms[task.homeRoom];
         const storage = home && home.storage;
         // 主房也没能量就原地等，别空跑去取
-        if (!storage || storage.store[RESOURCE_ENERGY] == 0) return;
+        if (!storage || storage.store[RESOURCE_ENERGY] === 0) return;
         this.addTask(UtilsTask.task(storage, "carryRes", undefined, { resType: RESOURCE_ENERGY }));
         return this.execLastTask();
     }
@@ -757,7 +757,7 @@ function getKeeperConstructionSites(room: any): any[] | undefined {
     }
     if (keeperEmptyConstructionRooms[room.name]) return undefined;
     const sites = room.constructionSite;
-    if (!sites || sites.length == 0) {
+    if (!sites || sites.length === 0) {
         keeperEmptyConstructionRooms[room.name] = true;
         return undefined;
     }
@@ -818,13 +818,13 @@ function keeperNearestSite(room: any, pos: any): any {
  */
 Creep.prototype.harvestEnergyKeeper = function (this: any): void {
     const task = this.headTask();
-    if (task.roomName != this.room.name) {
+    if (task.roomName !== this.room.name) {
         this.goTo(task);
         return;
     }
     const station = Memory.rooms[task.roomName]?.[pro.stationName]?.[task.id];
     if (!station) return;
-    const container: any = Game.getObjectById(station["container"]);
+    const container: any = Game.getObjectById(station.container);
     if (container && !container.pos.isEqualTo(this)) {
         const occupied = container.pos.lookFor(LOOK_CREEPS).length > 0
             || container.pos.lookFor(LOOK_POWER_CREEPS).length > 0;
@@ -849,14 +849,14 @@ Creep.prototype.harvestEnergyKeeper = function (this: any): void {
     // link2 只有双 link 房才有。只在两种情况需要：主 link 缺失，或主 link 满（==800）
     // 且比 link2 多 —— 主 link 不满时查了也是白查。
     let link2: any;
-    if (!link || link.store[RESOURCE_ENERGY] == 800) {
-        link2 = station["link2"] ? Game.getObjectById(station["link2"]) : undefined;
+    if (!link || link.store[RESOURCE_ENERGY] === 800) {
+        link2 = station.link2 ? Game.getObjectById(station.link2) : undefined;
     }
     if (!link && link2) link = link2;
     if (link && link2 && (link.store.getUsedCapacity(RESOURCE_ENERGY) > link2.store.getUsedCapacity(RESOURCE_ENERGY))
-        && link.store[RESOURCE_ENERGY] == 800) link = link2;
+        && link.store[RESOURCE_ENERGY] === 800) link = link2;
     const freeEnergyCapacity = this.store.getFreeCapacity(RESOURCE_ENERGY);
-    const notLinkFull = link && link.store[RESOURCE_ENERGY] != 800;
+    const notLinkFull = link && link.store[RESOURCE_ENERGY] !== 800;
     // 引擎 harvest 满载时仍会先把产量加进 store，再把超出容量那部分 drop 到爬脚下；
     // keeper 站在 container 上，落点就是容器格。所以不能因为自身/容器/link 满就
     // 停止 harvest，否则源里的能量永远采不完（用户 2026-11-30）。
@@ -869,15 +869,15 @@ Creep.prototype.harvestEnergyKeeper = function (this: any): void {
             harvested = true;
         }
     }
-    if (this.ticksToLive % 3 == 0 || freeEnergyCapacity <= 0) {
+    if (this.ticksToLive % 3 === 0 || freeEnergyCapacity <= 0) {
         const nearFull = freeEnergyCapacity < this.getPartCnt(WORK) * 2;
         // 让采集优先，维护留到本 tick 没有可采能量时再做。
         if (nearFull && !harvested) {
             // 工地扫描按 9 tick 节流（附近工地几乎不变），避免每 tick filter 全房工地
-            if (this.ticksToLive % 9 == 0 || !this.memory.keeperCsId) {
+            if (this.ticksToLive % 9 === 0 || !this.memory.keeperCsId) {
                 const cs = keeperNearestSite(this.room, this.pos);
                 const csId = cs ? cs.id : undefined;
-                if (this.memory.keeperCsId != csId) this.memory.keeperCsId = csId;
+                if (this.memory.keeperCsId !== csId) this.memory.keeperCsId = csId;
             }
             const constructionSite: any = this.memory.keeperCsId ? Game.getObjectById(this.memory.keeperCsId) : undefined;
             if (constructionSite) {
@@ -910,8 +910,8 @@ Creep.prototype.harvestEnergyKeeper = function (this: any): void {
             if (!notLinkFull) this.transfer(container, RESOURCE_ENERGY);
         }
     }
-    const dontPullMe = this.ticksToLive % 40 != 0;
-    if (this.memory.dontPullMe != dontPullMe) this.memory.dontPullMe = dontPullMe;
+    const dontPullMe = this.ticksToLive % 40 !== 0;
+    if (this.memory.dontPullMe !== dontPullMe) this.memory.dontPullMe = dontPullMe;
 };
 
 /**
@@ -927,7 +927,7 @@ Creep.prototype.harvestEnergy = function (this: any): void {
     // 主房有 storage（高等级）：该源已有活 keeper 时 worker 顶替挖矿结束，
     // 交还任务让出容器格，否则 worker 占容器格会卡死 keeper（E53S21 复现）。
     if (this.mainRoom().storage
-        && station && station["creeps"] && station["creeps"].some((id: string) => {
+        && station && station.creeps && station.creeps.some((id: string) => {
             const c = Game.getObjectById(id as any);
             return c && (c as any).ticksToLive;
         })) {
@@ -936,12 +936,12 @@ Creep.prototype.harvestEnergy = function (this: any): void {
     }
     // 空手：优先取能量，不随便挖源 —— 先取源旁容器，storage 健康再取 storage；
     // 只有仓库确实没能量才挖源（最后兜底）。
-    if (this.store[RESOURCE_ENERGY] == 0) {
+    if (this.store[RESOURCE_ENERGY] === 0) {
         const container: any = station && Game.getObjectById(station.container);
         if (container && container.store[RESOURCE_ENERGY] > 0) {
             if (this.pos.isNearTo(container)) {
                 const amount = Math.min(container.store[RESOURCE_ENERGY], this.store.getFreeCapacity(RESOURCE_ENERGY));
-                if (this.withdraw(container, RESOURCE_ENERGY, amount) == OK) this.popTask();
+                if (this.withdraw(container, RESOURCE_ENERGY, amount) === OK) this.popTask();
             } else {
                 this.moveTo(container, { reusePath: 15 });
             }
@@ -951,7 +951,7 @@ Creep.prototype.harvestEnergy = function (this: any): void {
         if (storage && storage.store[RESOURCE_ENERGY] > 10000) { // storage 健康才取，避免抽干
             if (this.pos.isNearTo(storage)) {
                 const amount = Math.min(storage.store[RESOURCE_ENERGY], this.store.getFreeCapacity(RESOURCE_ENERGY));
-                if (this.withdraw(storage, RESOURCE_ENERGY, amount) == OK) this.popTask();
+                if (this.withdraw(storage, RESOURCE_ENERGY, amount) === OK) this.popTask();
             } else {
                 this.moveTo(storage, { reusePath: 15 });
             }
@@ -967,20 +967,20 @@ Creep.prototype.harvestEnergy = function (this: any): void {
         if (container && this.pos.isNearTo(container) && this.room.creeps("carrier", false).length > 0
             && !(global.StationHive && StationHive.HiveNeedToFill(this.room))) {
             const code = this.transfer(container, RESOURCE_ENERGY);
-            if (code == ERR_FULL || this.store[RESOURCE_ENERGY] == 0) this.popTask();
+            if (code === ERR_FULL || this.store[RESOURCE_ENERGY] === 0) this.popTask();
             return;
         }
         this.popTask();
     }
-    if (task.roomName != this.room.name) {
+    if (task.roomName !== this.room.name) {
         this.goTo(task);
     } else {
-        const source: any = Game.getObjectById(task["id"]);
+        const source: any = Game.getObjectById(task.id);
         if (source && !source.pos.isNearTo(this)) {
             this.addTaskAndExec(UtilsTask.task(source, "goToNearPop"));
             return;
         }
-        if (!source || source.energy == 0) {
+        if (!source || source.energy === 0) {
             this.popTask();
             return;
         }
@@ -994,7 +994,7 @@ Creep.prototype.harvestEnergy = function (this: any): void {
             this.transfer(storage, RESOURCE_ENERGY);
         }
     }
-    if (this.ticksToLive % 4 == 0) {
+    if (this.ticksToLive % 4 === 0) {
         const dropEnergy = this.pos.lookFor(LOOK_ENERGY).head();
         if (dropEnergy) this.pickup(dropEnergy);
         const tombstone = this.pos.lookFor(LOOK_TOMBSTONES).head();
@@ -1018,7 +1018,7 @@ Creep.prototype.outerOccupy = function (this: any): void {
     if (!Memory.contestRooms || !Memory.contestRooms[task.roomName]) {
         return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
     }
-    if (task.roomName != this.room.name) {
+    if (task.roomName !== this.room.name) {
         this.moveTo(new RoomPosition(25, 25, task.roomName), { range: 18 });
         return;
     }
@@ -1033,12 +1033,12 @@ Creep.prototype.outerOccupy = function (this: any): void {
         const target = armed.length ? this.pos.findClosestByRange(armed)
             : (reserver || this.pos.findClosestByRange(targets));
         const code = this.attack(target);
-        if (code == ERR_NOT_IN_RANGE) this.moveTo(target, { range: 1 });
-        else if (code != OK && code != ERR_NO_BODYPART && this.hits < this.hitsMax && this.getActiveBodyparts(HEAL)) this.heal(this);
+        if (code === ERR_NOT_IN_RANGE) this.moveTo(target, { range: 1 });
+        else if (code !== OK && code !== ERR_NO_BODYPART && this.hits < this.hitsMax && this.getActiveBodyparts(HEAL)) this.heal(this);
         return;
     }
     const controller = this.room.controller;
-    if (controller && controller.reservation && controller.reservation.username != WHO_AM_I) {
+    if (controller && controller.reservation && controller.reservation.username !== WHO_AM_I) {
         // 没有 CLAIM 帮不上忙，驻守等 reserver 磨掉。
         delete this.memory.occupyClearSince;
         return this.moveTo(controller, { range: 3 });
@@ -1058,20 +1058,20 @@ Creep.prototype.reserveOuterHar = function (this: any): void {
         // 用房间对象时 outerRetreatCheck 会**就地观测**并写入威胁记忆；原来传字符串
         // 只读旧记忆 —— 经济被占矿闸停掉后没人观测，reserver 会带着过期状态直接
         // 走进有武装防守爬的房间。
-        const probe = this.room && this.room.name == task.roomName ? this.room : task.roomName;
+        const probe = this.room && this.room.name === task.roomName ? this.room : task.roomName;
         if (pro.outerRetreatCheck(probe)) return pro.outerRetreatMove(this, false);
         // 占矿期对方武装未清：在房外等待，由 occupier 先打。
         const occ = Memory.rooms && Memory.rooms[task.roomName] && Memory.rooms[task.roomName].outerOccupied;
         if (occ && occ.armed && Game.time - occ.at <= 500) return pro.outerRetreatMove(this, false);
     }
-    if (task && task.roomName != this.room.name) {
+    if (task && task.roomName !== this.room.name) {
         this.goTo(task); // reserver 目标是控制器，不走矿区道路
     } else {
         const controller: any = this.headTaskObj();
         const stand = controller && pro.reserveOuterHarStandPos(this, controller);
-        if (controller && controller.reservation && controller.reservation.username != WHO_AM_I) {
+        if (controller && controller.reservation && controller.reservation.username !== WHO_AM_I) {
             const code = this.attackController(controller);
-            if (code == ERR_NOT_IN_RANGE) {
+            if (code === ERR_NOT_IN_RANGE) {
                 if (stand) this.moveTo(stand, { range: 0, reusePath: 10 });
                 else this.moveTo(controller);
             } else if (stand && !this.pos.isEqualTo(stand)) {
@@ -1079,7 +1079,7 @@ Creep.prototype.reserveOuterHar = function (this: any): void {
             }
         } else if (controller) {
             const code = this.reserveController(controller);
-            if (code == ERR_NOT_IN_RANGE) {
+            if (code === ERR_NOT_IN_RANGE) {
                 if (stand) this.moveTo(stand, { range: 0, reusePath: 10 });
                 else this.moveTo(controller);
             } else if (stand && !this.pos.isEqualTo(stand)) {
@@ -1088,7 +1088,7 @@ Creep.prototype.reserveOuterHar = function (this: any): void {
             }
         }
     }
-    this.memory.dontPullMe = this.ticksToLive % 3 != 0; // 给爬让路
+    this.memory.dontPullMe = this.ticksToLive % 3 !== 0; // 给爬让路
 };
 
 /** 登记外矿搬运爬（只在内容变化时写回，避免 Memory 每 tick 全量序列化）。 */
@@ -1097,7 +1097,7 @@ Creep.prototype.registerStationSourcesCarryOutRoom = function (this: any): void 
     const rm = Memory.rooms[headTask.roomName];
     if (rm && rm[pro.stationName] && rm[pro.stationName][headTask.id]) {
         const source = rm[pro.stationName][headTask.id];
-        const rmHarList: string[] = source["carryCreeps"] || [];
+        const rmHarList: string[] = source.carryCreeps || [];
         // 原来每 tick 无条件重写整个数组，满编 carrier 会让 Memory 持续脏，
         // 而整份 Memory 每 tick 都要序列化一次；与 registerStationSources 对齐。
         let changed = false;
@@ -1110,7 +1110,7 @@ Creep.prototype.registerStationSourcesCarryOutRoom = function (this: any): void 
             alive.push(this.id);
             changed = true;
         }
-        if (changed) source["carryCreeps"] = alive;
+        if (changed) source.carryCreeps = alive;
     }
 };
 
@@ -1128,7 +1128,7 @@ Creep.prototype.coreBuster = function (this: any): void {
     // 跨过房间边界后会被攻击段的同目标 moveTo 复用，边界上 idx 错位导致爬原地不动，
     // 再被过路爬的对穿来回搬运（实测 W33N55(0,24)↔W34N55(49,24) 边界上每 15 tick
     // 振荡一次，40 分钟没前进一格）。行军只负责进房间，目标取房间中心。
-    if (task.roomName != this.room.name) {
+    if (task.roomName !== this.room.name) {
         this.moveTo(new RoomPosition(25, 25, task.roomName), { range: 20 });
         return;
     }
@@ -1136,7 +1136,7 @@ Creep.prototype.coreBuster = function (this: any): void {
     // 旧顺序会把它当成「core 没了」直接回收 —— 跨房拆核队永远到不了。
     let core: any = task.id ? Game.getObjectById(task.id) : undefined;
     if (!core) {
-        core = this.room.find(FIND_STRUCTURES).find((e: any) => e.structureType == STRUCTURE_INVADER_CORE);
+        core = this.room.find(FIND_STRUCTURES).find((e: any) => e.structureType === STRUCTURE_INVADER_CORE);
         if (core) task.id = core.id;
     }
     if (!core) {
@@ -1144,7 +1144,7 @@ Creep.prototype.coreBuster = function (this: any): void {
     }
     // 压在 core 上的外方 rampart（core 自带护盾）必须先拆。
     const barrier = core.pos.lookFor(LOOK_STRUCTURES)
-        .filter((e: any) => e.structureType == STRUCTURE_RAMPART && !e.my).head();
+        .filter((e: any) => e.structureType === STRUCTURE_RAMPART && !e.my).head();
     const target: any = (barrier && barrier.hits > 0) ? barrier : core;
     // 引擎意图优先级：attack 的冲突表包含 heal/rangedHeal，同 tick 有 heal 时 attack
     // 不会执行；只有 RANGED_ATTACK 与 heal 不冲突。近战体型必须先 attack，自愈只能
@@ -1154,14 +1154,14 @@ Creep.prototype.coreBuster = function (this: any): void {
     // ranged 体型在 range 3 就能输出；跨房边界时 attack/rangedAttack 返回的是
     // -7 (ERR_INVALID_TARGET) 而不是 -2，所以只要攻击没真正生效就继续向 core 移动。
     const ret = ranged ? this.rangedAttack(target) : this.attack(target);
-    if (ret == ERR_INVALID_TARGET && !barrier && core.ticksToDeploy > 0) {
+    if (ret === ERR_INVALID_TARGET && !barrier && core.ticksToDeploy > 0) {
         // core 还在无敌期（未部署，攻击恒 -7）：与其站到 ttl 耗尽，不如现在回收，
         // spawnCoreBuster 会在破防临近时重新派队。
         return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
     }
-    if (!ranged && ret != OK && ret != ERR_NO_BODYPART
+    if (!ranged && ret !== OK && ret !== ERR_NO_BODYPART
         && this.hits < this.hitsMax && this.getActiveBodyparts(HEAL) > 0) this.heal(this);
-    if (ret != OK && ret != ERR_NO_BODYPART) this.moveTo(target, { range: ranged ? 3 : 1 });
+    if (ret !== OK && ret !== ERR_NO_BODYPART) this.moveTo(target, { range: ranged ? 3 : 1 });
 };
 
 /**
@@ -1232,7 +1232,7 @@ Creep.prototype.outerDefense = function (this: any): void {
         delete this.memory.targetId;
         return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
     }
-    if (task.roomName != this.room.name) {
+    if (task.roomName !== this.room.name) {
         // 行军：沿**外矿路线**一格一格走到矿区。不能把「目标房里的坐标」直接交给
         // moveTo —— 引擎判定跨房目标的距离只用房内格差，实测 W33N55(8,37) 到
         // (25,25,W34N55) 的 getRangeTo 返回 17，于是 moveTo(...,{range:20}) 让出兵房
@@ -1268,7 +1268,7 @@ Creep.prototype.outerDefense = function (this: any): void {
     let hostileCreeps = pro.defenseHostiles(this.room).filter((e: any) => {
         // 带攻击部件的 Invader 全房可打；只剩 heal-only Invader 视为安全，不追奶妈。
         if (!pro.outerHostileIsThreat(e)) return false;
-        if (e.owner && e.owner.username == "Invader") return true;
+        if (e.owner && e.owner.username === "Invader") return true;
         return allLairsCached(this).some((l: any) => e.pos.getRangeTo(l.pos) <= OUTER_DEFENSE_GUARD_RADIUS)
             || alliesCached(this).some((c: any) => c.pos.getRangeTo(e.pos) <= OUTER_DEFENSE_HELP_RADIUS);
     });
@@ -1279,11 +1279,11 @@ Creep.prototype.outerDefense = function (this: any): void {
         hostileCreeps = hostileCreeps.filter((h: any) => {
             if (myGroup === undefined) return true;
             const hg = pro.hostileDefenseGroup(this.room, allLairsCached(this), h);
-            if (hg === undefined || hg == myGroup) return true;
+            if (hg === undefined || hg === myGroup) return true;
             let ownerNear = Infinity;
             alliesCached(this).forEach((c: any) => {
-                if (c === this || c.memory.role != "outerHarvestDefenser") return;
-                if (c.memory.defenseGroup != hg) return;
+                if (c === this || c.memory.role !== "outerHarvestDefenser") return;
+                if (c.memory.defenseGroup !== hg) return;
                 const r = c.pos.getRangeTo(h.pos);
                 if (r < ownerNear) ownerNear = r;
             });
@@ -1295,8 +1295,8 @@ Creep.prototype.outerDefense = function (this: any): void {
         // 只有距目标最近的防守爬出手；已接战者不参与竞争，但邻近目标由同一只兼顾。
         hostileCreeps = hostileCreeps.filter((h: any) => {
             const d = this.pos.getRangeTo(h.pos);
-            return alliesCached(this).every((c: any) => c === this || c.memory.role != "outerHarvestDefenser"
-                || (c.memory.targetId && c.memory.targetId != h.id
+            return alliesCached(this).every((c: any) => c === this || c.memory.role !== "outerHarvestDefenser"
+                || (c.memory.targetId && c.memory.targetId !== h.id
                     && c.pos.getRangeTo(h.pos) > OUTER_DEFENSE_ENGAGE_SPREAD)
                 || c.pos.getRangeTo(h.pos) >= d);
         });
@@ -1315,7 +1315,7 @@ Creep.prototype.outerDefense = function (this: any): void {
         } else {
             pick = this.pos.findClosestByRange(hostileCreeps);
         }
-        if (pick && (!target || target.id != pick.id)) {
+        if (pick && (!target || target.id !== pick.id)) {
             target = pick;
             this.memory.targetId = pick.id;
         }
@@ -1335,14 +1335,14 @@ Creep.prototype.outerDefense = function (this: any): void {
     // 治疗每 tick 都要做，不能放进「没有敌人」的分支里（旧写法只要有目标就 return，
     // 而那个目标经常是打不动的 invaderCore ⇒ 治疗分支永远执行不到，矿工被磨死）。
     // 先救 3 格内掉血比例最高的己方爬（贴身用 heal 效率更高），没有伤员才自愈。
-    let hurt = this.pos.findInRange(FIND_MY_CREEPS, 3, { filter: (e: any) => e.hits < e.hitsMax });
+    const hurt = this.pos.findInRange(FIND_MY_CREEPS, 3, { filter: (e: any) => e.hits < e.hitsMax });
     let healingAlly = false;
     if (!meleeStrike) {
         if (hurt.length) {
             hurt.sort((a: any, b: any) => a.hits / a.hitsMax - b.hits / b.hitsMax);
             const ally = hurt[0];
             const code = this.pos.getRangeTo(ally) <= 1 ? this.heal(ally) : this.rangedHeal(ally);
-            if (code == ERR_NOT_IN_RANGE) pro.defenseStep(this, ally, 1);
+            if (code === ERR_NOT_IN_RANGE) pro.defenseStep(this, ally, 1);
             healingAlly = true;
         } else if (this.hits < this.hitsMax) {
             this.heal(this);
@@ -1361,7 +1361,7 @@ Creep.prototype.outerDefense = function (this: any): void {
             //   · invader / 玩家爬会追，退了照样贴上来，不如站着对拼；
             //   · keeper 贴身 10A×30+10RA×10 = 400/发；range 4 = 10、≥5 = 0。
             // 对拼账用自己实际部件算：总伤害 ≥ 输出+自愈 就赢不了 → 退 4 格自愈等队友。
-            const keeper = !!(em.owner && em.owner.username == "Source Keeper");
+            const keeper = !!(em.owner && em.owner.username === "Source Keeper");
             const ours = 30 * this.getPartCnt(ATTACK) + 12 * this.getPartCnt(HEAL);
             let incoming = 0;
             pro.defenseHostiles(this.room).forEach((c: any) => {
@@ -1386,19 +1386,19 @@ Creep.prototype.outerDefense = function (this: any): void {
             const ret = this.attack(em);
             // 贴身命中后原地攻击、不再朝目标格移动（否则双方一起迈步会互换位置，
             // 命中节奏被打断，用户 2026-11-26）。
-            if (ret == OK) return;
-            if (ret != ERR_NO_BODYPART) pro.defenseStep(this, em, 1);
+            if (ret === OK) return;
+            if (ret !== ERR_NO_BODYPART) pro.defenseStep(this, em, 1);
             return;
         }
         const ret = this.rangedAttack(em);
-        if (ret != OK && ret != ERR_NO_BODYPART) pro.defenseStep(this, em, 3);
+        if (ret !== OK && ret !== ERR_NO_BODYPART) pro.defenseStep(this, em, 3);
         // Overmind hydralisk 语义：血 <90% 就风筝后撤一格（保持 3~4 格对射）；
         // 单 keeper 时贴近近战队友当奶妈。
         if (this.hits < this.hitsMax * 0.9) {
             // 风筝后撤：PathFinder 绝不能每 tick 跑（实测交战期单项 13.72 CPU/tick，
             // 热点就是每 tick 重算 flee 搜索）。只缓存选到的单步，到达或 4 tick 后再算。
             let fs = this.memory.fleeStep;
-            if (!fs || Game.time - fs.t >= 4 || (this.pos.x == fs.x && this.pos.y == fs.y)) {
+            if (!fs || Game.time - fs.t >= 4 || (this.pos.x === fs.x && this.pos.y === fs.y)) {
                 const step = PathFinder.search(this.pos, { pos: em.pos, range: 5 }, { flee: true, maxRooms: 1 }).path[0];
                 if (step) {
                     fs = this.memory.fleeStep = { x: step.x, y: step.y, t: Game.time };
@@ -1408,9 +1408,9 @@ Creep.prototype.outerDefense = function (this: any): void {
                 }
             }
             if (fs) this.moveTo(new RoomPosition(fs.x, fs.y, this.room.name));
-        } else if (pro.defenseHostiles(this.room).filter((h: any) => pro.outerHostileIsThreat(h)).length == 1) {
+        } else if (pro.defenseHostiles(this.room).filter((h: any) => pro.outerHostileIsThreat(h)).length === 1) {
             const reaper = pro.defenseAllies(this.room).filter((c: any) =>
-                c.memory.role == "outerHarvestDefenser" && c != this && c.memory.targetId)[0];
+                c.memory.role === "outerHarvestDefenser" && c !== this && c.memory.targetId)[0];
             if (reaper && reaper.hits < reaper.hitsMax && this.pos.getRangeTo(reaper) <= 3) {
                 this.rangedHeal(reaper);
             } else if (reaper && this.pos.getRangeTo(reaper) > 3) {
@@ -1433,7 +1433,7 @@ Creep.prototype.outerDefense = function (this: any): void {
         // 「最近的爬」把它钉住。同组多只按名字序错开驻守距离（1/2/3），避免对穿。
         let standRange = 1;
         const mates = pro.defenseAllies(this.room)
-            .filter((c: any) => c.memory.role == "outerHarvestDefenser"
+            .filter((c: any) => c.memory.role === "outerHarvestDefenser"
                 && c.memory.defenseGroup === this.memory.defenseGroup)
             .map((c: any) => c.name).sort();
         if (mates.length >= 2) {
@@ -1503,7 +1503,7 @@ Creep.prototype.registerStationSourcesDefenseOutRoom = function (this: any): voi
     const rm = Memory.rooms[head.roomName];
     if (rm && rm[pro.stationName] && rm[pro.stationName][head.id]) {
         const source = rm[pro.stationName][head.id];
-        const rmHarList: string[] = source["defenseCreeps"] || [];
+        const rmHarList: string[] = source.defenseCreeps || [];
         let changed = false;
         const alive: string[] = [];
         for (const id of rmHarList) {
@@ -1514,7 +1514,7 @@ Creep.prototype.registerStationSourcesDefenseOutRoom = function (this: any): voi
             alive.push(this.id);
             changed = true;
         }
-        if (changed) source["defenseCreeps"] = alive;
+        if (changed) source.defenseCreeps = alive;
     }
 };
 
@@ -1546,7 +1546,7 @@ Creep.prototype.harvestEnergyOuterCarryRoadBuilder = function (this: any): void 
     let target: any = this.lastTaskObj();
     // Migrate an active legacy edge-link task in place. Preserve its task stack,
     // payload, and cached-path index; only restore the source-to-storage endpoint.
-    if ((target && target.structureType == STRUCTURE_LINK)
+    if ((target && target.structureType === STRUCTURE_LINK)
         || (!target && task && task.roadDir !== -1 && task.roomName === this.memory?.roomName)) {
         const home = this.mainRoom();
         if (!home || !home.storage) return;
@@ -1587,7 +1587,7 @@ Creep.prototype.harvestEnergyOuterCarryRoadBuilder = function (this: any): void 
     const canBuild = this.getPartCnt(WORK) > 0 && this.getActiveBodyparts(WORK) > 0;
     // 修路把能量修光时不能空手往主房走：掉头回该矿点容器补能，补到后再回程继续修。
     // 只有已经在回矿方向的任务（roadDir=-1）才放行，避免每 tick 重建任务。
-    if (task.keepBuilding && data && this.store[RESOURCE_ENERGY] === 0 && task.roadDir != -1) {
+    if (task.keepBuilding && data && this.store[RESOURCE_ENERGY] === 0 && task.roadDir !== -1) {
         const nextTarget = pro.getOuterMineTarget(data);
         if (nextTarget) {
             this.popTask();
@@ -1642,14 +1642,14 @@ Creep.prototype.harvestEnergyOuterCarryRoadBuilder = function (this: any): void 
     // 就这样趴在 storage 附近不动，看起来像堵车。只有拿不到矿区信息时才允许清任务。
     const noRoute = !data;
     if ((this.room.name === (target.pos?.roomName || task.roomName) && this.pos.isNearTo(target))
-        || (this.store[RESOURCE_ENERGY] == 0 && noRoute)) {
+        || (this.store[RESOURCE_ENERGY] === 0 && noRoute)) {
         if (target && target.store && this.store[RESOURCE_ENERGY] > 0) this.transfer(target, RESOURCE_ENERGY);
         // 空手到达矿区容器：先补能再生成回程任务。withdraw 的 store 更新可能在本
         // tick 末才体现，所以用 refilled 记住本次成功。
         let refilled = false;
-        if (data && data.container && target && target.id == data.container
+        if (data && data.container && target && target.id === data.container
             && this.store[RESOURCE_ENERGY] <= 0 && target.store && target.store[RESOURCE_ENERGY] > 0) {
-            if (this.withdraw(target, RESOURCE_ENERGY) == OK) refilled = true;
+            if (this.withdraw(target, RESOURCE_ENERGY) === OK) refilled = true;
         }
         this.popTask();
         if (task.keepBuilding && (this.store[RESOURCE_ENERGY] > 0 || refilled) && data) {
@@ -1657,11 +1657,11 @@ Creep.prototype.harvestEnergyOuterCarryRoadBuilder = function (this: any): void 
             complete = pro.outerRoadComplete(data, true);
             if (!complete) {
                 const backHome = this.mainRoom();
-                const nextTarget = task.roadDir == 1 ? pro.getOuterMineTarget(data)
+                const nextTarget = task.roadDir === 1 ? pro.getOuterMineTarget(data)
                     : pro.outerCarryDropOff(backHome);
                 const ops = {
                     mineRoom: task.mineRoom, stationId: task.stationId, keepBuilding: true,
-                    roadDir: task.roadDir == 1 ? -1 : 1,
+                    roadDir: task.roadDir === 1 ? -1 : 1,
                 };
                 if (nextTarget && nextTarget.pos) {
                     this.addTask(UtilsTask.task(nextTarget, "harvestEnergyOuterCarryRoadBuilder", undefined, ops));
@@ -1680,7 +1680,7 @@ Creep.prototype.harvestEnergyOuterCarryRoadBuilder = function (this: any): void 
     }
     // 旧任务没有 roadDir 时曾使 pathIndex += undefined 变成 NaN。外矿路径由
     // source 指向 storage，默认正向即可兼容历史任务并保持路线唯一。
-    const roadDir = task.roadDir == -1 ? -1 : 1;
+    const roadDir = task.roadDir === -1 ? -1 : 1;
     task.roadDir = roadDir;
     // 规划路径：固定路线修路，路点索引增量推进（O(1)，不每 tick 全路径扫描）
     const roadPath = data && pro.getOuterRoadPath(data);
@@ -1690,11 +1690,11 @@ Creep.prototype.harvestEnergyOuterCarryRoadBuilder = function (this: any): void 
         // cached step immediately, otherwise it can repeatedly select the
         // border as its own movement target and never enter the next tile.
         const borderIndex = this.pos.isBorder() ? pro.nextRoadPathIndex(roadPath, this.pos) : undefined;
-        if (this.pos.isBorder() && borderIndex.dist == 0) {
+        if (this.pos.isBorder() && borderIndex.dist === 0) {
             const nextIndex = borderIndex.index + roadDir;
             if (nextIndex >= 0 && nextIndex < roadPath.length) task.pathIndex = nextIndex;
             const borderCode = pro.stepFromOuterRoadPoint(this, roadPath, borderIndex.index, roadDir);
-            if (borderCode != ERR_NO_PATH) return;
+            if (borderCode !== ERR_NO_PATH) return;
         }
         // A road builder must finish the nearest existing road site before
         // continuing along the route. This prevents a single carrier from
@@ -1712,14 +1712,14 @@ Creep.prototype.harvestEnergyOuterCarryRoadBuilder = function (this: any): void 
             return;
         }
         let pathIndex = task.pathIndex;
-        if (pathIndex == undefined) pathIndex = roadDir == 1 ? 0 : roadPath.length - 1;
+        if (pathIndex === undefined) pathIndex = roadDir === 1 ? 0 : roadPath.length - 1;
         let wp = roadPath[Math.max(0, Math.min(pathIndex, roadPath.length - 1))];
-        const dist = wp.roomName == this.pos.roomName
+        const dist = wp.roomName === this.pos.roomName
             ? Math.max(Math.abs(wp.x - this.pos.x), Math.abs(wp.y - this.pos.y)) : 999;
         if (dist > 1) {
             // 偏离路径（或路径刚重算）：重新定位到最近路点
             pathIndex = pro.nextRoadPathIndex(roadPath, this.pos).index;
-        } else if (dist == 0) {
+        } else if (dist === 0) {
             pathIndex += roadDir; // 到达当前路点，前进
         } else if (pro.outerRoadPointOccupied(this, wp)) {
             // 站在路点旁边、而路点被别的爬长期占着（keeper 站容器格是常态，容器格又
@@ -1735,7 +1735,7 @@ Creep.prototype.harvestEnergyOuterCarryRoadBuilder = function (this: any): void 
         // 走路的爬不许被派到「自己脚下」当路点：moveToOuterRoadPoint 见到 range 0
         // 会直接 return OK（那是给终点用的），一旦落在行进中段，这一 tick 一次
         // moveTo 都不发 ⇒ 从交通系统消失，单格宽的路直接死锁（E57S29 实测 13+ tick）。
-        if (wp.roomName == this.pos.roomName && wp.x == this.pos.x && wp.y == this.pos.y) {
+        if (wp.roomName === this.pos.roomName && wp.x === this.pos.x && wp.y === this.pos.y) {
             const ahead = pathIndex + roadDir;
             if (ahead >= 0 && ahead < roadPath.length) {
                 pathIndex = ahead;
@@ -1749,13 +1749,13 @@ Creep.prototype.harvestEnergyOuterCarryRoadBuilder = function (this: any): void 
         // 格子铺路，否则会消耗全局 construction site 配额。
         const onRoadPath = [pathIndex - 1, pathIndex, pathIndex + 1].some(i => {
             const p = roadPath[i];
-            return p && p.roomName == this.pos.roomName && p.x == this.pos.x && p.y == this.pos.y;
+            return p && p.roomName === this.pos.roomName && p.x === this.pos.x && p.y === this.pos.y;
         });
         if (canBuild && onRoadPath && !this.pos.isBorder()
             && !pro.outerRoadContainerTile(this.room, this.pos.x, this.pos.y)) {
             const structures = this.pos.lookFor(LOOK_STRUCTURES);
             if (pro.outerRoadCanShareTile(structures)) {
-                const road: any = structures.find((e: any) => e.structureType == STRUCTURE_ROAD);
+                const road: any = structures.find((e: any) => e.structureType === STRUCTURE_ROAD);
                 if (road) {
                     if (road.hits < road.hitsMax / 10 * 9) {
                         this.$repair(road);
@@ -1765,11 +1765,11 @@ Creep.prototype.harvestEnergyOuterCarryRoadBuilder = function (this: any): void 
                         // 防止烂到消失后再花一整趟重建。只扫缓存路线上的格子。
                         for (let i = pathIndex + 1; i <= pathIndex + 3; i++) {
                             const wpAhead = roadPath[i];
-                            if (!wpAhead || wpAhead.roomName != this.room.name) break;
+                            if (!wpAhead || wpAhead.roomName !== this.room.name) break;
                             // 容器格不需要路（用户 2026-11-29）：旧路不修，任其衰减。
                             if (pro.outerRoadContainerTile(this.room, wpAhead.x, wpAhead.y)) continue;
                             const roadAhead: any = this.room.lookForAt(LOOK_STRUCTURES, wpAhead.x, wpAhead.y)
-                                .filter((s: any) => s.structureType == STRUCTURE_ROAD).head();
+                                .filter((s: any) => s.structureType === STRUCTURE_ROAD).head();
                             if (roadAhead && roadAhead.hits < roadAhead.hitsMax / 4) {
                                 this.$repair(roadAhead);
                                 break;
@@ -1778,7 +1778,7 @@ Creep.prototype.harvestEnergyOuterCarryRoadBuilder = function (this: any): void 
                     }
                 } else {
                     const cs: any = this.pos.lookFor(LOOK_CONSTRUCTION_SITES)
-                        .filter((e: any) => e.structureType == STRUCTURE_ROAD).head();
+                        .filter((e: any) => e.structureType === STRUCTURE_ROAD).head();
                     if (cs) {
                         this.$build(cs);
                     } else if (this.ticksToLive > 300 && !pro.roadBlockedByBlueprint(this.pos)
@@ -1789,7 +1789,7 @@ Creep.prototype.harvestEnergyOuterCarryRoadBuilder = function (this: any): void 
             }
         }
         const code = pro.moveToOuterRoadPoint(this, task, wp);
-        if (code == ERR_NO_PATH || code == ERR_NO_BODYPART) {
+        if (code === ERR_NO_PATH || code === ERR_NO_BODYPART) {
             // 走不通：本 tick 先退回原生 moveTo（照样走得动），只有连续失败才作废缓存
             pro.invalidateOuterRoadPath(data);
             this.moveTo(target, { visualizePathStyle: { stroke: "#fffa00" } });
@@ -1834,7 +1834,7 @@ Creep.prototype.harvestEnergyOuterCarry = function (this: any): void {
         // keeper 停采、另一个空仓养着闲车」的错位。改绑条件必须是**双向**的：
         // 自己空、邻居有货，或邻居顶格（≥1900 且比本侧多 200）。只在矿区房里、
         // 且距上次改绑超过冷却期才做；改写是就地换 id/x/y/stationId，保留栈位。
-        if (this.storeEmpty() && this.pos.roomName == task.roomName && !this.getPartCnt?.(WORK)
+        if (this.storeEmpty() && this.pos.roomName === task.roomName && !this.getPartCnt?.(WORK)
             && !(task.rebindAt && Game.time - task.rebindAt < OUTER_REBIND_COOLDOWN)) {
             const pinnedId = task.id; // 先捕获：carry 任务就地改写后 task.id 会变
             const myData = rm[pro.stationName][pinnedId];
@@ -1845,9 +1845,9 @@ Creep.prototype.harvestEnergyOuterCarry = function (this: any): void {
             let bestE = lowMine ? 800 : 1900;
             const homeRoom = Game.rooms[this.memory.roomName];
             for (const sid in rm[pro.stationName]) {
-                if (sid == pinnedId) continue;
+                if (sid === pinnedId) continue;
                 const d = rm[pro.stationName][sid];
-                if (!d || !d[STRUCTURE_CONTAINER] || d.roomName != task.roomName) continue;
+                if (!d || !d[STRUCTURE_CONTAINER] || d.roomName !== task.roomName) continue;
                 const c2: any = Game.getObjectById(d[STRUCTURE_CONTAINER]);
                 const e2 = c2 ? (c2.store[RESOURCE_ENERGY] || 0) : 0;
                 if (e2 >= bestE && (lowMine || e2 >= myE + 200)
@@ -1858,8 +1858,8 @@ Creep.prototype.harvestEnergyOuterCarry = function (this: any): void {
             }
             if (best) {
                 (this.memory.tasks || []).forEach((t: any) => {
-                    if ((t.taskName == "harvestEnergyOuterCarry" && t.id == pinnedId)
-                        || (t.taskName == "harvestEnergyOuterCarryRoadBuilder" && t.stationId == pinnedId)) {
+                    if ((t.taskName === "harvestEnergyOuterCarry" && t.id === pinnedId)
+                        || (t.taskName === "harvestEnergyOuterCarryRoadBuilder" && t.stationId === pinnedId)) {
                         t.id = best.id;
                         t.x = best.x;
                         t.y = best.y;
@@ -1880,7 +1880,7 @@ Creep.prototype.harvestEnergyOuterCarry = function (this: any): void {
                 return this.execLastTask();
             }
         }
-        if (task.roomName != this.room.name) {
+        if (task.roomName !== this.room.name) {
             const data = rm[pro.stationName][task.id];
             // Return trips use the same cached road in reverse. Apart from keeping
             // roads unique, this avoids a fresh cross-room PathFinder search.
@@ -1920,17 +1920,17 @@ Creep.prototype.harvestEnergyOuterCarry = function (this: any): void {
                         if (drop) this.pickup(drop);
                         if (this.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && container.store[RESOURCE_ENERGY] > 0) {
                             const code = this.withdraw(container, RESOURCE_ENERGY);
-                            if (code == ERR_NOT_IN_RANGE) this.moveTo(container);
+                            if (code === ERR_NOT_IN_RANGE) this.moveTo(container);
                         }
                     }
                     // 注意：不要在这里重置 carryWait —— 引擎还没把 withdraw 结果写进
                     // store，判断不出有没有进展；计数器只在真正出发回程时清零。
-                } else if (container.store[RESOURCE_ENERGY] != container.store.getUsedCapacity()) {
+                } else if (container.store[RESOURCE_ENERGY] !== container.store.getUsedCapacity()) {
                     // 满载但容器里混了别的资源：顺手清走（add by an_w）
-                    const ResType = Object.keys(container.store).filter(e => e != RESOURCE_ENERGY).head();
+                    const ResType = Object.keys(container.store).filter(e => e !== RESOURCE_ENERGY).head();
                     if (ResType) {
                         const code = this.withdraw(container, ResType as ResourceConstant);
-                        if (code == ERR_NOT_IN_RANGE) this.moveTo(container);
+                        if (code === ERR_NOT_IN_RANGE) this.moveTo(container);
                     }
                 }
             }
@@ -1952,11 +1952,11 @@ Creep.prototype.harvestEnergyOuterCarry = function (this: any): void {
     if (this.store[RESOURCE_ENERGY] > 0) {
         // 只要有能量就准备回程。
         const sm2 = rm && rm[pro.stationName] && rm[pro.stationName][task.id];
-        const keeperAlive = sm2 && sm2["creeps"] && Game.getObjectById(sm2["creeps"][0]);
+        const keeperAlive = sm2 && sm2.creeps && Game.getObjectById(sm2.creeps[0]);
         // 攒批回程：矿区还在出货（容器有货或 keeper 活着）就等到装满（FILL_WAIT），
         // 确实干涸则等 DRY_WAIT 后带货走。两个上限只为「绝不楔死」。
         // 只在**已到矿区**后才计等待（出库途中顺路捡能量不该累积 carryWait）。
-        if (task.roomName == this.room.name && this.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
+        if (task.roomName === this.room.name && this.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
             const cont: any = sm2 && Game.getObjectById(sm2[STRUCTURE_CONTAINER]);
             const dry = !cont || !(cont.store[RESOURCE_ENERGY] > 0);
             this.memory.carryWait = (this.memory.carryWait || 0) + 1;

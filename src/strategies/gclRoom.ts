@@ -10,8 +10,6 @@
  * 空转约 1 CPU，属特色房间，不做优化。
  */
 
-/** 方向名 → 八方向编号（1=上，顺时针）。 */
-const ROTATE_BY_DIRECTION: { [name: string]: number } = { top: 1, right: 3, bottom: 5, left: 7 };
 /** 化合物升级表：低阶化合物满了就攒高阶。 */
 const BOOST_HIGH_LEVEL: { [res: string]: string } = { GH2O: "XGH2O", GH: "GH2O" };
 /** unclaim 前 storage 至少要留的能量（有 OPF 时提高到 250 万）。 */
@@ -45,7 +43,7 @@ Creep.prototype.GCLCenterCarrier = function (this: any): void {
     this.memory.dontPullMe = true;
     if (this.ticksToLive < 1200 && this.room.level >= 6) {
         const sps = this.pos.findInRange(FIND_MY_SPAWNS, 1, { filter: (e: any) => !e._renew });
-        sps.forEach((sp: any) => { if (sp.renewCreep(this) == OK) sp._renew = 1; });
+        sps.forEach((sp: any) => { if (sp.renewCreep(this) === OK) sp._renew = 1; });
     }
     const storage = this.room.storage;
     const terminal = this.room.terminal;
@@ -64,7 +62,7 @@ Creep.prototype.GCLCenterCarrier = function (this: any): void {
 
     // 3) lab 反应物：缺就补，多了就抽走；缺能量也补
     const lab: any = flag.room.lab.head();
-    if (lab && flag.room.level >= 6 && Game.time % 3 == 0) {
+    if (lab && flag.room.level >= 6 && Game.time % 3 === 0) {
         const room = flag.room;
         const resType = lab.store.getLabReactionResType();
         if (resType) {
@@ -126,7 +124,7 @@ Creep.prototype.RegisterGCLClaim = function (this: any): void {
 Creep.prototype.GCLClaim = function (this: any): void {
     const flag: any = Game.flags[this.headTask().id];
     if (!flag) return;
-    if (this.room.name != flag.pos.roomName) {
+    if (this.room.name !== flag.pos.roomName) {
         this.moveTo(flag);
         return;
     }
@@ -148,7 +146,7 @@ Creep.prototype.RegisterGCLUpgraderNoStorage = function (this: any): void {
 Creep.prototype.GCLUpgraderNoStorage = function (this: any): void {
     const flag: any = Game.flags[this.headTask().id];
     if (!flag) return;
-    if (this.room.name != flag.pos.roomName) {
+    if (this.room.name !== flag.pos.roomName) {
         this.moveTo(flag);
         this.memory.dontPullMe = true;
         return;
@@ -177,7 +175,7 @@ Creep.prototype.GCLUpgraderNoStorage = function (this: any): void {
     this.upgradeController(this.room.controller);
 
     const dropRes: any = this.pos.findInRange(FIND_DROPPED_RESOURCES, 1,
-        { filter: (e: any) => e.resourceType == RESOURCE_ENERGY }).head();
+        { filter: (e: any) => e.resourceType === RESOURCE_ENERGY }).head();
     this.pickup(dropRes);
 
     const cs: any = this.pos.findInRange(FIND_CONSTRUCTION_SITES, 3, { filter: (e: any) => e.my }).head();
@@ -191,7 +189,7 @@ Creep.prototype.GCLUpgraderNoStorage = function (this: any): void {
             this.pos.findInRange(FIND_MY_SPAWNS, 1, { filter: (e: any) => !e._renew })
                 .sort((a: any, b: any) => b.pos.getRangeTo(flag.pos) - a.pos.getRangeTo(flag.pos))
                 .take(renewCnt >= 2 ? 1 : 3)
-                .forEach((sp: any) => { if (sp.renewCreep(this) == OK) sp._renew = 1; });
+                .forEach((sp: any) => { if (sp.renewCreep(this) === OK) sp._renew = 1; });
         }
     } else if (this.memory.renewAble) {
         const lab: any = flag.room.lab.head();
@@ -202,14 +200,14 @@ Creep.prototype.GCLUpgraderNoStorage = function (this: any): void {
     const sp: any = this.pos.findInRange(FIND_MY_SPAWNS, 1,
         { filter: (e: any) => !e._filled && e.store.getFreeCapacity(RESOURCE_ENERGY) > 50 }).head();
     let isTransfer = false;
-    if (sp) isTransfer = this.transfer(sp, RESOURCE_ENERGY) == OK;
+    if (sp) isTransfer = this.transfer(sp, RESOURCE_ENERGY) === OK;
     if (this.store[RESOURCE_ENERGY] <= 50 || isTransfer) {
-        if (this.withdraw(this.room.storage, RESOURCE_ENERGY) != OK) {
+        if (this.withdraw(this.room.storage, RESOURCE_ENERGY) !== OK) {
             this.withdraw(this.room.terminal, RESOURCE_ENERGY);
         }
     }
 
-    if (Game.time % 3 == 0) this.memory.dontPullMe = false;
+    if (Game.time % 3 === 0) this.memory.dontPullMe = false;
 };
 
 /** 登记常规搬运爬。 */
@@ -227,13 +225,13 @@ Creep.prototype.GCLCarrier = function (this: any): void {
     const spawnRoom = flag.getRoom();
     if (this.storeEmpty()) {
         this.addTask(UtilsTask.task(spawnRoom.storage, "carryRes", undefined, { resType: RESOURCE_ENERGY }));
-    } else if (this.room.name != flag.pos.roomName) {
+    } else if (this.room.name !== flag.pos.roomName) {
         this.moveTo(flag);
     } else {
         let creep: any = (!this.room.storage || this.room.level < 4)
             && this.pos.findClosestByRange(FIND_MY_CREEPS, {
                 filter: (e: any) => !e._vis && e.store && e.store.getFreeCapacity(RESOURCE_ENERGY) > 50
-                    && e.memory.role == pro.upgraderRole,
+                    && e.memory.role === pro.upgraderRole,
             });
         if (!creep) {
             creep = this.pos.findInRange(FIND_MY_STRUCTURES, 50,
@@ -242,8 +240,8 @@ Creep.prototype.GCLCarrier = function (this: any): void {
         }
         if (creep) {
             const result = this.transfer(creep, RESOURCE_ENERGY);
-            if (result == ERR_NOT_IN_RANGE) this.moveTo(creep);
-            else if (result == OK) creep._vis = 1;
+            if (result === ERR_NOT_IN_RANGE) this.moveTo(creep);
+            else if (result === OK) creep._vis = 1;
         } else if (!this.pos.inRangeTo(flag, 4)) {
             this.moveTo(flag);
         }
@@ -254,10 +252,10 @@ const pro: any = {
     /** 按旗名的方向算 lab/spawn/tower/storage/terminal 坐标，并按 3 tick 节流立工地。 */
     createStructs(flag: any): void {
         let rotate = flag.getNameSplit()[3];
-        if (rotate == "top") rotate = 1;
-        if (rotate == "right") rotate = 3;
-        if (rotate == "bottom") rotate = 5;
-        if (rotate == "left") rotate = 7;
+        if (rotate === "top") rotate = 1;
+        if (rotate === "right") rotate = 3;
+        if (rotate === "bottom") rotate = 5;
+        if (rotate === "left") rotate = 7;
 
         flag._labPos = flag.pos.getDirectPos(rotate);
         flag._spawnPos = flag.pos.getDirectPos(((rotate - 1) + 7) % 8 + 1);
@@ -279,10 +277,10 @@ const pro: any = {
             )])
             .sort((a: any, b: any) => a[1] - b[1]).map((e: any) => e[0]);
 
-        if (Game.time % 61 == 0) { // 61 是质数，和 3 一起变成 183 tick 检查一次
+        if (Game.time % 61 === 0) { // 61 是质数，和 3 一起变成 183 tick 检查一次
             ManagerAutoPlanner.tryCreateCons(flag._towerPos, STRUCTURE_TOWER);
             ManagerAutoPlanner.tryCreateCons(flag._storagePos, STRUCTURE_STORAGE);
-            flag.room.storage && flag._poss.forEach((e: any) => ManagerAutoPlanner.tryCreateCons(e, STRUCTURE_ROAD));
+            if (flag.room.storage) flag._poss.forEach((e: any) => ManagerAutoPlanner.tryCreateCons(e, STRUCTURE_ROAD));
             if (flag.room.level >= 6) {
                 ManagerAutoPlanner.tryCreateCons(flag._terminalPos, STRUCTURE_TERMINAL);
                 if (flag.room.terminal) ManagerAutoPlanner.tryCreateCons(flag._labPos, STRUCTURE_LAB);
@@ -313,7 +311,7 @@ const pro: any = {
         const room = flag.room;
         const spawnRoom = flag.getRoom();
         if (!spawnRoom) throw Error(flag.getRoomName() + " error : " + flag.name);
-        if (spawnRoom.creeps("carrier").length == 0) return;
+        if (spawnRoom.creeps("carrier").length === 0) return;
 
         let energyHold = ENERGY_HOLD_DEFAULT;
 
@@ -339,8 +337,8 @@ const pro: any = {
         }
 
         // 掉级/未占到：派 claimer（storage 能量不足 energyHold 时先攒能量）
-        if (!room || !room.my || room.level == 8
-            || (room.level == 7 && room.controller.progressTotal - room.controller.progress < 80000)) {
+        if (!room || !room.my || room.level === 8
+            || (room.level === 7 && room.controller.progressTotal - room.controller.progress < 80000)) {
             const claimer = Game.getObjectById(flag.memory.claimer);
             if (!claimer && (!room.storage || room.storage.store[RESOURCE_ENERGY] > energyHold)) {
                 const tasks = [UtilsTask.taskFlag(flag, "GCLClaim", "RegisterGCLClaim")];
@@ -366,7 +364,7 @@ const pro: any = {
                 let boostLevel = -1;
                 const outRoomBoost = room.level >= 6 && room.lab.length >= 1;
                 const body = outRoomBoost ? pro.highLevelUpgrade : pro.lowerLevelUpgrade;
-                const partCnt = body.filter((e: any) => e == WORK).length;
+                const partCnt = body.filter((e: any) => e === WORK).length;
                 if (spawnRoom.storage && !outRoomBoost) boostLevel = StationLab.boostAbleLevel(spawnRoom, "upgradeController", partCnt, 2);
                 if (boostLevel >= 0) tasks = tasks.concat(StationLab.generatorBoostLevelTask(spawnRoom, "upgradeController", partCnt, boostLevel));
                 if (StationHive.trySpawn(spawnRoom, spawnRoom.name, body, pro.upgraderRole, tasks)) {
@@ -384,7 +382,7 @@ const pro: any = {
         if (!flag.room) return;
         const poss = flag._poss;
         let renewCnt = flag.room.level >= 6 ? (flag.room.level >= 7 ? 2 : 1) : 0;
-        if (flag.room.lab.length == 0) renewCnt = 0; // 没有 lab 就不要 renew 了
+        if (flag.room.lab.length === 0) renewCnt = 0; // 没有 lab 就不要 renew 了
         const getTTL = (a: any): number => (a.ticksToLive < 12 || !a.body.head().boost || a.memory.renewAble)
             ? (a.memory.renewAble ? -2000 : -a.ticksToLive) : a.ticksToLive;
         const upgrader = (flag.memory.upgrader || []).map((e: string) => Game.getObjectById(e as any))
@@ -393,7 +391,7 @@ const pro: any = {
 
         for (let i = 0; i < Math.min(upgrader.length, renewCnt); i++) {
             if (upgrader[i].getPartCnt(WORK) > 35 && (upgrader[i].ticksToLive < 12 || !upgrader[i].body.head().boost)) {
-                upgrader[i].memory.renewAble = i == 0 || (i <= 1 && upgrader[i].ticksToLive < 7);
+                upgrader[i].memory.renewAble = i === 0 || (i <= 1 && upgrader[i].ticksToLive < 7);
             }
         }
 
@@ -436,7 +434,7 @@ const pro: any = {
         const boostRes = GCL_BOOST_RES.filter((e: string) => StationCarry.roomMassStoreCnt(room, e) < 32000);
         let sentTime = 0;
 
-        const targetRooms = ManagerRooms.getNormalRoom().filter((e: any) => e.name != room.name && e.terminal)
+        const targetRooms = ManagerRooms.getNormalRoom().filter((e: any) => e.name !== room.name && e.terminal)
             .map((e: any) => [e, Game.map.getRoomLinearDistance(e.name, room.name, true)])
             .sort((a: any, b: any) => a[1] - b[1]).map((e: any) => e[0]);
 
@@ -479,8 +477,8 @@ const pro: any = {
         flag.memory.lastVis = Game.time;
         const avg = StrategyMarketPrice.getResTypeHistory(RESOURCE_ENERGY);
         const myOrder: any = (_.values(Game.market.orders) as any[])
-            .filter((e: any) => e.remainingAmount && e.resourceType == "energy" && e.type == ORDER_BUY)
-            .find((e: any) => e.roomName == room.name);
+            .filter((e: any) => e.remainingAmount && e.resourceType === "energy" && e.type === ORDER_BUY)
+            .find((e: any) => e.roomName === room.name);
 
         if (!flag.memory.energyPrice) flag.memory.energyPrice = avg; // 初始化价格
 
@@ -522,7 +520,7 @@ const pro: any = {
             Logger.log("GCL", "命名错误,GCLRoom_{主房间,从哪里生爬的}_{PC/带有storage的(3M以上的)}");
             return;
         }
-        if ((Game.time + fromRoom.hashCode()) % 3 != 0) return;
+        if ((Game.time + fromRoom.hashCode()) % 3 !== 0) return;
         pro.createStructs(flag);
         pro.movePos(flag);
         pro.terminalProcess(flag, fromRoom);

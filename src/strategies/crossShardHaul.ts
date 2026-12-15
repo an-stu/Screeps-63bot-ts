@@ -108,7 +108,7 @@ function inFlightAmount(job: any): number {
 /** 任务公共字段：job 标识、两个 shard、路线、回程/回 origin 的落点房。 */
 function taskBase(jobKey: string, job: any, route: any): any {
     return {
-        jobKey: jobKey,
+        jobKey,
         originShard: job.originShard,
         targetShard: job.targetShard,
         resType: job.resource,
@@ -322,8 +322,8 @@ function restockSupply(creep: any, task: any, job: any): void {
         || (job.delivered || 0) >= (job.amount || 0)) return retire(this, job);
 
     const desired = Math.min(job.batch || DEFAULT_BATCH, DEFAULT_BATCH);
-    let room: any, fallback: any;
-    let stock = 0, fallbackStock = 0;
+    let room: any; let fallback: any;
+    let stock = 0; let fallbackStock = 0;
     for (const name of sourceRoomsOf(job)) {
         const candidate: any = Game.rooms[name];
         if (!candidate || !candidate.my) continue;
@@ -343,7 +343,7 @@ function restockSupply(creep: any, task: any, job: any): void {
         stock = fallbackStock;
     }
     if (!room || stock < 50) return;
-    if (this.room.name != room.name) {
+    if (this.room.name !== room.name) {
         this.goTo(new RoomPosition(25, 25, room.name));
         return;
     }
@@ -360,11 +360,11 @@ function restockSupply(creep: any, task: any, job: any): void {
         return this.execLastTask();
     }
     const code = this.withdraw(source, task.resType, Math.min(desired, stock, free));
-    if (code == OK) {
+    if (code === OK) {
         this.popTask();
         this.addTask([deliverTaskFrom(task, job.targetRoom), {taskName:"moveCrossShardByPath", path:routeCopy(task.path), index:0}]);
         this.execLastTask();
-    } else if (code == ERR_NOT_ENOUGH_RESOURCES) {
+    } else if (code === ERR_NOT_ENOUGH_RESOURCES) {
         // 库存被别的任务抽走：下一 tick 重新选房，不弹出周期任务。
         this.popTask();
         this.addTask([restockTaskFrom(task)]);
@@ -424,7 +424,7 @@ function deliverSupply(creep: any, task: any, target: any): void {
 (Creep.prototype as any).crossShardHaulDeliver = function (this: any): void {
     const task = this.lastTask();
     if (!task || !task.roomName) return this.popTask().execLastTask();
-    if (this.room.name != task.roomName) {
+    if (this.room.name !== task.roomName) {
         this.goTo(new RoomPosition(25, 25, task.roomName));
         return;
     }
@@ -452,7 +452,7 @@ function deliverSupply(creep: any, task: any, target: any): void {
     if (free <= 0) return;
     const delivered = Math.min(amount, free);
     const code = this.transfer(target, task.resType, delivered);
-    if (code != OK) return;
+    if (code !== OK) return;
     // 旧版任务没有 path/returnRoom（无法回程）：按退役处理，避免占着在途名额。
     const canLoop = Array.isArray(task.path) && !!task.returnRoom
         && !this.memory.haulRetire && this.ticksToLive > (trip || 300) * 2 + LOOP_RESERVE_MARGIN;
@@ -471,16 +471,16 @@ function deliverSupply(creep: any, task: any, target: any): void {
 (Creep.prototype as any).crossShardHaulReturn = function (this: any): void {
     const task = this.lastTask();
     if (!task || !task.returnRoom) return this.popTask().execLastTask();
-    if (this.room.name != task.returnRoom) {
+    if (this.room.name !== task.returnRoom) {
         this.goTo(new RoomPosition(25, 25, task.returnRoom));
         return;
     }
     const room: any = this.room;
     const portals = room.find(FIND_STRUCTURES, {filter: (structure: any) =>
-        structure.structureType == STRUCTURE_PORTAL && structure.destination
-        && structure.destination.shard == task.originShard});
+        structure.structureType === STRUCTURE_PORTAL && structure.destination
+        && structure.destination.shard === task.originShard});
     if (!portals.length) return;
-    let portal = portals.find((structure: any) => !task.originRoom || structure.destination.room == task.originRoom);
+    let portal = portals.find((structure: any) => !task.originRoom || structure.destination.room === task.originRoom);
     if (!portal && !task.supply) portal = portals[0];
     if (!portal) return;
     this.popTask();
@@ -510,7 +510,7 @@ const pro: any = {
     /** 每 HAUL_INTERVAL tick 在出发 shard 派单：清在途、按缺口挑货源房与批量、孵化搬运爬。 */
     exec(): void {
         if (!Memory.crossShardHauls) return;
-        if (global.taskDispatchThrottle !== false && Game.time % HAUL_INTERVAL != 0) return;
+        if (global.taskDispatchThrottle !== false && Game.time % HAUL_INTERVAL !== 0) return;
         const local = Game.shard.name;
         // 全局在途上限：Memory.crossShardHaulMaxInFlight = 1 时整个账号同时只派一只；
         // 自动补给最多三只共享这个池，每种资源仍只派一只。
@@ -545,7 +545,7 @@ const pro: any = {
             job.delivered = Number(job.delivered) || 0;
             if (!job.supply) job.amount = Number(job.amount) || 0;
 
-            if (job.enabled === false || job.supply && job.done || local != job.originShard) continue;
+            if (job.enabled === false || job.supply && job.done || local !== job.originShard) continue;
             const outstanding = job.supply ? supply?.loadLimit(job) || 0 : job.amount - job.delivered - inFlightAmount(job);
             const minBatch = job.supply ? SUPPLY_MIN_BATCH : 50;
             if (outstanding < minBatch) continue;
@@ -559,8 +559,8 @@ const pro: any = {
             // 单源房往往不够 3 万 GH：按 sourceRoom → sourceRooms 顺序找第一个够一整趟的房；
             // 都不够就退回库存最多的那个，按剩余量发车。
             const desired = Math.min(job.batch || DEFAULT_BATCH, DEFAULT_BATCH, outstanding);
-            let room: any, fallbackRoom: any;
-            let stock = 0, fallbackStock = 0;
+            let room: any; let fallbackRoom: any;
+            let stock = 0; let fallbackStock = 0;
             for (const name of sourceRoomsOf(job)) {
                 const candidate: any = Game.rooms[name];
                 if (!candidate || !candidate.my || !candidate.terminal

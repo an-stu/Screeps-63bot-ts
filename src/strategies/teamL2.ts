@@ -24,14 +24,6 @@ const FLAG_PREFIX_TEAM_L2 = "teamL2";
 const FLAG_PREFIX_TEAM_L1 = "teamL1";
 /** 队号 4 的旗标前缀（同表跑批，队号 4）。 */
 const FLAG_PREFIX_TEAM_L4 = "teamL4";
-/** 旗名里表示跨片的标记（出现在名字第 3 段，形如 crossShard&shard2）。 */
-const FLAG_MARK_CROSS_SHARD = "crossShard";
-/** 孵化临旗的名字前缀：team_{队号}_{随机 id}。 */
-const SPAWN_FLAG_PREFIX = "team_";
-/** 日志标签。 */
-const LOG_TAG = "TeamL2";
-/** 同一位置两次排兵的冷却 tick 数。 */
-const SPAWN_INTERVAL = 600;
 
 // 跨片路径：源里连续 4 次给 global.teamL2Path 赋值，前 3 组随即被覆盖，
 // 运行时只有第 4 组生效（shard2 E50S20 单点）。全部保留作路线留档。
@@ -576,7 +568,7 @@ const pro: any = {
 
     /** 跑批：每 3 tick 一次（受 taskDispatchThrottle 控制），三个前缀分别按队号 2/1/4 排队。 */
     exec(): void {
-        if (global.taskDispatchThrottle !== false && Game.time % 3 != 0) return;
+        if (global.taskDispatchThrottle !== false && Game.time % 3 !== 0) return;
         ManagerFlags.getFlagsByPrefix(FLAG_PREFIX_TEAM_L2).forEach((flag: any) => {
             pro.execSpawn(flag, 2);
         });

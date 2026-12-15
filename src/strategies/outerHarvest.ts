@@ -75,7 +75,7 @@ const pro: any = {
         if (hostiles.length && global.StationSources?.outerInvaderCount) StationSources.outerInvaderCount(room);
         const hostileStructures = room.getHostileStructures?.() ?? room.find(FIND_HOSTILE_STRUCTURES);
         return hostileStructures.some((e: any) =>
-            e.structureType == STRUCTURE_KEEPER_LAIR || e.structureType == STRUCTURE_INVADER_CORE);
+            e.structureType === STRUCTURE_KEEPER_LAIR || e.structureType === STRUCTURE_INVADER_CORE);
     },
 
     /**
@@ -114,7 +114,7 @@ const pro: any = {
         const harRoom = Game.rooms[targetRoomName];
         if (!harRoom) return;   // 没视野就无从判断，也不该盲派
         const hostileStructures = harRoom.getHostileStructures?.() ?? harRoom.find(FIND_HOSTILE_STRUCTURES);
-        const core: any = hostileStructures.find((e: any) => e.structureType == STRUCTURE_INVADER_CORE);
+        const core: any = hostileStructures.find((e: any) => e.structureType === STRUCTURE_INVADER_CORE);
         if (!core) return;
         // 未部署的 core 打不动（见 CORE_BUSTER_DEPLOY_LEAD 注释），等它临近破防再派。
         if (core.ticksToDeploy !== undefined && core.ticksToDeploy > CORE_BUSTER_DEPLOY_LEAD
@@ -122,12 +122,12 @@ const pro: any = {
 
         const busting = spawnRoom.creeps("coreBuster", false).filter((e: any) => {
             const t = e.headTask && e.headTask();
-            return t && t.roomName == targetRoomName;
+            return t && t.roomName === targetRoomName;
         });
         const plan = pro.coreBusterPlan(core.level);
         if (busting.length >= plan.perCreep) return;
         let body: any;
-        let boostRes: any = undefined;
+        let boostRes: any;
         if (plan.rangedCnt) {
             body = ManagerCreeps.calcBodyPart({
                 [TOUGH]: plan.toughCnt,
@@ -137,9 +137,9 @@ const pro: any = {
             });
             boostRes = {
                 // 键是动作名（"damage" 而非 "tough"）；索引 0/1/2 = T1/T2/T3。
-                [BOOST_RES["damage"][2]]: plan.toughCnt * 30,
-                [BOOST_RES["heal"][2]]: plan.healCnt * 30,
-                [BOOST_RES["rangedAttack"][2]]: plan.rangedCnt * 30,
+                [BOOST_RES.damage[2]]: plan.toughCnt * 30,
+                [BOOST_RES.heal[2]]: plan.healCnt * 30,
+                [BOOST_RES.rangedAttack[2]]: plan.rangedCnt * 30,
             };
         } else {
             const capacity = spawnRoom.getEnergyCapacityAvailable
@@ -167,14 +167,14 @@ const pro: any = {
         const harRoom = Game.rooms[targetRoomName];
         if (!harRoom) return;
         const hostileStructures = harRoom.getHostileStructures?.() ?? harRoom.find(FIND_HOSTILE_STRUCTURES);
-        const tower: any = hostileStructures.find((e: any) => e.structureType == STRUCTURE_TOWER);
+        const tower: any = hostileStructures.find((e: any) => e.structureType === STRUCTURE_TOWER);
         if (!tower) return;
         // 房间 controller 无主（弃坑废墟）⇒ 塔开不了火 ⇒ 不拆、不再派
         if (!harRoom.controller || !harRoom.controller.owner
-            || harRoom.controller.owner.username != tower.owner.username) return;
+            || harRoom.controller.owner.username !== tower.owner.username) return;
         const busting = spawnRoom.creeps("towerBuster", false).filter((e: any) => {
             const t = e.headTask && e.headTask();
-            return t && t.roomName == targetRoomName;
+            return t && t.roomName === targetRoomName;
         });
         if (busting.length) return;
         const body = ManagerCreeps.calcBodyPart({ [ATTACK]: 15, [HEAL]: 10, [MOVE]: 15 });
@@ -195,7 +195,7 @@ const pro: any = {
         for (const flag of flags) {
             const roomName = flag.pos.roomName;
             // 该旗子由别的房间负责派发时不计在本房头上
-            if (flag.memory.spawnRoom && flag.memory.spawnRoom != spawnRoom.name) continue;
+            if (flag.memory.spawnRoom && flag.memory.spawnRoom !== spawnRoom.name) continue;
             const room = Game.rooms[roomName];
             if (!(cachedNeed ?? pro.roomNeedsDefense(room, flag))) continue; // 无威胁：直接放行
             const need = StationSources.outerDefenseQuota(room, roomName);
@@ -212,9 +212,9 @@ const pro: any = {
         if (!targetRoomName) return false;
         if (Memory.stopOuterMines && Memory.stopOuterMines[targetRoomName]) return true;
         for (const name in Game.flags) {
-            if (name.indexOf("stopRemote") != 0) continue;
+            if (name.indexOf("stopRemote") !== 0) continue;
             const flag: any = Game.flags[name];
-            if (flag && flag.pos && flag.pos.roomName == targetRoomName) return true;
+            if (flag && flag.pos && flag.pos.roomName === targetRoomName) return true;
         }
         return false;
     },
@@ -306,33 +306,28 @@ const pro: any = {
             || typeof StationSources.getHarvesterBodyConfig != "function"
             || typeof StationCarry == "undefined" || !StationCarry
             || typeof StationCarry.getCarrierBodyConfig != "function") return true;
-        // 源里的体型造价计算（当前未使用，保留以对齐原始逻辑）。
-        const bodyCost = (body: any): number => (body || []).reduce((sum: number, part: any) => {
-            const type = part && part.type || part;
-            return sum + (typeof BODYPART_COST != "undefined" ? (BODYPART_COST as any)[type] || 0 : 50);
-        }, 0);
         const capacity = room.getEnergyCapacityAvailable
             ? room.getEnergyCapacityAvailable() : (room.energyCapacityAvailable || 0);
         const keeperBody = StationSources.getHarvesterBodyConfig
             ? StationSources.getHarvesterBodyConfig(capacity, false, room.level,
                 { lastPowerTime: 0, lastPowerLevel: 0 })
             : [];
-        let needWork = (keeperBody || []).filter((part: any) => part == WORK).length;
+        let needWork = (keeperBody || []).filter((part: any) => part === WORK).length;
         if (needWork <= 0) needWork = 1;
         const keeperReady = room.creeps("harvestEnergyKeeper", false).some((creep: any) => {
             const body = creep && creep.body || [];
-            if (body.filter((part: any) => (part && part.type || part) == WORK).length < needWork) return false;
+            if (body.filter((part: any) => (part && part.type || part) === WORK).length < needWork) return false;
             const task = creep.headTask && creep.headTask();
-            return task ? task.roomName == room.name : creep.room && creep.room.name == room.name;
+            return task ? task.roomName === room.name : creep.room && creep.room.name === room.name;
         });
         if (!keeperReady) return false;
         // 不要求「单只达到满配」：按总 CARRY 部件数判定，允许几只小的合并顶一只
         // （E47S29 实测：3 只 28C home carrier 运力已足，却把外矿卡死在入口）。
         const carrierNeed = (StationCarry.getCarrierBodyConfig(room) || [])
-            .filter((part: any) => (part && part.type || part) == CARRY).length;
+            .filter((part: any) => (part && part.type || part) === CARRY).length;
         const carrierCarry = room.creeps("carrier", false).reduce((sum: number, creep: any) =>
             sum + (creep.body || []).filter((part: any) =>
-                (part && part.type || part) == CARRY && (part.hits === undefined || part.hits > 0)).length, 0);
+                (part && part.type || part) === CARRY && (part.hits === undefined || part.hits > 0)).length, 0);
         return carrierNeed > 0 && carrierCarry >= carrierNeed;
     },
 
@@ -396,7 +391,7 @@ const pro: any = {
             atHome.forEach((c: any) => {
                 if (c.spawning) return; // 孵化中的爬 pos 不动是正常的（50 部件要 150 tick）
                 const t = c.headTask && c.headTask();
-                if (!t || t.roomName != targetRoomName) return;
+                if (!t || t.roomName !== targetRoomName) return;
                 const raidWait = c.memory.outerRaidWaitRoom;
                 if (raidWait) {
                     if (StationSources.outerRetreatState?.(raidWait)?.npc) { delete c.memory.outerStuck; return; }
@@ -404,11 +399,11 @@ const pro: any = {
                     delete c.memory.outerStuck;
                 }
                 const m = c.memory.outerStuck;
-                if (m && m.room == c.pos.roomName && m.x == c.pos.x && m.y == c.pos.y
+                if (m && m.room === c.pos.roomName && m.x === c.pos.x && m.y === c.pos.y
                     && Game.time - m.t >= OUTER_CONGESTION_TICKS) {
                     stuckCnt++;
                     c.suicide();
-                } else if (!m || m.room != c.pos.roomName || m.x != c.pos.x || m.y != c.pos.y) {
+                } else if (!m || m.room !== c.pos.roomName || m.x !== c.pos.x || m.y !== c.pos.y) {
                     // 记上房间名：只有 x/y 时跨房同坐标会被误判成「没动过」。
                     c.memory.outerStuck = { room: c.pos.roomName, x: c.pos.x, y: c.pos.y, t: Game.time };
                 }
@@ -432,7 +427,7 @@ const pro: any = {
                 || !Memory.rooms[targetRoomName][StationSources.stationName]) {
                 const scouter = spawnRoom.creeps("scouter", false).filter((e: any) => {
                     const task = e.headTask();
-                    return task && task.roomName == targetRoomName;
+                    return task && task.roomName === targetRoomName;
                 }).head();
                 if (!scouter) {
                     const tasks = [UtilsTask.taskOutView(flag.id, targetRoomName, undefined, undefined, "scouterToRoom")];
@@ -444,7 +439,7 @@ const pro: any = {
                 if (!pro.outerDefendersFull(spawnRoom, [flag],
                     isInvader || pro.outerThreatRecent(targetRoomName))) continue;
                 const harRoom = Game.rooms[targetRoomName];
-                if ((Game.time + spawnRoom.hashCode()) % 30 == 0 && harRoom) {
+                if ((Game.time + spawnRoom.hashCode()) % 30 === 0 && harRoom) {
                     StationSources.update(harRoom);
                 }
                 // 占矿期暂停该矿经济补员：清场且控制器归我方后 outerOccupied 过期，自动恢复。
@@ -461,7 +456,7 @@ const pro: any = {
                     if (isInvader) {
                         const defenser = spawnRoom.creeps("outerHarvestDefenser", false).filter((e: any) => {
                             const task = e.headTask();
-                            return task && task.roomName == harRoom.name;
+                            return task && task.roomName === harRoom.name;
                         }).head();
                         if (!defenser) continue;
                     }
@@ -473,7 +468,7 @@ const pro: any = {
                     || !isInvader
                     || spawnRoom.creeps("outerHarvestDefenser", false).some((e: any) => {
                         const t = e.headTask();
-                        return t && t.roomName == targetRoomName;
+                        return t && t.roomName === targetRoomName;
                     })) {
                     // Memory.stopOuterMineral = true 一键暂停外矿矿物链补员（能量线不受影响）。
                     if (harRoom && !Memory.stopOuterMineral && global.StationMineral
@@ -509,8 +504,8 @@ const pro: any = {
     shouldHarvestRemoteMineral(roomName: any): boolean {
         const roomMemory = Memory.rooms[roomName];
         const data = roomMemory && roomMemory[StationMineral.stationName];
-        if (!data || !data["resType"]) return false;
-        const resType = data["resType"];
+        if (!data || !data.resType) return false;
+        const resType = data.resType;
         const threshold = Number(Memory.marketSettings && Memory.marketSettings.minRemoteMineralPrice || 120);
         const sellList = StrategyMarket.getAllOrdersCacheList(resType, ORDER_SELL).filter((e: any) => e.amount > 0);
         let floor = sellList.length

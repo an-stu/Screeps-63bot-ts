@@ -44,7 +44,7 @@ export const sourceMethods5: any = {
                 if (incumbent) {
                     const successorName = incumbent.memory.successorName;
                     successor = successorName
-                        ? alive.find((e: any) => e !== incumbent && (e.name == successorName || e.id == successorName))
+                        ? alive.find((e: any) => e !== incumbent && (e.name === successorName || e.id === successorName))
                         : alive.filter((e: any) => e !== incumbent).sort((a: any, b: any) => b.ticksToLive - a.ticksToLive)[0];
                 }
                 if (incumbent && successor) {
@@ -58,8 +58,8 @@ export const sourceMethods5: any = {
                             : Math.max(Math.abs(pos.x - sourcePos.x), Math.abs(pos.y - sourcePos.y)))
                         : Infinity;
                     const successorInRoom = !successor.spawning && successor.ticksToLive > 0
-                        && pos && pos.roomName == targetRoomName
-                        && sourcePos && sourcePos.roomName == targetRoomName;
+                        && pos && pos.roomName === targetRoomName
+                        && sourcePos && sourcePos.roomName === targetRoomName;
                     let successorAtPost = successorInRoom && range <= 1;
                     if (successorInRoom && !successorAtPost && !successor.fatigue && data.container
                         && (successor.getActiveBodyparts?.(MOVE) ?? 1) > 0) {
@@ -87,7 +87,7 @@ export const sourceMethods5: any = {
                 alive.slice(1).forEach((e: any) => e.suicide());
             }
             // 只在确实清出死爬时才写回，减少 Memory 抖动
-            if (alive.length != ids.length) data["creeps"] = alive.map((e: any) => e.id);
+            if (alive.length !== ids.length) data.creeps = alive.map((e: any) => e.id);
         });
     },
     /** 主房 keeper 补员入口：清理动作收敛在 trySpawnOuterHarKeeper 内部，避免同一 pass 跑两次清理。 */
@@ -121,17 +121,17 @@ export const sourceMethods5: any = {
         // 主房已有长大 keeper 却没有任何搬运（含在孵的，见 W34N52 实测）时，先不开新矿点。
         const waitingForCarrier = !isOutRoom
             && spawnRoom.creeps("harvestEnergyKeeper").filter((e: any) => e.ticksToLive > 300).length
-            && spawnRoom.creeps("carrier").filter((e: any) => e.ticksToLive > 300).length == 0
-            && spawnRoom.creeps("carrier", false).filter((e: any) => e.spawning).length == 0;
+            && spawnRoom.creeps("carrier").filter((e: any) => e.ticksToLive > 300).length === 0
+            && spawnRoom.creeps("carrier", false).filter((e: any) => e.spawning).length === 0;
         // 外矿房刚拿视野、还没跑过 StationSources.update 时没有矿点记忆（旧代码会抛 TypeError）。
         if (!Memory.rooms[roomName] || !Memory.rooms[roomName][StationSources.stationName]) return;
-        delete Memory.rooms[roomName][StationSources.stationName]["undefined"];
+        delete Memory.rooms[roomName][StationSources.stationName].undefined;
 
         for (const k in Memory.rooms[roomName][StationSources.stationName])
             if (!Memory.rooms[roomName][StationSources.stationName][k]) delete Memory.rooms[roomName][StationSources.stationName][k];
 
         // 主房节流（见 HOME_MINING_PAUSE_ENERGY）：本房自己的矿点暂停补员，外矿不受影响。
-        if (roomName == spawnRoom.name && pro.homeMiningPaused(spawnRoom)) return;
+        if (roomName === spawnRoom.name && pro.homeMiningPaused(spawnRoom)) return;
         // 缺岗矿点先拿到本房这一轮的孵化机会，之后再按旧矿工的剩余寿命。
         const keepersBySource = new Map<string, any>();
         for (const creep of spawnRoom.creeps("harvestEnergyKeeper", false)) {
@@ -147,9 +147,9 @@ export const sourceMethods5: any = {
             .filter((data: any) => data?.id)
             .sort((a: any, b: any) => urgency(a) - urgency(b));
         mines.forEach((data: any) => {
-            if (!data || typeof data != "object" || !data["id"]) return;
+            if (!data || typeof data != "object" || !data.id) return;
             // 净化被污染的 spawnTime（重复 concat 造成的极端负数会让生爬条件恒真）
-            if (!data["spawnTime"] || data["spawnTime"] < -1000 || data["spawnTime"] > Game.time) data["spawnTime"] = Game.time;
+            if (!data.spawnTime || data.spawnTime < -1000 || data.spawnTime > Game.time) data.spawnTime = Game.time;
             // 按目标 source id 计数，避免同一矿点一次生 2~3 只 keeper。守卫只挡真正的重复。
             const mine = keepersBySource.get(data.id) || [];
             // ① 已经有接班人在孵化 ⇒ 别重复派。
@@ -185,7 +185,7 @@ export const sourceMethods5: any = {
                 && inc.body.filter((p: any) => p.type === WORK).length < capacityBody.filter((p: any) => p === WORK).length;
             if (due || !inc || undersized) {
                 let budgetLeft = spawnRoom.currentEnergyAvailable;
-                if (budgetLeft == undefined) budgetLeft = spawnRoom.getEnergyAvailable
+                if (budgetLeft === undefined) budgetLeft = spawnRoom.getEnergyAvailable
                     ? spawnRoom.getEnergyAvailable() : (spawnRoom.energyAvailable || 0);
                 // 接班（在岗 keeper 还在）或还有 worker/carrier 时按房间容量定体型；
                 // 只有 worker + carrier 同时为零（收入与搬运全断）才缩成救急体型（用户 2026-11-26）。
@@ -210,7 +210,7 @@ export const sourceMethods5: any = {
                     for (const p of harBody) bodyCost += ((BODYPART_COST as any)[p] || 0);
                     if (bodyCost > budgetLeft) return;
                 }
-                const tasks = (roomName == spawnRoom.name) ? StationSources.generatorHarTask(data) : StationSources.generatorOuterHarTask(data);
+                const tasks = (roomName === spawnRoom.name) ? StationSources.generatorHarTask(data) : StationSources.generatorOuterHarTask(data);
                 // trySpawn 第一行就是 `if (room.spawnFailure) return null`，这里只解粘滞标记。
                 // 绝不清 currentEnergyAvailable（2026-11-10：清了会让同 pass 后续角色按虚高预算定体型）。
                 spawnRoom.spawnFailure = false;
@@ -245,12 +245,12 @@ export const sourceMethods5: any = {
         const harRoom = Game.rooms[roomName.name || roomName];
         if (!harRoom) return;
         const data = Memory.rooms[roomName] && Memory.rooms[roomName][StationMineral.stationName];
-        if (!data || !data["id"]) return;
-        const mineral: any = Game.getObjectById(data["id"]);
+        if (!data || !data.id) return;
+        const mineral: any = Game.getObjectById(data.id);
         if (!mineral) return;
-        const container: any = Game.getObjectById(data["container"]);
+        const container: any = Game.getObjectById(data.container);
         // 容器被拆/过期时把记录清掉，下次重新走建容器流程
-        data["container"] = container ? container.id : undefined;
+        data.container = container ? container.id : undefined;
         if (!container) {
             // 矿物链停用时不立工地，并顺手清掉遗留工地（用户 10-10 指示）：
             // 没人修的工地会一直占该房配额，而矿爬的生出条件正是「container 存在」。
@@ -266,9 +266,9 @@ export const sourceMethods5: any = {
             // 原写法 e.headTask().roomName 在爬还在出生时 headTask() 可能为 undefined
             const harCreeps = spawnRoom.creeps("harvestMineralOuterKeeper", false).filter((e: any) => {
                 const t = e.headTask && e.headTask();
-                return t && t.roomName == harRoom.name;
+                return t && t.roomName === harRoom.name;
             });
-            if (harCreeps.length == 0) {
+            if (harCreeps.length === 0) {
                 const harBody = pro.getMineralHarvesterBodyConfig(spawnRoom.getEnergyCapacityAvailable());
                 const tasks = pro.generatorOuterMineTask(data);
                 StationHive.trySpawn(spawnRoom, spawnRoom.name, harBody, "harvestMineralOuterKeeper", tasks);
@@ -287,19 +287,19 @@ export const sourceMethods5: any = {
         const targetName = roomName.name || roomName;
         const carriers = spawnRoom.creeps(role, false).filter((e: any) => {
             const t = e.headTask && e.headTask();
-            return t && t.roomName == targetName;
+            return t && t.roomName === targetName;
         });
         if (carriers.length) return;
         if (!spawnRoom.storage) return;    // 没有 storage 就没有卸货点
         if (spawnRoom.creeps("harvestMineralOuterKeeper", false).filter((e: any) => {
             const t = e.headTask && e.headTask();
-            return t && t.roomName == targetName;
-        }).length == 0) return;            // 采集爬不在就先别派搬运，免得空转
+            return t && t.roomName === targetName;
+        }).length === 0) return;            // 采集爬不在就先别派搬运，免得空转
         let body = ManagerCreeps.calcBodyPart({ [CARRY]: 25, [MOVE]: 25 });
         if (Utils.getBodyEnergyNeed(body) > spawnRoom.getEnergyCapacityAvailable()) {
             body = ManagerCreeps.calcBodyPart({ [CARRY]: 15, [MOVE]: 15 });
         }
-        const tasks = [UtilsTask.taskOutView(data["id"], targetName, data["x"], data["y"],
+        const tasks = [UtilsTask.taskOutView(data.id, targetName, data.x, data.y,
             "harvestMineralOuterCarry", undefined, { homeRoom: spawnRoom.name })];
         StationHive.trySpawn(spawnRoom, spawnRoom.name, body, role, tasks);
     },
@@ -321,9 +321,9 @@ export const sourceMethods5: any = {
     removeOuterMineralContainerSites(harRoom: any, mineral: any, data: any) {
         if (!harRoom || !mineral) return;
         harRoom.find(FIND_MY_CONSTRUCTION_SITES)
-            .filter((e: any) => e.structureType == STRUCTURE_CONTAINER && e.pos.isNearTo(mineral.pos))
+            .filter((e: any) => e.structureType === STRUCTURE_CONTAINER && e.pos.isNearTo(mineral.pos))
             .forEach((e: any) => e.remove());
-        if (data) delete data["containerSite"];
+        if (data) delete data.containerSite;
     },
     /**
      * 外矿矿物容器：整房只保留一个工地，id 写进 data["containerSite"]。
@@ -335,45 +335,45 @@ export const sourceMethods5: any = {
     ensureOuterMineralContainerSite(harRoom: any, mineral: any, data: any) {
         const nearMineral = (e: any) => e.pos.isNearTo(mineral.pos);
         const container = harRoom.find(FIND_STRUCTURES)
-            .find((e: any) => e.structureType == STRUCTURE_CONTAINER && nearMineral(e));
+            .find((e: any) => e.structureType === STRUCTURE_CONTAINER && nearMineral(e));
         if (container) {
-            data["container"] = container.id;
-            delete data["containerSite"];
+            data.container = container.id;
+            delete data.containerSite;
             return undefined;
         }
         const sites = harRoom.find(FIND_MY_CONSTRUCTION_SITES)
-            .filter((e: any) => e.structureType == STRUCTURE_CONTAINER && nearMineral(e));
+            .filter((e: any) => e.structureType === STRUCTURE_CONTAINER && nearMineral(e));
         if (sites.length) {
             // 历史遗留的多工地只留一个（留进度最高的），其余清掉
             sites.sort((a: any, b: any) => b.progress - a.progress);
             sites.slice(1).forEach((e: any) => e.remove());
-            data["containerSite"] = sites[0].id;
+            data.containerSite = sites[0].id;
             return sites[0];
         }
         const terrain = new Room.Terrain(harRoom.name);
         const candidates: any[] = [];
         for (let x = mineral.pos.x - 1; x <= mineral.pos.x + 1; x++) {
             for (let y = mineral.pos.y - 1; y <= mineral.pos.y + 1; y++) {
-                if (x == mineral.pos.x && y == mineral.pos.y) continue;   // mineral 自己那格不能盖
+                if (x === mineral.pos.x && y === mineral.pos.y) continue;   // mineral 自己那格不能盖
                 if (x < 1 || x > 48 || y < 1 || y > 48) continue;
-                if (terrain.get(x, y) == TERRAIN_MASK_WALL) continue;
+                if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
                 let open = 0;
                 for (let dx = -1; dx <= 1; dx++) {
                     for (let dy = -1; dy <= 1; dy++) {
                         if (!dx && !dy) continue;
-                        if (terrain.get(x + dx, y + dy) != TERRAIN_MASK_WALL) open++;
+                        if (terrain.get(x + dx, y + dy) !== TERRAIN_MASK_WALL) open++;
                     }
                 }
-                candidates.push({ x: x, y: y, open: open });
+                candidates.push({ x, y, open });
             }
         }
         if (!candidates.length) return undefined;
         candidates.sort((a: any, b: any) => b.open - a.open || (a.x - b.x) || (a.y - b.y));
         const pick = candidates[0];
-        if (harRoom.createConstructionSite(pick.x, pick.y, STRUCTURE_CONTAINER) != OK) return undefined;
+        if (harRoom.createConstructionSite(pick.x, pick.y, STRUCTURE_CONTAINER) !== OK) return undefined;
         const site = harRoom.find(FIND_MY_CONSTRUCTION_SITES)
-            .find((e: any) => e.structureType == STRUCTURE_CONTAINER && e.pos.x == pick.x && e.pos.y == pick.y);
-        if (site) data["containerSite"] = site.id;
+            .find((e: any) => e.structureType === STRUCTURE_CONTAINER && e.pos.x === pick.x && e.pos.y === pick.y);
+        if (site) data.containerSite = site.id;
         return site;
     },
     /**
@@ -387,7 +387,7 @@ export const sourceMethods5: any = {
         const targetName = roomName.name || roomName;
         const builders = spawnRoom.creeps(role, false).filter((e: any) => {
             const t = e.headTask && e.headTask();
-            return t && t.roomName == targetName;
+            return t && t.roomName === targetName;
         });
         if (builders.length) return;
         if (!spawnRoom.storage) return;   // 没有 storage 就没有取能量的地方
@@ -412,7 +412,7 @@ export const sourceMethods5: any = {
         if (spawnRoom._outerCarrierFleetCap !== undefined) return spawnRoom._outerCarrierFleetCap;
         let stations = 0;
         for (const roomName in Memory.rooms) {
-            if (roomName == spawnRoom.name) continue;
+            if (roomName === spawnRoom.name) continue;
             const stationsMem = Memory.rooms[roomName][pro.stationName];
             if (!stationsMem) continue;
             _.values(stationsMem).forEach((data: any) => {
@@ -441,8 +441,8 @@ export const sourceMethods5: any = {
         let total = 0;
         const outerRooms: any = {};
         for (const roomName in Memory.rooms) {
-            if (roomName == spawnRoom.name) continue;
-            if (roomFilter && roomName != roomFilter) continue;
+            if (roomName === spawnRoom.name) continue;
+            if (roomFilter && roomName !== roomFilter) continue;
             const stations = Memory.rooms[roomName][pro.stationName];
             if (!stations) continue;
             _.values(stations).forEach((data: any) => {
@@ -459,7 +459,7 @@ export const sourceMethods5: any = {
             for (const roomName in outerRooms) {
                 const room = Game.rooms[roomName];
                 if (!room) continue;
-                room.find(FIND_DROPPED_RESOURCES, { filter: (e: any) => e.resourceType == RESOURCE_ENERGY })
+                room.find(FIND_DROPPED_RESOURCES, { filter: (e: any) => e.resourceType === RESOURCE_ENERGY })
                     .forEach((e: any) => { total += e.amount || 0; });
             }
         }
@@ -487,7 +487,7 @@ export const sourceMethods5: any = {
             // 容器满了以后，keeper 采出来的那部分就掉在自己脚下（= 容器那一格），
             // 不把它算进存货，光看容器存量永远等于「刚好一趟」，补员永远停在 1 只。
             room.lookForAtArea(LOOK_RESOURCES, y, x, y, x, true).forEach((e: any) => {
-                if (e.resource && e.resource.resourceType == RESOURCE_ENERGY) total += e.resource.amount || 0;
+                if (e.resource && e.resource.resourceType === RESOURCE_ENERGY) total += e.resource.amount || 0;
             });
         }
         cache[data.id] = total;
@@ -529,7 +529,7 @@ export const sourceMethods5: any = {
         spawnRoom._outerPureCarryParts = plain.filter((p: any) => p === CARRY).length;
         const carryParts = Math.min(
             spawnRoom._outerPureCarryParts,
-            build.filter((p: any) => p == CARRY).length);
+            build.filter((p: any) => p === CARRY).length);
         // 一个 CARRY 部件 = CARRY_CAPACITY(50) 能量。
         const cap = Math.min(srcConst.OUTER_CARRIER_TRIP, Math.max(1, carryParts * 50));
         spawnRoom._outerCarrierTripCap = cap;
@@ -547,7 +547,7 @@ export const sourceMethods5: any = {
     /** 已被标记退役（recycleCreep）的搬运爬：不再计入运力/编制，避免重复退役。 */
     outerCarrierRetiring(creep: any) {
         return !!(creep && creep.memory && Array.isArray(creep.memory.tasks)
-            && creep.memory.tasks.some((t: any) => t && t.taskName == "recycleCreep"));
+            && creep.memory.tasks.some((t: any) => t && t.taskName === "recycleCreep"));
     },
     /** 这只爬（在孵或寿命未知也算）还能覆盖到下一趟。 */
     outerCarrierCovers(c: any, pathTime: any) {
@@ -594,7 +594,7 @@ export const sourceMethods5: any = {
         let parts = includeQueued ? home?._outerCarrierQueuedParts?.[data.id] || 0 : 0;
         const seen = new Set<any>();
         for (const c of home?.creeps?.("outerHarvestEnergyCarrier", false) || []) {
-            const key = c.id || c.name || c, task = c.headTask?.();
+            const key = c.id || c.name || c; const task = c.headTask?.();
             if (c === except || (except?.id && c.id === except.id) || seen.has(key) || !task
                 || task.roomName !== data.roomName || task.id !== data.id
                 || pro.outerCarrierRetiring(c) || !pro.outerCarrierCovers(c, data.pathTime)) continue;
@@ -621,7 +621,7 @@ export const sourceMethods5: any = {
     },
     /** 在开新编制坑之前，先只重绑一只闲置的主房搬运爬。 */
     rebalanceOuterCarriers(home: any, eligibleRooms: any) {
-        const mines = new Map<string, any>(), surplus: any[] = [];
+        const mines = new Map<string, any>(); const surplus: any[] = [];
         const key = (name: any, id: any) => name + ":" + id;
         for (const name of new Set<any>(eligibleRooms)) {
             if (!Game.rooms[name]) continue; // 无视野的房间绝不猜货量/安全
@@ -731,7 +731,7 @@ export const sourceMethods5: any = {
         const mem = Memory.rooms[targetRoomName] || (Memory.rooms[targetRoomName] = {});
         if (room && room.controller && !room.controller.my) {
             const foreignRes = !!room.controller.reservation
-                && room.controller.reservation.username != WHO_AM_I;
+                && room.controller.reservation.username !== WHO_AM_I;
             const foreignCreeps = room.find(FIND_HOSTILE_CREEPS).filter((c: any) => c.owner
                 && c.owner.username !== "Invader" && c.owner.username !== "Source Keeper");
             const armed = foreignCreeps.filter((c: any) => typeof c.getActiveBodyparts === "function"
@@ -744,7 +744,7 @@ export const sourceMethods5: any = {
         if (!occ || Game.time - occ.at > 500) return;
         if (spawnRoom.creeps("outerOccupier", false).some((e: any) => {
             const t = e.headTask && e.headTask();
-            return t && t.roomName == targetRoomName;
+            return t && t.roomName === targetRoomName;
         })) return;
         if (mem.occupierRetryAt && Game.time < mem.occupierRetryAt) return;
         const capacity = spawnRoom.getEnergyCapacityAvailable

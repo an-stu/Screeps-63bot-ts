@@ -81,7 +81,7 @@ global.pathData = Object.assign({}, DEFAULT_CROSS_SHARD_PATHS,
 // manager_crossShard 恢复前，先让持久化的跨片任务空转；真正的实现挂载时会覆盖这个占位。
 if (!(Creep.prototype as any).moveCrossShardByPath) {
     (Creep.prototype as any).moveCrossShardByPath = function (this: any): void {
-        if (Game.time % 100 == 0) this.say("cross paused");
+        if (Game.time % 100 === 0) this.say("cross paused");
     };
 }
 
@@ -102,7 +102,7 @@ const funChangePos = (flag: any, creep: any): void => {
         creep.memory.lastRoomIndex = 0;
         flag.setPositionNextTick(new RoomPosition(25, 25, ROUND_ROOMS[creep.memory.lastRoomIndex]));
     }
-    else if (ROUND_ROOMS[creep.memory.lastRoomIndex] == creep.room.name) {
+    else if (ROUND_ROOMS[creep.memory.lastRoomIndex] === creep.room.name) {
         creep.memory.lastRoomTick += 1;
         if (creep.memory.lastRoomTick > 50) {
             // 只有 14 项，下标取模；否则越界后 new RoomPosition(25,25,undefined) 抛错，巡游停摆。
@@ -134,26 +134,27 @@ const funChangePos = (flag: any, creep: any): void => {
     const shoot = (target: any): any => focusShot ? OK : this.rangedAttack(target);
     const splash = (): any => focusShot ? OK : this.rangedMassAttack();
     const strike = (target: any): any => focusStrike ? OK : this.attack(target);
+    // eslint-disable-next-line prefer-const -- 先声明供 this.atk 闭包引用，稍后才赋值
     let tarPos: any; // 旗位置，本 tick 的巡游终点（在主循环里赋值）
     // 选目标：强制目标 → 3 tick 缓存 → 敌建筑/工地/爬/塔召唤物，逐级放宽。
     this.atk = function (this: any): void {
         let forcedTarget: any = Game.getObjectById(raL1Target as any);
         if (forcedTarget?.pos?.roomName !== this.room.name) forcedTarget = undefined;
         let cachedTarget: any = this.memory.raL1TargetUntil >= Game.time ? Game.getObjectById(this.memory.raL1TargetId) : undefined;
-        if (cachedTarget && cachedTarget.pos.roomName != this.room.name) cachedTarget = undefined;
+        if (cachedTarget && cachedTarget.pos.roomName !== this.room.name) cachedTarget = undefined;
         let em: any = forcedTarget || cachedTarget;
         let isHostileCreep: any = !!(em && em.body);
         let isHostileConstruction: any = false;
         let isSite: any = !!(em && em.progressTotal !== undefined && em.hits === undefined);
         if (!em) em = flag.room && flag.pos.lookFor(LOOK_STRUCTURES).find((e: any) => !e.my && e.structureType !== STRUCTURE_CONTAINER);
         if (!em) em = this.pos.findClosestByPath(FIND_HOSTILE_STRUCTURES, {
-            range: 3, filter: (e: any) => e.hits && e.structureType != STRUCTURE_WALL
-                && e.structureType != STRUCTURE_POWER_BANK && !e.pos.coverRampart(),
+            range: 3, filter: (e: any) => e.hits && e.structureType !== STRUCTURE_WALL
+                && e.structureType !== STRUCTURE_POWER_BANK && !e.pos.coverRampart(),
         });
         if (!em) {
             // owner 是 {username} 对象：原写法 e.owner.name 恒 undefined，白名单豁免完全无效。
             em = this.pos.findClosestByPath(FIND_HOSTILE_CREEPS, {
-                filter: (e: any) => e.body.length > 2 && e.body.find((b: any) => b.type == RANGED_ATTACK)
+                filter: (e: any) => e.body.length > 2 && e.body.find((b: any) => b.type === RANGED_ATTACK)
                     && !e.pos.coverRampart() && e.owner.username !== FRIENDLY_OWNER,
             });
             if (em) isHostileCreep = true;
@@ -161,7 +162,7 @@ const funChangePos = (flag: any, creep: any): void => {
         if (!em) {
             em = this.pos.findClosestByPath(FIND_HOSTILE_CREEPS, {
                 filter: (e: any) => e.body.length > 2
-                    && !e.body.find((b: any) => b.type == TOUGH && b.boost) && !e.pos.coverRampart(),
+                    && !e.body.find((b: any) => b.type === TOUGH && b.boost) && !e.pos.coverRampart(),
             });
             if (em) isHostileCreep = true;
         }
@@ -171,17 +172,17 @@ const funChangePos = (flag: any, creep: any): void => {
             if (em) isSite = true;
         }
         if (!em) em = this.pos.findClosestByPath(FIND_HOSTILE_STRUCTURES, {
-            filter: (e: any) => e.structureType == STRUCTURE_SPAWN && e.structureType != STRUCTURE_POWER_BANK,
+            filter: (e: any) => e.structureType === STRUCTURE_SPAWN && e.structureType !== STRUCTURE_POWER_BANK,
         });
         if (!em) em = this.pos.findClosestByPath(FIND_HOSTILE_STRUCTURES, {
-            filter: (e: any) => e.hits && e.structureType != STRUCTURE_RAMPART && e.structureType != STRUCTURE_POWER_BANK,
+            filter: (e: any) => e.hits && e.structureType !== STRUCTURE_RAMPART && e.structureType !== STRUCTURE_POWER_BANK,
         });
         if (!em && this.room.controller && this.room.controller.owner && !this.room.my) {
             em = this.pos.findClosestByPath(FIND_STRUCTURES, { filter: (e: any) => e.hits });
         }
         if (!em) em = this.pos.findClosestByPath(FIND_HOSTILE_STRUCTURES, {
-            filter: (e: any) => e.structureType != STRUCTURE_INVADER_CORE
-                && e.structureType != STRUCTURE_CONTROLLER && e.structureType != STRUCTURE_POWER_BANK,
+            filter: (e: any) => e.structureType !== STRUCTURE_INVADER_CORE
+                && e.structureType !== STRUCTURE_CONTROLLER && e.structureType !== STRUCTURE_POWER_BANK,
         });
         if (!em) {
             em = this.pos.findClosestByPath(FIND_HOSTILE_CREEPS, { filter: (e: any) => !e.pos.coverRampart() });
@@ -189,7 +190,7 @@ const funChangePos = (flag: any, creep: any): void => {
         }
 
         if (!em) em = this.pos.findInRange(FIND_HOSTILE_CREEPS, 3, { filter: (e: any) => !e.pos.coverRampart() }).head();
-        if (!em) em = this.pos.findInRange(FIND_HOSTILE_STRUCTURES, 3, { filter: (e: any) => e.structureType != STRUCTURE_POWER_BANK }).head();
+        if (!em) em = this.pos.findInRange(FIND_HOSTILE_STRUCTURES, 3, { filter: (e: any) => e.structureType !== STRUCTURE_POWER_BANK }).head();
 
         if (em && !forcedTarget && !cachedTarget) {
             this.memory.raL1TargetId = em.id;
@@ -214,7 +215,7 @@ const funChangePos = (flag: any, creep: any): void => {
                 }).head(); // 找附近的爬
                 if (em1) shoot(em1);
                 else splash();
-            } else if (shoot(em) == ERR_NOT_IN_RANGE) {
+            } else if (shoot(em) === ERR_NOT_IN_RANGE) {
                 if (this.room.controller && this.room.controller.owner && !this.room.my) {
                     em = this.pos.findClosestByRange(FIND_STRUCTURES, { filter: (e: any) => e.hits });
                     shoot(em);
@@ -226,20 +227,20 @@ const funChangePos = (flag: any, creep: any): void => {
             if (em1) shoot(em1);
         } else if (isHostileCreep) {
             this.moveTo(em);
-            if (this.pos.isNearTo(em) && em && em.body && this.body.find((e: any) => e.type == RANGED_ATTACK)) { splash(); }
-            else if (this.pos.isNearTo(em) && em && em.body && this.body.find((e: any) => e.type == ATTACK)) { strike(em); }
-            else if (shoot(em) == ERR_NOT_IN_RANGE) {
+            if (this.pos.isNearTo(em) && em && em.body && this.body.find((e: any) => e.type === RANGED_ATTACK)) { splash(); }
+            else if (this.pos.isNearTo(em) && em && em.body && this.body.find((e: any) => e.type === ATTACK)) { strike(em); }
+            else if (shoot(em) === ERR_NOT_IN_RANGE) {
                 if (this.room.controller && this.room.controller.owner && !this.room.my) {
                     em = this.pos.findClosestByRange(FIND_STRUCTURES, { filter: (e: any) => e.hits });
                     shoot(em);
                 }
-                else if (this.pos.isNearTo(em) && em.structureType != STRUCTURE_WALL
-                    && em.structureType != STRUCTURE_ROAD && em.structureType != STRUCTURE_CONTAINER) {
+                else if (this.pos.isNearTo(em) && em.structureType !== STRUCTURE_WALL
+                    && em.structureType !== STRUCTURE_ROAD && em.structureType !== STRUCTURE_CONTAINER) {
                     splash();
                 }
             }
         } else if (em) {
-            if (shoot(em) == ERR_NOT_IN_RANGE) {
+            if (shoot(em) === ERR_NOT_IN_RANGE) {
                 splash();
             }
             if (!this.pos.inRangeTo(em, 1)) {
@@ -253,12 +254,12 @@ const funChangePos = (flag: any, creep: any): void => {
             if (exit) this.moveTo(exit);
         }
     };
-    if (!global.RaLCombat?.healAlly(this) && this.body.find((e: any) => e.type == HEAL)
-        && (this.hits < this.hitsMax || !this.body.find((e: any) => e.type == ATTACK)))
+    if (!global.RaLCombat?.healAlly(this) && this.body.find((e: any) => e.type === HEAL)
+        && (this.hits < this.hitsMax || !this.body.find((e: any) => e.type === ATTACK)))
         this.heal(this);
 
     let attackHostile: any = null;
-    attackHostile = this.pos.findInRange(FIND_HOSTILE_CREEPS, 3).find((e: any) => e.body.find((t: any) => t.boost == "XUH2O"));
+    attackHostile = this.pos.findInRange(FIND_HOSTILE_CREEPS, 3).find((e: any) => e.body.find((t: any) => t.boost === "XUH2O"));
     if (attackHostile) {
         if (this.room.controller && this.room.controller.owner && !this.room.my && this.room.tower.length) { // 房间有塔就往外面跑
             const exit: any = this.pos.findClosestByPath(FIND_EXIT);
@@ -267,7 +268,7 @@ const funChangePos = (flag: any, creep: any): void => {
             splash();
             if (flag.name.indexOf(FLAG_MARK_SKIP) >= 0) {
                 for (const step of SKIP_ESCAPE_STEPS) {
-                    if (this.pos.roomName == step.trigger) flag.setPositionNextTick(new RoomPosition(step.x, step.y, step.room));
+                    if (this.pos.roomName === step.trigger) flag.setPositionNextTick(new RoomPosition(step.x, step.y, step.room));
                 }
             }
         } else { // 跑到外面还在追就风筝他
@@ -299,7 +300,7 @@ const funChangePos = (flag: any, creep: any): void => {
 
     if (!flag) return;
     tarPos = flag.pos;
-    if (this.room.name != flag.pos.roomName) {
+    if (this.room.name !== flag.pos.roomName) {
         const inner = (pos: any): any => pos.x > 2 && pos.x < 47 && pos.y > 2 && pos.y < 47;
         if (this.hits + 1002 < this.hitsMax && !inner(this.pos) && !this.room.tower.find((e: any) => !e.my)) {
             this.atkOutRoom();
@@ -326,32 +327,32 @@ const pro: any = {
     raBody1: ManagerCreeps.calcBodyPart([[TOUGH, 6], [RANGED_ATTACK, 22], [MOVE, 9], [HEAL, 12], [MOVE, 1]]),
     raBoost1: (): any => {
         return {
-            [BOOST_RES["damage"][2]]: 30 * 6,
-            [BOOST_RES["rangedAttack"][2]]: 30 * 22,
-            [BOOST_RES["fatigue"][2]]: 30 * 10,
-            [BOOST_RES["heal"][2]]: 30 * 12,
+            [BOOST_RES.damage[2]]: 30 * 6,
+            [BOOST_RES.rangedAttack[2]]: 30 * 22,
+            [BOOST_RES.fatigue[2]]: 30 * 10,
+            [BOOST_RES.heal[2]]: 30 * 12,
         };
     },
     raBody2: ManagerCreeps.calcBodyPart([[TOUGH, 4], [RANGED_ATTACK, 28], [MOVE, 10], [HEAL, 8]]),
     raBoost2: (): any => {
         return {
-            [BOOST_RES["damage"][2]]: 30 * 4,
-            [BOOST_RES["fatigue"][2]]: 30 * 10,
-            [BOOST_RES["rangedAttack"][2]]: 30 * 28,
-            [BOOST_RES["heal"][2]]: 30 * 8,
+            [BOOST_RES.damage[2]]: 30 * 4,
+            [BOOST_RES.fatigue[2]]: 30 * 10,
+            [BOOST_RES.rangedAttack[2]]: 30 * 28,
+            [BOOST_RES.heal[2]]: 30 * 8,
         };
     },
     raBody4: ManagerCreeps.calcBodyPart([[ATTACK, 10], [MOVE, 11], [HEAL, 1]]),
     raBody3: ManagerCreeps.calcBodyPart([[RANGED_ATTACK, 20], [MOVE, 25], [HEAL, 5]]),
     raBoost3: (): any => {
-        return { [BOOST_RES["rangedAttack"][0]]: 30 * 5 };
+        return { [BOOST_RES.rangedAttack[0]]: 30 * 5 };
     },
     raBody5: ManagerCreeps.calcBodyPart([[RANGED_ATTACK, 7], [MOVE, 7]]),
 
     /** 跨片孵化：往起始分片的任务队列里写一条 spawnCreepCressShard 请求。 */
     execSpawnCrossShard(flag: any, raBody: any, raBoost?: any): any {
         if (!global.ManagerCrossShard) {
-            if (Game.time % 100 == 0) Logger.log("TeamRaL1", flag.name + ": cross-shard manager is disabled");
+            if (Game.time % 100 === 0) Logger.log("TeamRaL1", flag.name + ": cross-shard manager is disabled");
             return;
         }
         // 一次性旗（目前是两面 W30N52 的 raL1）永不排队重生：爬死了由 watcher 删旗，
@@ -415,7 +416,7 @@ const pro: any = {
         let spawningSomewhere = false;
         for (const sn in Game.spawns) {
             const spawning = (Game.spawns[sn] as any).spawning;
-            if (spawning && spawning.name == name) {
+            if (spawning && spawning.name === name) {
                 spawningSomewhere = true;
                 break;
             }
@@ -459,7 +460,7 @@ const pro: any = {
     },
     /** 本地队伍跑批：按前缀分派体型，crossShard 旗走跨片那条路。 */
     exec(): void {
-        if (global.taskDispatchThrottle !== false && Game.time % 3 != 0) return;
+        if (global.taskDispatchThrottle !== false && Game.time % 3 !== 0) return;
         ManagerFlags.getFlagsByPrefix(FLAG_PREFIX).forEach((flag: any) => {
             if (flag.name.indexOf(FLAG_MARK_CROSS_SHARD) > 0)
                 pro.execSpawnCrossShard(flag, pro.raBody1, pro.raBoost1());
@@ -495,7 +496,7 @@ const pro: any = {
     // crossShard 开启的目标分片也必须继续跑。本地 raL 孵化仍留在 exec() 里。
     /** 只跑跨片那部分：战斗暂停的目标分片也要能派发。 */
     execCrossShard(): void {
-        if (global.taskDispatchThrottle !== false && Game.time % 3 != 0) return;
+        if (global.taskDispatchThrottle !== false && Game.time % 3 !== 0) return;
         const teams: any[] = [
             [FLAG_PREFIX, pro.raBody1, pro.raBoost1()],
             ["raL2", pro.raBody2, pro.raBoost2()],
@@ -702,7 +703,7 @@ function pairPosts(room: any, cfg: any, groups: any): any {
     const flag = guardFlag(room, cfg);
     const point = flag || defaultGuardPost(room, cfg);
     if (!point || !groups.size || !room.getTerrain) return seats;
-    const terrain = room.getTerrain(), occupied: any = new Map(), obstacles: any = new Set<any>(), roads: any = new Set<any>();
+    const terrain = room.getTerrain(); const occupied: any = new Map(); const obstacles: any = new Set<any>(); const roads: any = new Set<any>();
     const key = (p: any): any => 50 * p.y + p.x;
     for (const o of room.find(FIND_CREEPS)) occupied.set(key(o.pos), o.name);
     for (const o of room.find(FIND_POWER_CREEPS)) occupied.set(key(o.pos), o.name);
@@ -720,7 +721,7 @@ function pairPosts(room: any, cfg: any, groups: any): any {
     const ready = (crew: any): any => crew?.every((c: any, i: number) => c && garrisonBodyReady(c, i)) && crew[0].pos.isNearTo(crew[1]);
     const waves: any = new Set<any>([...groups.keys()].map((k: any) => Number(String(k).split(":")[0])));
     const byAge = [...waves].map((wave: any) => {
-        const lead = groups.get(wave), rear = groups.get(wave + ":rear");
+        const lead = groups.get(wave); const rear = groups.get(wave + ":rear");
         const full = ready(lead) && (!lead[0].memory?.tasks?.some((t: any) => t.gateColumn) || ready(rear));
         const near = full && lead.every((c: any) => garrisonRange(c, point) <= 4)
             && (!lead[0].memory?.tasks?.some((t: any) => t.gateColumn) || rear.every((c: any) => garrisonRange(c, point) <= 4));
@@ -811,7 +812,7 @@ function regroupLanding(creep: any, partner: any, room: any): any {
 // 只统计对同一个奶妈连续、成功的近战意图。哪怕只有 1 点净伤害也说明换血在推进。
 /** 门卫近战是否卡在一个被持续治疗的敌人身上；返回该目标或 undefined。 */
 function stalledHealer(front: any, medic: any, enemies: any): any {
-    const m = front.memory, last = m?.guardStrike;
+    const m = front.memory; const last = m?.guardStrike;
     if (!last) return;
     const target = enemies.find((c: any) => c.id === last.id);
     if (!target || target.getActiveBodyparts(ATTACK) || target.hits < last.hits
@@ -957,7 +958,7 @@ function runGatePair(room: any, crew: any, cfg: any, seats?: any): any {
 
 /** 两点的切比雪夫距离；缺坐标或跨房时返回 Infinity。 */
 function garrisonRange(a: any, b: any): any {
-    const p: any = a?.pos || a, q: any = b?.pos || b;
+    const p: any = a?.pos || a; const q: any = b?.pos || b;
     if (!p || !q || (p.roomName && q.roomName && p.roomName !== q.roomName)) return Infinity;
     return Math.max(Math.abs(p.x - q.x), Math.abs(p.y - q.y));
 }
@@ -1090,7 +1091,7 @@ function w31Interior(room: any, p: any): any {
 /** 防守区外的格子标成不可走，得到只在区内寻路的代价矩阵。 */
 function w31InteriorPath(room: any, matrix: any, square: any = false): any {
     if (room.name !== GARRISON_ROOM || Game.shard.name !== GARRISON_SHARD) return matrix;
-    const z = GARRISON_W31_ZONE, m = matrix.clone();
+    const z = GARRISON_W31_ZONE; const m = matrix.clone();
     for (let x = 0; x < 50; x++) for (let y = 0; y < 50; y++) {
         if (x < z.minX || y < z.minY || x + (square ? 1 : 0) > z.maxX || y + (square ? 1 : 0) > z.maxY) m.set(x, y, 255);
     }
@@ -1210,7 +1211,7 @@ function guardBypass(room: any, next: any, task: any, front: any): any {
     const exits: any = room.find(dir).filter((exit: any) => {
         const p = garrisonEntryTile(exit);
         if (!p || enemies.some((c: any) => garrisonRange(c, p) < 9)) return false;
-        const x = Math.min(48, Math.max(1, p.x)), y = Math.min(48, Math.max(1, p.y));
+        const x = Math.min(48, Math.max(1, p.x)); const y = Math.min(48, Math.max(1, p.y));
         return !(terrain.get(x, y) & TERRAIN_MASK_WALL);
     });
     const order: any = front.memory.tasks.find((t: any) => t.taskName === "crossShardGarrison");
@@ -1267,7 +1268,7 @@ function garrisonTravel(creep: any, nextRoom: any, chosen?: any): any {
 /** 四人方阵的左上角坐标；没摆成整齐 2x2 就返回 undefined。 */
 function garrisonPivot(crew: any): any {
     if (crew.length !== 4 || !crew.every((c: any) => c.room.name === crew[0].room.name)) return;
-    const x = Math.min(...crew.map((c: any) => c.pos.x)), y = Math.min(...crew.map((c: any) => c.pos.y));
+    const x = Math.min(...crew.map((c: any) => c.pos.x)); const y = Math.min(...crew.map((c: any) => c.pos.y));
     if (new Set<any>(crew.map((c: any) => c.pos.x * 50 + c.pos.y)).size !== 4
         || crew.some((c: any) => c.pos.x > x + 1 || c.pos.y > y + 1)) return;
     return new RoomPosition(x, y, crew[0].room.name);
@@ -1275,7 +1276,7 @@ function garrisonPivot(crew: any): any {
 
 /** 本房不可走的格子集合（传送门/天然障碍/别人的 rampart/别人的爬）。 */
 function garrisonBlocks(room: any, crew: any): any {
-    const closed: any = new Set<any>(), own: any = new Set<any>(crew.map((c: any) => c.id || c.name));
+    const closed: any = new Set<any>(); const own: any = new Set<any>(crew.map((c: any) => c.id || c.name));
     for (const s of room.find(FIND_STRUCTURES)) {
         if (s.structureType === "portal" || OBSTACLE_OBJECT_TYPES.includes(s.structureType)
             || (s.structureType === "rampart" && !s.my && !s.isPublic)) closed.add(s.pos.x * 50 + s.pos.y);
@@ -1328,9 +1329,9 @@ function garrisonPlanHealing(crew: any, incoming: any, canShoot: any = new Set<a
     for (const [i, medic] of medics.entries()) {
         let best: any;
         for (const c of crew) {
-            const distance = garrisonRange(medic, c), loss = projected.get(c.name);
+            const distance = garrisonRange(medic, c); const loss = projected.get(c.name);
             if (distance > 3 || loss <= 0) continue;
-            const direct = distance <= 1, amount = garrisonPower(medic, HEAL, direct ? "heal" : "rangedHeal", direct ? 12 : 4);
+            const direct = distance <= 1; const amount = garrisonPower(medic, HEAL, direct ? "heal" : "rangedHeal", direct ? 12 : 4);
             const left = c.hitsMax - loss;
             // 直接治疗能与射击并存；远程治疗占远程 intent，只为保命才用。
             if (!direct && canShoot.has(medic.name) && left >= c.hitsMax * 0.45) continue;
@@ -1362,10 +1363,10 @@ function garrisonSquareLegal(room: any, x: any, y: any, closed: any, terrain: an
 // 单列过境结束在房间边缘而不是敌后的驻点：进争议区前先在近处重新摆成方阵。
 /** 在防守区外挑一个最近的合法 2x2 作为入场集结点（避开敌人齐射圈）。 */
 function garrisonW31EntryMuster(room: any, slots: any, crew: any, hostiles: any): any {
-    const closed = garrisonBlocks(room, crew), terrain: any = Game.map.getRoomTerrain(room.name);
+    const closed = garrisonBlocks(room, crew); const terrain: any = Game.map.getRoomTerrain(room.name);
     const cx = Math.round(crew.reduce((sum: any, c: any) => sum + c.pos.x, 0) / crew.length);
     const cy = Math.round(crew.reduce((sum: any, c: any) => sum + c.pos.y, 0) / crew.length);
-    let best: any, score = Infinity;
+    let best: any; let score = Infinity;
     for (let x = cx - 4; x <= cx + 4; x++) for (let y = cy - 4; y <= cy + 4; y++) {
         if (!garrisonSquareLegal(room, x, y, closed, terrain)) continue;
         const posts = GARRISON_OFFSETS.slice(0, 4).map(([dx, dy]: any) => ({ x: x + dx, y: y + dy, roomName: room.name }));
@@ -1381,7 +1382,7 @@ function garrisonW31EntryMuster(room: any, slots: any, crew: any, hostiles: any)
 /** 选择 W31N51 的射击位：优先有 rampart 掩护、火力能覆盖敌人且不在敌人齐射里的 2x2。 */
 function garrisonW31FiringPosts(room: any, crew: any, hostiles: any, cover: any, pressInside: any = false, threats: any = hostiles): any {
     if (!pressInside && !cover.size) return [];
-    const terrain: any = Game.map.getRoomTerrain(room.name), closed = garrisonBlocks(room, crew);
+    const terrain: any = Game.map.getRoomTerrain(room.name); const closed = garrisonBlocks(room, crew);
     const pivot = garrisonPivot(crew);
     const weapons: any = crew.map(garrisonWeapon);
     const offsets: any = pivot ? crew.map((c: any) => [c.pos.x - pivot.x, c.pos.y - pivot.y]) : GARRISON_OFFSETS.slice(0, 4);
@@ -1393,13 +1394,13 @@ function garrisonW31FiringPosts(room: any, crew: any, hostiles: any, cover: any,
         }
     } else for (const cell of cover.keys()) {
         if (!garrisonHealthyCover(cover, cell)) continue;
-        const x = Math.floor(cell / 50), y = cell % 50;
+        const x = Math.floor(cell / 50); const y = cell % 50;
         for (const [dx, dy] of GARRISON_OFFSETS.slice(0, 4))
             if (x - dx >= 1 && y - dy >= 1) origins.add((x - dx) * 50 + y - dy);
     }
-    let best: any, score = -Infinity;
+    let best: any; let score = -Infinity;
     for (const cell of origins) {
-        const x = Math.floor(cell / 50), y = cell % 50;
+        const x = Math.floor(cell / 50); const y = cell % 50;
         if (!garrisonSquareLegal(room, x, y, closed, terrain)) continue;
         const posts = offsets.map(([dx, dy]: any) => ({ x: x + dx, y: y + dy, roomName: room.name }));
         if (posts.some((p: any) => !w31Interior(room, p) || garrisonRange(p, room.controller) <= 2)) continue;
@@ -1438,18 +1439,18 @@ function garrisonProtectedReform(room: any, slots: any, hostiles: any, cover: an
     const continuing = !!previous && previous.wave === wave && previous.until >= Game.time;
     if (!first && !continuing && !underFire) return;
     const occupied: any = new Set<any>(crew.map((c: any) => garrisonCell(c.pos)));
-    const blocked = garrisonBlocks(room, crew), terrain: any = Game.map.getRoomTerrain(room.name);
+    const blocked = garrisonBlocks(room, crew); const terrain: any = Game.map.getRoomTerrain(room.name);
     const cache: any = slots.map(() => new Map<any, any>());
     const damage: any = slots.map(() => new Map<any, any>());
     const rawDamage: any = new Map<any, any>();
     const risk = (i: any, p: any): any => {
-        const k = garrisonCell(p), values = damage[i];
+        const k = garrisonCell(p); const values = damage[i];
         if (!rawDamage.has(k)) rawDamage.set(k, garrisonRawAfterCover(p, hostiles, cover));
         if (!values.has(k)) values.set(k, garrisonDamageAfterTough(slots[i], rawDamage.get(k)));
         return values.get(k);
     };
     const path = (i: any, post: any): any => {
-        const creep = slots[i], start = creep.pos, k = garrisonCell(post), paths = cache[i];
+        const creep = slots[i]; const start = creep.pos; const k = garrisonCell(post); const paths = cache[i];
         if (paths.has(k)) return paths.get(k);
         const result = (): any => {
             const ceiling = creep.hits * 0.85;
@@ -1464,9 +1465,9 @@ function garrisonProtectedReform(room: any, slots: any, hostiles: any, cover: an
                     // 在这条短路径周边的小方框里给危险定价；下面再逐格硬校验实际路线。
                     for (let x = Math.max(1, Math.min(start.x, post.x) - 2); x <= Math.min(48, Math.max(start.x, post.x) + 2); x++)
                         for (let y = Math.max(1, Math.min(start.y, post.y) - 2); y <= Math.min(48, Math.max(start.y, post.y) + 2); y++) {
-                            const p = { x, y }, key = garrisonCell(p);
+                            const p = { x, y }; const key = garrisonCell(p);
                             if (key === garrisonCell(start)) continue;
-                            const cost = matrix.get(x, y), incoming = risk(i, p);
+                            const cost = matrix.get(x, y); const incoming = risk(i, p);
                             if (cost === 255) continue;
                             if (blocked.has(key) || occupied.has(key) || incoming >= ceiling) matrix.set(x, y, 255);
                             else if (incoming) matrix.set(x, y, Math.min(254, Math.max(cost, 2) + Math.ceil(incoming / 25)));
@@ -1475,7 +1476,7 @@ function garrisonProtectedReform(room: any, slots: any, hostiles: any, cover: an
                 },
             }) || [];
             if (!route.length || route.length > 12 || garrisonCell(route[route.length - 1]) !== k) return;
-            let prior = start, loss = 0;
+            let prior = start; let loss = 0;
             for (const p of route) {
                 const cell = garrisonCell(p);
                 if (garrisonRange(prior, p) !== 1 || blocked.has(cell) || occupied.has(cell)
@@ -1492,13 +1493,13 @@ function garrisonProtectedReform(room: any, slots: any, hostiles: any, cover: an
         return value;
     };
     const routePlan = (posts: any, mode: any): any => {
-        const steps: any = new Map(), reserved: any = new Set<any>();
+        const steps: any = new Map(); const reserved: any = new Set<any>();
         if (mode === "retreat" && crew.some((c: any) => c.fatigue)) return;
         for (let i = 0; i < slots.length; i++) {
-            const c = slots[i], post = posts[i];
+            const c = slots[i]; const post = posts[i];
             if (!c) continue;
             if (!post) return;
-            const route = path(i, post), p = route?.[0];
+            const route = path(i, post); const p = route?.[0];
             if (!route || p && reserved.has(garrisonCell(p))) return;
             if (p) { reserved.add(garrisonCell(p)); if (!c.fatigue) steps.set(c.name, p); }
         }
@@ -1589,14 +1590,14 @@ function garrisonRejoinStep(creep: any, task: any, crew: any, arrived: any): any
 /** 在一个房里整队：找最近的合法 2x2 左上角，各自走到自己的点位；返回是否已在点位上/可达。 */
 function garrisonMuster(creep: any, task: any, crew: any, baseOverride?: any): any {
     // 在家或在分段过境后集结，是普通房里唯一的自主移动；方阵没齐之前谁都不许离开。
-    const room = creep.room, key = room.name + ":" + task.roomName + ":" + task.wave + (baseOverride ? ":handover" : "");
+    const room = creep.room; const key = room.name + ":" + task.roomName + ":" + task.wave + (baseOverride ? ":handover" : "");
     let p = garrisonMusterCache[key];
     if (!p || Game.time - p.tick > 30) {
         const preferred = task.roomName === GARRISON_ROOM && Game.shard.name === task.originShard && GARRISON_W31_MUSTER[room.name];
         const base = baseOverride || preferred || (task.roomExit?.to === room.name && task.roomExit.landing)
             || (room.name === task.homeRoom && room.spawn?.[0]?.pos) || creep.pos;
-        const terrain: any = Game.map.getRoomTerrain(room.name), closed = garrisonBlocks(room, crew);
-        let best: any, rank = Infinity;
+        const terrain: any = Game.map.getRoomTerrain(room.name); const closed = garrisonBlocks(room, crew);
+        let best: any; let rank = Infinity;
         for (let x = base.x - 5; x <= base.x + 5; x++) for (let y = base.y - 5; y <= base.y + 5; y++) {
             if (!garrisonSquareLegal(room, x, y, closed, terrain)) continue;
             if (!GARRISON_OFFSETS.every(([a, b]: any) => w31Interior(room, { x: x + a, y: y + b }))) continue;
@@ -1617,12 +1618,12 @@ function garrisonMuster(creep: any, task: any, crew: any, baseOverride?: any): a
 /** 走廊防御已授权时，门卫列（单列）按顺序走过下一个房（领队先走、后续跟随排队）。 */
 function garrisonCorridorColumn(creep: any, task: any, crew: any, next: any, gate: any): any {
     if (!next || !garrisonCanAdvance(next, task, true) || crew.some((c: any) => c.fatigue)) return;
-    const room = creep.room, dir: any = Game.map.findExit(room.name, next);
+    const room = creep.room; const dir: any = Game.map.findExit(room.name, next);
     if (dir < 0) return;
     const exit: any = gate ? room.find(dir).find((p: any) => p.x === gate.x && p.y === gate.y) : crew[0].pos.findClosestByRange(dir);
     if (!exit) return;
     const order = crew.slice().sort((a: any, b: any) => garrisonRange(a, exit) - garrisonRange(b, exit) || a.name.localeCompare(b.name));
-    const connected = order.every((c: any, i: number) => i === 0 || garrisonRange(c, order[i - 1]) <= 1), index = order.indexOf(creep);
+    const connected = order.every((c: any, i: number) => i === 0 || garrisonRange(c, order[i - 1]) <= 1); const index = order.indexOf(creep);
     if (connected && garrisonRange(order[0], exit) === 0) {
         const landing = { x: exit.x, y: exit.y };
         if (dir === LEFT) landing.x = 49; else if (dir === RIGHT) landing.x = 0;
@@ -1655,7 +1656,7 @@ function garrisonMoveSquare(crew: any, direction: any, key: any): any {
 
 /** 区内进场的候选 2x2 落点（避开武装敌人能打到的格子）。 */
 function garrisonIngressGoals(room: any, crew: any, closed: any, terrain: any): any {
-    const z = GARRISON_W31_ZONE, goals: any[] = [];
+    const z = GARRISON_W31_ZONE; const goals: any[] = [];
     const threats: any[] = garrisonHostiles(room).filter(garrisonArmed).map((c: any) => ({
         pos: c.pos,
         range: c.getActiveBodyparts(RANGED_ATTACK) > 0 ? 3 : 1,
@@ -1673,7 +1674,7 @@ function garrisonIngressGoals(room: any, crew: any, closed: any, terrain: any): 
  * 没有可达点位时的最后手段：走到能打到敌人的位置开火。挡路的爬也是目标不是墙。
  * 优先选敌方奶妈够不到的目标，其次是没武装的，让齐射真的能打死东西而不是喂对方转化奶。
  */
-function garrisonContactGoals(room: any, crew: any, closed: any, terrain: any): any {
+function garrisonContactGoals(room: any, _crew: any, _closed: any, _terrain: any): any {
     const hostiles = garrisonHostiles(room).filter((c: any) => !c.spawning);
     if (!hostiles.length) return [];
     const healers = hostiles.filter((c: any) => c.getActiveBodyparts(HEAL) > 0);
@@ -1712,7 +1713,7 @@ function garrisonDoorGoals(room: any, crew: any, closed: any, terrain: any): any
     const cx = hostiles.reduce((n: any, h: any) => n + h.pos.x, 0) / hostiles.length;
     const cy = hostiles.reduce((n: any, h: any) => n + h.pos.y, 0) / hostiles.length;
     const own: any = new Set<any>(crew.map((c: any) => c.pos.x * 50 + c.pos.y));
-    const taken: any = new Set<any>(), goals: any[] = [], edges: any[] = [];
+    const taken: any = new Set<any>(); const goals: any[] = []; const edges: any[] = [];
     for (let i = 1; i < 49; i++) {
         edges.push({ x: 49, y: i, d: Math.abs(49 - cx) + Math.abs(i - cy) });
         edges.push({ x: 0, y: i, d: Math.abs(0 - cx) + Math.abs(i - cy) });
@@ -1750,7 +1751,7 @@ function garrisonKiteStep(creep: any, hostiles: any): any {
     });
     if (!result.path.length) return false;
     const step = result.path[0];
-    const dx = Math.sign(step.x - creep.pos.x), dy = Math.sign(step.y - creep.pos.y);
+    const dx = Math.sign(step.x - creep.pos.x); const dy = Math.sign(step.y - creep.pos.y);
     const direction = [[0, 0], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1]]
         .findIndex(([a, b]: any) => a === dx && b === dy);
     if (direction <= 0) return false;
@@ -1766,9 +1767,9 @@ function garrisonDoorSeat(room: any, creep: any, hostiles: any, closed: any, ter
     // 站在真正的出口格上会被弹去隔壁房：保留选中的门，但占它第一格可走的内侧格。
     const inset = (p: any): any => {
         if (!p) return undefined;
-        const x = Math.max(1, Math.min(48, p.x)), y = Math.max(1, Math.min(48, p.y));
+        const x = Math.max(1, Math.min(48, p.x)); const y = Math.max(1, Math.min(48, p.y));
         for (const [dx, dy] of [[0, 0], [0, -1], [0, 1], [-1, 0], [1, 0]]) {
-            const a = x + dx, b = y + dy;
+            const a = x + dx; const b = y + dy;
             if (a < 1 || a > 48 || b < 1 || b > 48 || garrisonRange({ x: a, y: b }, p) > 1
                 || terrain.get(a, b) === TERRAIN_MASK_WALL || closed.has(a * 50 + b)) continue;
             if (last?.x !== a || last?.y !== b) mem.garrisonDoorSeat = { x: a, y: b, tick: Game.time };
@@ -1798,7 +1799,7 @@ function garrisonDoorSeat(room: any, creep: any, hostiles: any, closed: any, ter
  */
 function garrisonKeeperCombat(room: any, crew: any): any {
     const enemies: any = room.controller?.safeMode ? [] : garrisonHostiles(room);
-    const cover = garrisonOwnedCover(room), incoming: any = new Map<any, any>();
+    const cover = garrisonOwnedCover(room); const incoming: any = new Map<any, any>();
     const ranged: any = crew.filter((c: any) => c.getActiveBodyparts(RANGED_ATTACK) > 0);
     const inRange: any = new Map<any, any>(ranged.map((c: any): [string, any] => [c.name, enemies.filter((e: any) => garrisonRange(c, e) <= 3)]));
     for (const c of crew) incoming.set(c.name, garrisonIncomingOn(c, c.pos, enemies, cover));
@@ -1833,7 +1834,7 @@ function garrisonFileToContact(creep: any, crew: any, hostiles: any): any {
     const order0 = crew.filter((c: any) => !c.spawning).sort((a: any, b: any) => a.name.localeCompare(b.name));
     const seat = order0.indexOf(creep);
     if (seat < 0) return false;
-    let goal: any, range = 3;
+    let goal: any; let range = 3;
     if (!pool.length) {
         // 剩下的目标都在敌方治疗泡里：继续喂齐射没意义，堵门并爆发掉走进来的。
         const doors = garrisonDoorGoals(creep.room, crew, garrisonBlocks(creep.room, crew),
@@ -1899,8 +1900,8 @@ function garrisonIssueCombat(creep: any, frame: any): any {
  */
 function garrisonNavigateSquare(crew: any, pivot: any, goals: any, key: any, fallbackGoals?: any, forKeeper: any = false, contactGoals?: any): any {
     if ((!goals.length && !fallbackGoals && !contactGoals) || crew.some((c: any) => c.fatigue)) return;
-    const { room } = crew[0], goalKey = goals.map((g: any) => g.pos.x + ":" + g.pos.y + ":" + g.range).join(";");
-    const terrain: any = Game.map.getRoomTerrain(room.name), closed = garrisonBlocks(room, crew);
+    const { room } = crew[0]; const goalKey = goals.map((g: any) => g.pos.x + ":" + g.pos.y + ":" + g.range).join(";");
+    const terrain: any = Game.map.getRoomTerrain(room.name); const closed = garrisonBlocks(room, crew);
     const inside = !forKeeper && room.name === GARRISON_ROOM && Game.shard.name === GARRISON_SHARD && crew.every((c: any) => w31Interior(room, c.pos));
     if (inside) key += ":interior";
     if (fallbackGoals || contactGoals) {
@@ -1909,7 +1910,7 @@ function garrisonNavigateSquare(crew: any, pivot: any, goals: any, key: any, fal
         if (runs.get(key) === Game.time) return;
         runs.set(key, Game.time);
     }
-    let data = garrisonTravelPaths[key];
+    const data = garrisonTravelPaths[key];
     if (data?.goalKey === goalKey && data.path[0]?.isEqualTo(pivot)) data.path.shift();
     let next = data?.goalKey === goalKey && data.path[0];
     if (!next || garrisonRange(next, pivot) !== 1 || !garrisonSquareLegal(room, next.x, next.y, closed, terrain)) {
@@ -1935,7 +1936,7 @@ function garrisonNavigateSquare(crew: any, pivot: any, goals: any, key: any, fal
                 return inside ? w31InteriorPath(room, matrix, true) : matrix;
             },
         });
-        let result: any = goals.length ? search(goals) : undefined, stage = 0;
+        let result: any = goals.length ? search(goals) : undefined; let stage = 0;
         if (!result || result.incomplete) {
             const alternatives = fallbackGoals?.(room, crew, closed, terrain);
             if (alternatives?.length) { result = search(alternatives); stage = 1; }
@@ -1960,13 +1961,13 @@ function garrisonExitPlan(room: any, next: any, pivot: any, crew: any, pin: any)
     const dir: any = Game.map.findExit(room.name, next);
     if (dir < 0) return;
     const exits: any = room.find(dir).filter((p: any) => !pin || p.x === pin.x && p.y === pin.y);
-    const closed = garrisonBlocks(room, crew), terrain: any = Game.map.getRoomTerrain(room.name);
+    const closed = garrisonBlocks(room, crew); const terrain: any = Game.map.getRoomTerrain(room.name);
     if (pin?.staging) {
         const { x, y } = pin.staging;
         return exits.length && garrisonSquareLegal(room, x, y, closed, terrain)
             ? [{ pos: new RoomPosition(x, y, room.name), range: 0, exit: { x: pin.x, y: pin.y }, dir }] : [];
     }
-    const choices: any[] = [], seen: any = new Set<any>();
+    const choices: any[] = []; const seen: any = new Set<any>();
     for (const e of exits) {
         // 让方阵贴着边界走；那一两格的阈值交给有界的共享过境记录处理。
         for (let offset = 0; offset < 2; offset++) {
@@ -1983,17 +1984,17 @@ function garrisonExitPlan(room: any, next: any, pivot: any, crew: any, pin: any)
         const pass = (x: any, y: any): any => x >= 0 && y >= 0 && x < 50 && y < 50
             && terrain.get(x, y) !== TERRAIN_MASK_WALL && !closed.has(x * 50 + y);
         for (const e of exits) {
-            const dist: any = new Map<any, any>([[e.x * 50 + e.y, 0]]), queue: any[] = [[e.x, e.y, 0]];
-            for (let i = 0; i < queue.length; i++) {
-                const [x, y, d] = queue[i];
+            const dist: any = new Map<any, any>([[e.x * 50 + e.y, 0]]); const queue: any[] = [[e.x, e.y, 0]];
+            for (const item of queue) {
+                const [x, y, d] = item;
                 if (d >= 8) continue;
                 for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
-                    const X = x + a, Y = y + b, k = X * 50 + Y;
+                    const X = x + a; const Y = y + b; const k = X * 50 + Y;
                     if (pass(X, Y) && !dist.has(k)) { dist.set(k, d + 1); queue.push([X, Y, d + 1]); }
                 }
             }
-            let depth = Infinity, best: any[] = [];
-            for (const [x, y, d] of queue) {
+            let depth = Infinity; let best: any[] = [];
+            for (const [x, y] of queue) {
                 if (!garrisonSquareLegal(room, x, y, closed, terrain)) continue;
                 if (!GARRISON_OFFSETS.every(([a, b]: any) => dist.has((x + a) * 50 + y + b))) continue;
                 const score = Math.max(...GARRISON_OFFSETS.map(([a, b]: any) => dist.get((x + a) * 50 + y + b)));
@@ -2022,7 +2023,7 @@ function garrisonBestSlots(units: any, spec: any): any {
  * 评分含：撤退时减伤/降低死亡压力/靠回点位，交战时增加齐射覆盖与接近目标，罩下额外加权 250。
  */
 function garrisonManeuver(room: any, crew: any, posts: any, hostiles: any, focus: any, uncovered: any, towerRange: any = 8, cover?: any): any {
-    const pivot = garrisonPivot(crew), home = posts[0];
+    const pivot = garrisonPivot(crew); const home = posts[0];
     if (!pivot || !home || crew.some((c: any) => c.fatigue || c.getActiveBodyparts(MOVE) <= 0)) return;
     const target = focus || (room.name === GARRISON_ROOM && Game.shard.name === GARRISON_SHARD ? null
         : hostiles.filter((h: any) => garrisonRange(h, home) <= 9)
@@ -2030,7 +2031,7 @@ function garrisonManeuver(room: any, crew: any, posts: any, hostiles: any, focus
                 || String(a.id || a.name).localeCompare(String(b.id || b.name)))[0]);
     const retreat = crew.some((c: any) => c.hits < c.hitsMax * 0.7 || (uncovered.get(c.name) || 0) > c.hits * 0.22);
     if (!target && garrisonRange(pivot, home) === 0 && !retreat) return;
-    const closed = garrisonBlocks(room, crew), terrain: any = Game.map.getRoomTerrain(room.name);
+    const closed = garrisonBlocks(room, crew); const terrain: any = Game.map.getRoomTerrain(room.name);
     const towers = (room.tower || []).filter((t: any) => t.my !== false && (t.store?.[RESOURCE_ENERGY] || 0) >= 10);
     const healBudget = crew.reduce((n: any, c: any) => n + garrisonPower(c, HEAL, "heal", 12), 0);
     const firepower: any = crew.map(garrisonWeapon);
@@ -2040,17 +2041,17 @@ function garrisonManeuver(room: any, crew: any, posts: any, hostiles: any, focus
     });
     const before = pressure(pivot.x, pivot.y);
     const deathPressure = (p: any): any => Math.max(...p.map((n: any, i: number) => n / Math.max(1, crew[i].hits)));
-    let best = -Infinity, next: any = null;
+    let best = -Infinity; let next: any = null;
     // 原地不动也是候选；平手时绝不乱走，也不会变成单独追人。
     for (const [dx, dy] of [[0, 0], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1]]) {
-        const x = pivot.x + dx, y = pivot.y + dy, pos = { x, y, roomName: room.name };
+        const x = pivot.x + dx; const y = pivot.y + dy; const pos = { x, y, roomName: room.name };
         if (garrisonRange(pos, home) > 6 || !garrisonSquareLegal(room, x, y, closed, terrain)) continue;
         if (crew.some((c: any) => w31Interior(room, c.pos) && !w31Interior(room, { x: c.pos.x + dx, y: c.pos.y + dy }))) continue;
         if (GARRISON_OFFSETS.some(([a, b]: any) => garrisonRange({ x: x + a, y: y + b }, room.controller) <= 2)) continue;
         if (towers.length && !GARRISON_OFFSETS.every(([a, b]: any) => towers.some((t: any) => garrisonRange({ x: x + a, y: y + b }, t) <= towerRange))) continue;
-        const after = pressure(x, y), damage = after.reduce((n: any, v: any) => n + v, 0), prevDamage = before.reduce((n: any, v: any) => n + v, 0);
+        const after = pressure(x, y); const damage = after.reduce((n: any, v: any) => n + v, 0); const prevDamage = before.reduce((n: any, v: any) => n + v, 0);
         if ((dx || dy) && !retreat && ((damage > healBudget * 0.95 && damage > prevDamage) || deathPressure(after) > 0.5)) continue;
-        const d = garrisonRange(pos, home), targetDistance = target ? garrisonRange(pos, target) : 0;
+        const d = garrisonRange(pos, home); const targetDistance = target ? garrisonRange(pos, target) : 0;
         const shots = target ? crew.reduce((n: any, c: any, i: number) => n + garrisonFirepower(firepower[i],
             garrisonRange({ x: x + c.pos.x - pivot.x, y: y + c.pos.y - pivot.y }, target)), 0) : 0;
         const covered = cover && hostiles.length ? crew.filter((c: any) =>
@@ -2078,12 +2079,12 @@ function garrisonEntryTile(gate: any): any {
 /** 在锚点附近挑一组驻防点位：优先四人齐射能覆盖入口的方阵，其次少占路/少挤占。 */
 function garrisonPositions(room: any, cfg: any, count: any): any {
     const anchor = cfg.anchor || GARRISON_DEFAULT_ANCHOR;
-    const range = cfg.towerRange || 7, entry = cfg.entry;
-    const key = room.name + ":" + anchor.x + ":" + anchor.y + ":" + count + ":" + range + ":" + (entry ? entry.x + ":" + entry.y : "-"),
-        cached = garrisonPostCache[key];
+    const range = cfg.towerRange || 7; const entry = cfg.entry;
+    const key = room.name + ":" + anchor.x + ":" + anchor.y + ":" + count + ":" + range + ":" + (entry ? entry.x + ":" + entry.y : "-");
+        const cached = garrisonPostCache[key];
     if (cached && Game.time - cached.tick < 20) return cached.posts;
     const terrain: any = Game.map.getRoomTerrain(room.name);
-    const blockers: any = new Set<any>(), roads: any = new Set<any>();
+    const blockers: any = new Set<any>(); const roads: any = new Set<any>();
     for (const obj of room.find(FIND_STRUCTURES)) {
         const p = obj.pos.x * 50 + obj.pos.y;
         if (obj.structureType === "road") roads.add(p);
@@ -2095,7 +2096,7 @@ function garrisonPositions(room: any, cfg: any, count: any): any {
     const legal = (x: any, y: any): any => x > 0 && y > 0 && x < 49 && y < 49 && terrain.get(x, y) !== TERRAIN_MASK_WALL
         && w31Interior(room, { x, y }) && !blockers.has(x * 50 + y) && garrisonRange({ x, y }, room.controller) > 3
         && (!towers.length || towers.some((t: any) => garrisonRange({ x, y }, t) <= range));
-    let best: any, bestCoverage = 0, score = Infinity;
+    let best: any; let bestCoverage = 0; let score = Infinity;
     for (let x = anchor.x - 4; x <= anchor.x + 4; x++) for (let y = anchor.y - 4; y <= anchor.y + 4; y++) {
         const slots: any[] = GARRISON_OFFSETS.slice(0, Math.max(4, count)).map(([dx, dy]: any[]) => [x + dx, y + dy]);
         if (!slots.slice(0, 4).every(([a, b]: any[]) => legal(a, b))) continue;
@@ -2175,7 +2176,7 @@ const garrisonPro: any = {
     /** 守门人波次帧：主位/预备位（旗下方两格）、交接（只在预备位满编时放行）、准备状态。 */
     keeperFrame(room: any): any {
         if (room._garrisonKeeperFrame) return room._garrisonKeeperFrame;
-        const cfg = garrisonPro.config(room.name), keeper = garrisonKeeperConfig(cfg);
+        const cfg = garrisonPro.config(room.name); const keeper = garrisonKeeperConfig(cfg);
         if (!keeper || cfg.active === false || cfg.targetShard !== Game.shard.name || !room.controller?.my) return;
         const flag = guardFlag(room, cfg);
         const pivot = flag && flag.x <= 47 && flag.y >= 3 && flag.y <= 47 ? flag : keeper;
@@ -2189,7 +2190,7 @@ const garrisonPro: any = {
             waves.get(t.wave).push(c);
         }
         const groups: any = [...waves.entries()].sort((a: any, b: any) => a[0] - b[0]).map(([wave, list]: any) => {
-            const slots = garrisonBestSlots(list, (c: any) => garrisonPro.spec(c)), crew = slots.filter(Boolean), pivot = garrisonPivot(crew);
+            const slots = garrisonBestSlots(list, (c: any) => garrisonPro.spec(c)); const crew = slots.filter(Boolean); const pivot = garrisonPivot(crew);
             const full = crew.length === 4 && slots.every((c: any, i: number) => garrisonBodyReady(c, i));
             return { wave, slots, crew, pivot, full };
         });
@@ -2240,7 +2241,7 @@ const garrisonPro: any = {
                 if (!validGuardPost(room, cfg) || garrisonHostiles(room).some(garrisonArmed)) return { ready: false, members: [] };
             }
             const groups: any = garrisonPro.pairRoster(room, cfg.roomName);
-            const flag = guardFlag(room, cfg), posts: any = pairPosts(room, cfg, groups);
+            const flag = guardFlag(room, cfg); const posts: any = pairPosts(room, cfg, groups);
             for (const [wave, crew] of groups) {
                 if (typeof wave !== "number") continue;
                 const seats = posts.get(wave);
@@ -2251,7 +2252,7 @@ const garrisonPro: any = {
                     || c.pos.y >= 49 || c.pos.y <= 0)) continue;
                 const members = crew.map((c: any) => c.name);
                 if (garrisonPro.spec(crew[0]).gateColumn) {
-                    const key = wave + ":rear", rear = groups.get(key), post = posts.get(key);
+                    const key = wave + ":rear"; const rear = groups.get(key); const post = posts.get(key);
                     if (!post || !rear?.every((c: any, i: number) => c && garrisonBodyReady(c, i + 2))
                         || garrisonRange(rear[0], post.front) !== 0 || garrisonRange(rear[1], post.medic) !== 0
                         || garrisonRange(crew[0], rear[0]) !== 1) continue;
@@ -2284,7 +2285,7 @@ const garrisonPro: any = {
                 if (garrisonRange(creep, seat) > 0) {
                     const next = creep.pos.findPathTo(seat, { range: 0, maxRooms: 1, maxOps: 1500 })[0];
                     // findPathTo 返回纯坐标，getDirectionTo 解析不了，这里自己推方向。
-                    const dx = next ? Math.sign(next.x - creep.pos.x) : 0, dy = next ? Math.sign(next.y - creep.pos.y) : 0;
+                    const dx = next ? Math.sign(next.x - creep.pos.x) : 0; const dy = next ? Math.sign(next.y - creep.pos.y) : 0;
                     const direction = [[0, 0], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1]]
                         .findIndex(([a, b]: any) => a === dx && b === dy);
                     if (direction > 0) creep.move(direction);
@@ -2309,11 +2310,11 @@ const garrisonPro: any = {
         if (!wave.full || wave.slots[task.slot] !== creep) return;
         const p = wave.goal;
         if (garrisonRange(wave.pivot, p) === 0) return;
-        const closed = garrisonBlocks(room, wave.crew), terrain: any = Game.map.getRoomTerrain(room.name);
+        const closed = garrisonBlocks(room, wave.crew); const terrain: any = Game.map.getRoomTerrain(room.name);
         if (!garrisonSquareLegal(room, p.x, p.y, closed, terrain)) return;
         if (wave.pivot) return garrisonNavigateSquare(wave.crew, wave.pivot, [{ pos: p, range: 0 }],
             task.roomName + ":keeper:" + task.wave, undefined, true);
-        const [dx, dy] = GARRISON_OFFSETS[task.slot], spot = new RoomPosition(p.x + dx, p.y + dy, room.name);
+        const [dx, dy] = GARRISON_OFFSETS[task.slot]; const spot = new RoomPosition(p.x + dx, p.y + dy, room.name);
         if (garrisonRange(creep, spot) > 0) creep.moveTo(spot, { range: 0, maxRooms: 1, reusePath: 5 });
         return undefined;
     },
@@ -2375,7 +2376,7 @@ const garrisonPro: any = {
 
     /** 过门闸门：配置/分片/路线/体型/落地报告/放行记录全满足才放行（门前环 + 有序放行）。 */
     canEnterPortal(creep: any, task: any, portal: any): any {
-        const tag = task.garrisonPortal, cfg = garrisonPro.config(tag.roomName), route = cfg && garrisonLandmarks(cfg);
+        const tag = task.garrisonPortal; const cfg = garrisonPro.config(tag.roomName); const route = cfg && garrisonLandmarks(cfg);
         const state = garrisonDispatchState(cfg, tag.cohort);
         if (!cfg || !route || cfg.active === false || cfg.originShard !== Game.shard.name
             || portal.destination?.shard !== cfg.targetShard || portal.destination?.room !== route.landingRoom
@@ -2399,7 +2400,7 @@ const garrisonPro: any = {
             // 第一次穿越之前要重新核对全部点名成员；记录过短放行之后，剩下成员有短窗口逐个过。
             if (release.startedAt == null) {
                 if (!release.names.every((n: any) => {
-                    const c = Game.creeps[n], s = c && garrisonPro.spec(c);
+                    const c = Game.creeps[n]; const s = c && garrisonPro.spec(c);
                     return c && !c.spawning && s?.wave === state.wave && garrisonBodyReady(c, s.slot)
                         && garrisonRange(c, portal) <= 4;
                 })) return false;
@@ -2478,8 +2479,8 @@ const garrisonPro: any = {
                 }]);
             if (scout) (cfg.tripwireSentAt ||= {})[scoutRoom] = Game.time;
         }
-        const hostiles = garrisonHostiles(room), units: any = garrisonPro.units(cfg.roomName);
-        const keeper = garrisonKeeperConfig(cfg), keeperStatus: any = keeper ? garrisonPro.keeperStatus(room) : undefined;
+        const hostiles = garrisonHostiles(room); const units: any = garrisonPro.units(cfg.roomName);
+        const keeper = garrisonKeeperConfig(cfg); const keeperStatus: any = keeper ? garrisonPro.keeperStatus(room) : undefined;
         const armedPlayer = hostiles.some((c: any) => c.owner?.username !== "Invader"
             && c.owner?.username !== "Source Keeper" && garrisonArmed(c));
         // 门卫房在 safe mode 期间也必须继续补员：safe mode 只是暂时的无敌窗，
@@ -2490,7 +2491,7 @@ const garrisonPro: any = {
         const postRoom = guardPostRoom(cfg);
         const fighters: any = units.filter((c: any) => garrisonPro.spec(c).taskName === "crossShardGarrison");
         const members = fighters.map((c: any) => {
-            const t = garrisonPro.spec(c), landed = c.room.name === postRoom;
+            const t = garrisonPro.spec(c); const landed = c.room.name === postRoom;
             // 守门人波次要占住真正的射击方阵才算部署；仅到达房间不该触发替换。
             const onDuty = landed && (!garrisonKeeperWave(keeper, t.wave, t.cohort)
                 || keeperStatus?.ready && keeperStatus.wave === t.wave);
@@ -2681,7 +2682,7 @@ const garrisonPro: any = {
             for (const slot of missing) {
                 const design = garrisonBodySpec(slot, formation);
                 if (!design) { state.dispatchError = "missing requested team body"; return; }
-                for (const [type, amount] of Object.entries(design.boosts)) recipe[type] = (recipe[type] || 0) + amount;
+                for (const [type, amount] of Object.entries(design.boosts)) recipe[type] = (recipe[type] || 0) + Number(amount);
             }
             const cost = Utils.getBodyEnergyNeed(spec.body);
             const options: any[] = Array.isArray(state.donors) ? state.donors : [];
@@ -2697,7 +2698,7 @@ const garrisonPro: any = {
             state.spawnRoom = donor.spawnRoom; state.originRoute = donor.originRoute;
             state.formation = formation;
         }
-        const room: any = Game.rooms[state.spawnRoom], land = garrisonLandmarks(cohort === "defense"
+        const room: any = Game.rooms[state.spawnRoom]; const land = garrisonLandmarks(cohort === "defense"
             ? { ...cfg, spawnRoom: state.spawnRoom, originRoute: state.originRoute } : cfg);
         if (!room?.my || !land) return;
         const available = (): any => room.currentEnergyAvailable ?? room.energyAvailable;
@@ -2724,7 +2725,7 @@ const garrisonPro: any = {
         for (const slot of missing) {
             const spec = garrisonBodySpec(slot, state.formation);
             if (!spec) { state.dispatchError = "missing requested team body"; return; }
-            const { body, boosts } = spec, cost = Utils.getBodyEnergyNeed(body);
+            const { body, boosts } = spec; const cost = Utils.getBodyEnergyNeed(body);
             if (!free() || available() < cost) { state.dispatchError = "waiting spawn capacity"; return; }
             if (!StationLab.boostAble(room, boosts)) { state.dispatchError = "boostAble=false"; return; }
             // StationLab 会就地消费 task.data：不能把 role 缓存的配方直接给它，
@@ -2770,7 +2771,7 @@ const garrisonPro: any = {
     scout(creep: any, task: any): any {
         if (Game.shard.name === task.originShard) return garrisonPro.startPortal(creep, task, "scout");
         if (Game.shard.name !== task.targetShard) return;
-        const room = creep.room, route = task.landingRoute, index = route?.indexOf(room.name) ?? -1;
+        const room = creep.room; const route = task.landingRoute; const index = route?.indexOf(room.name) ?? -1;
         const atLanding = room.name === task.landingRoom;
         if (atLanding) {
             const clear = garrisonLandingClear(room);
@@ -2831,7 +2832,7 @@ const garrisonPro: any = {
      * 出走廊/家门口外跳向守门房、对齐后按路线单列推进、门口发 portalStage/portalCrew 放行。
      */
     travelPair(creep: any, task: any, arrived: any, crew: any, waveCrew: any = crew): any {
-        const room = creep.room, cfg = garrisonPro.config(task.roomName);
+        const room = creep.room; const cfg = garrisonPro.config(task.roomName);
         if (!arrived && task.portalReleased) return garrisonPro.startPortal(creep, task, "member");
         const transit = arrived && !room.controller?.owner && task.landingRoute?.includes(room.name);
         if (transit && room.name === task.landingRoom && !task.roomExit
@@ -3013,7 +3014,7 @@ const garrisonPro: any = {
             }
             return garrisonPro.startPortal(creep, task, "member");
         }
-        const room = creep.room, seen = garrisonHostiles(room);
+        const room = creep.room; const seen = garrisonHostiles(room);
         const route = arrived ? task.landingRoute : task.originRoute;
         const index = route?.indexOf(room.name) ?? -1;
         const next = route?.[index + 1];
@@ -3049,8 +3050,8 @@ const garrisonPro: any = {
         const pinnedNext = GARRISON_W31_ORIGIN_ROUTE[GARRISON_W31_ORIGIN_ROUTE.indexOf(room.name) + 1];
         const pin = arrived && next === task.roomName ? garrisonPro.config(task.roomName)?.entryGate
             : !arrived && task.roomName === GARRISON_ROOM && next === pinnedNext ? GARRISON_W31_GATES[room.name] : undefined;
-        const chosen = garrisonExitPlan(room, next, pivot, crew, pin) || [],
-            near = chosen.find((x: any) => x.pos.isEqualTo(pivot));
+        const chosen = garrisonExitPlan(room, next, pivot, crew, pin) || [];
+            const near = chosen.find((x: any) => x.pos.isEqualTo(pivot));
         if (near) {
             const landing = { x: near.exit.x, y: near.exit.y };
             if (near.dir === LEFT) landing.x = 49; else if (near.dir === RIGHT) landing.x = 0;
@@ -3071,7 +3072,7 @@ const garrisonPro: any = {
         if (room._garrisonCombatFrame) return room._garrisonCombatFrame;
         const cfg = garrisonPro.config(room.name);
         if (!cfg || cfg.active === false || cfg.targetShard !== Game.shard.name) return;
-        const keeper = garrisonKeeperConfig(cfg), intercept = garrisonPro.keeperIntercept(room, keeper);
+        const keeper = garrisonKeeperConfig(cfg); const intercept = garrisonPro.keeperIntercept(room, keeper);
         const all: any = garrisonPro.units(room.name).filter((c: any) => !c.spawning && c.room.name === room.name
             && garrisonPro.spec(c).taskName === "crossShardGarrison" && (intercept || !garrisonKeeperWave(keeper, garrisonPro.spec(c).wave, garrisonPro.spec(c).cohort)));
         if (!all.length) return;
@@ -3082,7 +3083,7 @@ const garrisonPro: any = {
             waves.get(w).push(c);
         }
         const ready: any = [...waves.entries()].map(([wave, cs]: any) => {
-            const slots = garrisonBestSlots(cs, (c: any) => garrisonPro.spec(c)), crew = slots.filter(Boolean);
+            const slots = garrisonBestSlots(cs, (c: any) => garrisonPro.spec(c)); const crew = slots.filter(Boolean);
             return { wave, slots, count: crew.length, formed: !!garrisonPivot(crew) };
         });
         ready.sort((a: any, b: any) => b.count - a.count || Number(b.formed) - Number(a.formed) || (b.wave || 0) - (a.wave || 0));
@@ -3103,11 +3104,11 @@ const garrisonPro: any = {
         const canShoot = new Set<any>([...inRange.values()].flat().map((c: any) => c.name));
         const { projected, heal } = garrisonPlanHealing(crew, incoming, canShoot);
         const shotChoices: any[] = [];
-        let focus: any, focusNet = 0, bestTier = -1, best = -Infinity;
+        let focus: any; let focusNet = 0; let bestTier = -1; let best = -Infinity;
         for (const e of armed) {
             // 防御移动仍被围栏限制，但已在进场途中挨打的队友可以原地开火不前进。
             const shots = (c: any): any => {
-                const h = heal.get(c.name), [ranged, melee] = weapons.get(c);
+                const h = heal.get(c.name); const [ranged, melee] = weapons.get(c);
                 return garrisonFirepower([h?.direct === false ? 0 : ranged, h ? 0 : melee], garrisonRange(c, e));
             };
             const shooters: any = inRange.get(e).filter((c: any) => shots(c) > 0);
@@ -3135,7 +3136,7 @@ const garrisonPro: any = {
         // 能够到小队集火目标的人全部打它；射界不同的成员改打自己能打到的最佳敌人，而不是白丢一回合。
         for (const { target, shooters } of shotChoices)
             for (const c of shooters) if (!shots.has(c.name)) shots.set(c.name, target);
-        const pivot = garrisonPivot(crew), formed = !!pivot;
+        const pivot = garrisonPivot(crew); const formed = !!pivot;
         if (formed) delete garrisonReformRetreat[room.name];
         const underFire = w31 && crew.some((c: any) => incoming.get(c.name) > 0);
         const intruders: any = w31 ? armed.filter((e: any) => w31Interior(room, e.pos)) : [];
@@ -3164,9 +3165,9 @@ const garrisonPro: any = {
         const outsideContact = outside && contact && !firingPosts.length;
         const direction = formed && !transfer && !ingress && garrisonManeuver(room, crew, outsideContact ? [pivot] : posts, armed,
             focus, projected, outsideContact ? 50 : hasEntry ? 19 : 8, cover);
-        let patient: any, deficit = 0;
+        let patient: any; let deficit = 0;
         for (const c of crew) {
-            const loss = projected.get(c.name), damage = incoming.get(c.name);
+            const loss = projected.get(c.name); const damage = incoming.get(c.name);
             if (damage <= 0 || loss <= c.hitsMax - c.hits) continue; // 已分配的治疗足以覆盖来袭齐射
             const shortfall = loss - c.hitsMax * 0.55;
             if (shortfall > deficit) { patient = c; deficit = shortfall; }
@@ -3226,7 +3227,7 @@ const garrisonPro: any = {
             return creep.moveTo(new RoomPosition(x, y, postRoom), { range: 0, maxRooms: 1, reusePath: 3 });
         }
         if (gateColumn(task)) {
-            const room = creep.room, pair: any = garrisonPro.pairRoster(room, task.roomName).get(columnKey(task));
+            const room = creep.room; const pair: any = garrisonPro.pairRoster(room, task.roomName).get(columnKey(task));
             if (postRoom !== task.roomName && !validGuardPost(room, order)) return;
             if (task.roomExit?.to === room.name) delete task.roomExit;
             if (pair && !pair.acted) {
@@ -3248,7 +3249,7 @@ const garrisonPro: any = {
             return garrisonPro.defendKeeper(creep, task, creep.room);
         const f = garrisonPro.combatFrame(creep.room);
         if (!f) { garrisonSoloCombat(creep, creep.room); return; }
-        const i = task.slot, other = f.slots[i], post = f.posts[i];
+        const i = task.slot; const other = f.slots[i]; const post = f.posts[i];
         if (other !== creep) {
             // 不是当前方阵的波次也要打：站在敌人旁边发呆的守军正是要防的失效场景。
             garrisonSoloCombat(creep, creep.room);

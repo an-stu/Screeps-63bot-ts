@@ -26,7 +26,7 @@ Creep.prototype.registerMinRoom = function (this: any): void {
 /** 去目标房（旗所在房）。 */
 Creep.prototype.minRoom = function (this: any): void {
     const task = this.lastTask();
-    if (this.room.name != task.roomName) {
+    if (this.room.name !== task.roomName) {
         this.moveTo(task, { visualizePathStyle: { stroke: "#67ffed" } });
     }
 };
@@ -41,7 +41,7 @@ Creep.prototype.minRoomUpgrade = function (this: any): void {
     const flag = Game.flags[this.lastTask().id];
     if (!flag) return;
     if (!this.pos.isEqualTo(flag)) this.moveTo(flag);
-    if (this.minRoomAutoBuild() == OK) return;
+    if (this.minRoomAutoBuild() === OK) return;
     this.minRoomAutoPick();
     const spawn: any = this.room.spawn.filter((e: any) => e.pos.isNearTo(flag)).head();
     let renew: any = "ERR";
@@ -51,7 +51,7 @@ Creep.prototype.minRoomUpgrade = function (this: any): void {
         renew = spawn.renewCreep(this);
     }
     if (spawn && this.pos.isNearTo(spawn)) {
-        if (renew == "ERR") {
+        if (renew === "ERR") {
             this.lastTask().lastRenewTimes = 0;
             // 续不动了：造一只 WORK/MOVE 的小爬在 spawn 旁回收自己
             const task = [UtilsTask.task(spawn, "minRoomRecycleCreep")];
@@ -59,26 +59,26 @@ Creep.prototype.minRoomUpgrade = function (this: any): void {
             StationHive.trySpawn(this.room, this.room.name, [WORK, MOVE], "suicide", task,
                 { directions: [RIGHT], energyStructures });
         }
-        if (renew == OK) {
+        if (renew === OK) {
             this.lastTask().lastRenewTimes = (this.lastTask().lastRenewTimes || 0) + 1;
         }
         const container: any = this.pos.findInRange(FIND_STRUCTURES, 1)
-            .filter((e: any) => e.structureType == STRUCTURE_CONTAINER && e.store[RESOURCE_ENERGY]).head();
+            .filter((e: any) => e.structureType === STRUCTURE_CONTAINER && e.store[RESOURCE_ENERGY]).head();
         if (container && container.hits / container.hitsMax < 0.95) {
             this.repair(container);
         } else {
             // spawn / terminal 上必须盖 rampart，然后修脚下最烂的那块
-            let rampart: any = spawn.pos.lookFor(LOOK_STRUCTURES).filter((e: any) => e.structureType == STRUCTURE_RAMPART).head();
+            let rampart: any = spawn.pos.lookFor(LOOK_STRUCTURES).filter((e: any) => e.structureType === STRUCTURE_RAMPART).head();
             if (!rampart) spawn.pos.createConstructionSite(STRUCTURE_RAMPART);
 
             if (this.room.terminal) {
                 const terminalRampart = this.room.terminal.pos.lookFor(LOOK_STRUCTURES)
-                    .filter((e: any) => e.structureType == STRUCTURE_RAMPART).head();
+                    .filter((e: any) => e.structureType === STRUCTURE_RAMPART).head();
                 if (!terminalRampart) this.room.terminal.pos.createConstructionSite(STRUCTURE_RAMPART);
             }
 
             rampart = this.pos.findInRange(FIND_STRUCTURES, 1, {
-                filter: (e: any) => e.structureType == STRUCTURE_RAMPART && e.my,
+                filter: (e: any) => e.structureType === STRUCTURE_RAMPART && e.my,
             }).maxBy((e: any) => -e.hits);
             this.repair(rampart);
         }
@@ -104,9 +104,9 @@ Creep.prototype.minRoomHarvest = function (this: any): void {
 
 /** 就近补能/建造（每 2 tick 一次，避免抖动）。 */
 Creep.prototype.minRoomAutoBuild = function (this: any): any {
-    if (this.storeUsed() > 0 && this.ticksToLive % 2 == 0) {
+    if (this.storeUsed() > 0 && this.ticksToLive % 2 === 0) {
         let target: any = this.pos.findInRange(FIND_STRUCTURES, 1, {
-            filter: (e: any) => e.structureType != STRUCTURE_SPAWN && e.structureType != STRUCTURE_CONTAINER
+            filter: (e: any) => e.structureType !== STRUCTURE_SPAWN && e.structureType !== STRUCTURE_CONTAINER
                 && e.store && e.store.getFreeCapacity(RESOURCE_ENERGY) > 0,
         }).head();
         if (target) return this.transfer(target, RESOURCE_ENERGY);
@@ -120,13 +120,13 @@ Creep.prototype.minRoomAutoBuild = function (this: any): any {
 Creep.prototype.minRoomAutoPick = function (this: any): any {
     if (!this.storeFull()) {
         let target: any = this.pos.findInRange(FIND_DROPPED_RESOURCES, 1)
-            .filter((e: any) => e.resourceType == RESOURCE_ENERGY).head();
+            .filter((e: any) => e.resourceType === RESOURCE_ENERGY).head();
         if (target) return this.pickup(target);
         target = this.pos.findInRange(FIND_TOMBSTONES, 1)
             .filter((e: any) => e.store[RESOURCE_ENERGY]).head();
         if (target) return this.withdraw(target, RESOURCE_ENERGY);
         target = this.pos.findInRange(FIND_STRUCTURES, 1)
-            .filter((e: any) => e.structureType == STRUCTURE_CONTAINER && e.store[RESOURCE_ENERGY]).head();
+            .filter((e: any) => e.structureType === STRUCTURE_CONTAINER && e.store[RESOURCE_ENERGY]).head();
         if (target) return this.withdraw(target, RESOURCE_ENERGY);
     }
     return undefined;
@@ -138,7 +138,7 @@ const pro: any = {
     /** 选矿点旁「可走邻格最多」的站位，留给后续扩展与搬运。 */
     findSourceHarvestPos(source: any): any {
         let cnt = 0;
-        let finalPos: any = undefined;
+        let finalPos: any;
         source.pos.nearPos().forEach((pos: any) => {
             if (pos.walkable()) {
                 const ableCnt = pos.walkableAroundCnt();
@@ -174,11 +174,11 @@ const pro: any = {
                 let t = 0;
                 // 矿点旁 4 格：第一格塔，其余扩展（跳过出口格）
                 new RoomPosition(e.pos.x, e.pos.y, room.name).nearPos(1)
-                    .filter((p: any) => (p.x != e.exit.x || p.y != e.exit.y)
+                    .filter((p: any) => (p.x !== e.exit.x || p.y !== e.exit.y)
                         && (p.walkable() || p.lookFor(LOOK_STRUCTURES).length || p.lookFor(LOOK_CONSTRUCTION_SITES).length))
                     .take(4)
                     .forEach((p: any) => {
-                        if (t != 0) p.createConstructionSite(STRUCTURE_EXTENSION);
+                        if (t !== 0) p.createConstructionSite(STRUCTURE_EXTENSION);
                         else p.createConstructionSite(STRUCTURE_TOWER);
                         t++;
                     });
@@ -200,9 +200,9 @@ const pro: any = {
             .sort((a: any, b: any) => liveSource(b.id)
                 ? liveSource(b.id).energy - liveSource(a.id).energy : 0)
             .forEach((data: any) => {
-                const posLen = room[data["id"]].pos.nearPos(1).filter((e: any) => e.walkable()).length;
+                const posLen = room[data.id].pos.nearPos(1).filter((e: any) => e.walkable()).length;
                 const targetCnt = posLen * 1.5 - room.creeps("minRoomWorker")
-                    .filter((e: any) => e.headTask() && e.headTask().id == data["id"]).length;
+                    .filter((e: any) => e.headTask() && e.headTask().id === data.id).length;
                 if (Math.min(6, Math.ceil(targetCnt)) > 0) {
                     const creep = room.creeps("minRoomWorker").filter((e: any) => e.storeEmpty() && e.isFree()).head();
                     if (creep) creep.addTask(StationSources.generatorReleaseAbleHarTask(data));
@@ -224,11 +224,11 @@ const pro: any = {
         const tasks = [UtilsTask.task(room.controller, "minRoom", "registerMinRoom")];
         // 有 5 个以上 HEAL 的玩家部队出现 → 暂停出兵 1500 tick，先躲几波
         const hostileCnt = room.find(FIND_HOSTILE_CREEPS, {
-            filter: (e: any) => e.owner.username != "Invader" && e.body.filter((p: any) => p.type == HEAL).length >= 5,
+            filter: (e: any) => e.owner.username !== "Invader" && e.body.filter((p: any) => p.type === HEAL).length >= 5,
         }).length;
         if (hostileCnt) flag.memory.hostileFindTime = Game.time;
         if (room.creeps("minRoomWorker", false).length < 3
-            && (global.taskDispatchThrottle === false || (Game.time + room.hashCode()) % 7 == 0)
+            && (global.taskDispatchThrottle === false || (Game.time + room.hashCode()) % 7 === 0)
             && Game.time > (flag.memory.hostileFindTime || 0) + 1500) {
             const spawnRoom: any = StationHive.getClosestSpawnRoom(room, 6, 6);
             if (!spawnRoom) return;
@@ -237,25 +237,25 @@ const pro: any = {
         flag.memory.creeps = flag.memory.creeps || [];
         flag.memory.creeps = flag.memory.creeps.filter((id: string) => Game.getObjectById(id as any));
         const creeps = flag.memory.creeps.map((id: string) => Game.getObjectById(id as any))
-            .filter((e: any) => e.room.name == room.name).sort((a: any, b: any) => b.ticksToLive - a.ticksToLive);
+            .filter((e: any) => e.room.name === room.name).sort((a: any, b: any) => b.ticksToLive - a.ticksToLive);
         pro.generatorSourcePos(room, flag);
-        if (Game.time % 30 == 0) {
+        if (Game.time % 30 === 0) {
             pro.tryCreateStructs(room, flag);
         }
         // 2 级前或没 spawn：不轮换任务，只挖矿/建造
         if (room.level < 2 || !room.spawn.length) {
-            creeps.filter((e: any) => e.headTask() && e.headTask().taskName == "minRoom")
+            creeps.filter((e: any) => e.headTask() && e.headTask().taskName === "minRoom")
                 .forEach((e: any) => e.memory.tasks = []);
             pro.workWithNoRenew(room);
             return;
         }
-        const needExchange = creeps.filter((e: any) => e.memory.tasks.length != 2).length;
-        if ((Game.time + room.hashCode()) % 600 == 0 || needExchange) { // 交换任务
+        const needExchange = creeps.filter((e: any) => e.memory.tasks.length !== 2).length;
+        if ((Game.time + room.hashCode()) % 600 === 0 || needExchange) { // 交换任务
             const source = room.source.sort((a: any, b: any) => a.id.localeCompare(b.id));
             if (creeps.length >= 1) {
                 creeps.head().memory.tasks = [tasks[0], UtilsTask.task(source[0], "minRoomHarvest")];
             }
-            if (creeps.length == 3) {
+            if (creeps.length === 3) {
                 creeps[1].memory.tasks = [tasks[0], UtilsTask.task(source[1], "minRoomHarvest")];
             }
             if (creeps.length > 1) {

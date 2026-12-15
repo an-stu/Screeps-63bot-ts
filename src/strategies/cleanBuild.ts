@@ -27,14 +27,14 @@ const CLEAN_BUILD_FLAG_PREFIX = "cleanBuild";
 (Creep.prototype as any).cleanBuild = function (this: any): void {
     const flag = this.headTaskFlag();
     const mainRoom = this.mainRoom();
-    if (flag && this.room.name != flag.pos.roomName) this.moveTo(flag);
+    if (flag && this.room.name !== flag.pos.roomName) this.moveTo(flag);
     else if (this.store.isEmpty()) {
         // 新占领房里可能留着没激活的敌方 spawn 或废墟，会挡住本房 RCL 的建筑上限：
         // 所有敌方可攻击建筑都要拆，不只是旧墙/城墙。
         // 选目标统一 ignoreCreeps=true（移动优化器的默认值）：显式写 false 会让选路被爬带偏、
         // 撞到爬时反复重寻路。
         const struct = this.pos.findClosestByPath(FIND_STRUCTURES, {
-            filter: (structure: any) => structure.hits && !structure.my && structure.structureType != STRUCTURE_CONTROLLER,
+            filter: (structure: any) => structure.hits && !structure.my && structure.structureType !== STRUCTURE_CONTROLLER,
             ignoreCreeps: true,
         });
         if (struct) this.addTaskAndExec(UtilsTask.task(struct, "collectStructEnergy"));
@@ -55,7 +55,7 @@ const CLEAN_BUILD_FLAG_PREFIX = "cleanBuild";
             ? StationSources.blueprintWalkableSet(this.room)
             : null;
         const struct = this.pos.findClosestByPath(FIND_STRUCTURES, {
-            filter: (e: any) => e.structureType == STRUCTURE_ROAD && e.hits / e.hitsMax < 0.5
+            filter: (e: any) => e.structureType === STRUCTURE_ROAD && e.hits / e.hitsMax < 0.5
                 && (!plannedRoad || plannedRoad.has(e.pos.x + ":" + e.pos.y)),
             range: 3,
         });
@@ -69,13 +69,13 @@ const CLEAN_BUILD_FLAG_PREFIX = "cleanBuild";
 (Creep.prototype as any).collectStructEnergy = function (this: any): void {
     const obj = this.lastTaskObj();
     if (!obj || this.storeFull()) return this.popTask();
-    if (this.dismantle(obj) == ERR_NOT_IN_RANGE) {
+    if (this.dismantle(obj) === ERR_NOT_IN_RANGE) {
         this.moveTo(obj);
-        if (obj.pos.inRangeTo(this, 2) && this.memory.lastPos && this.memory.lastPos.time == 2) {
+        if (obj.pos.inRangeTo(this, 2) && this.memory.lastPos && this.memory.lastPos.time === 2) {
             return this.popTask();
         }
     }
-    if (this.ticksToLive % 3 == 0) this.memory.dontPullMe = false;
+    if (this.ticksToLive % 3 === 0) this.memory.dontPullMe = false;
 };
 
 /** 回主房续命：同一 spawn 只续一次（_renew_used），贴身后 renew 失败即 pop 并转发能量，每 3 tick 放开拉动。 */
@@ -86,26 +86,26 @@ const CLEAN_BUILD_FLAG_PREFIX = "cleanBuild";
     if (!this.pos.isNearTo(obj)) {
         this.moveTo(obj);
     } else {
-        if (obj.renewCreep(this) != OK) this.popTask().execLastTask();
+        if (obj.renewCreep(this) !== OK) this.popTask().execLastTask();
         this.transfer(obj, RESOURCE_ENERGY);
     }
-    this.memory.dontPullMe = this.ticksToLive % 3 == 0;
+    this.memory.dontPullMe = this.ticksToLive % 3 === 0;
 };
 
 /** 升控制器：没能量就 pop，3 格内远程升级；能量耗尽或主房控制器被封锁（upgradeBlocked）时 pop 回退上一任务。 */
 (Creep.prototype as any).upgradeWithEnergy = function (this: any): void {
-    if (this.store[RESOURCE_ENERGY] == 0) {
+    if (this.store[RESOURCE_ENERGY] === 0) {
         return this.popTask();
     }
     const obj = this.lastTaskObj();
     const code = this.upgradeController(obj);
-    if (code == ERR_NOT_IN_RANGE) {
+    if (code === ERR_NOT_IN_RANGE) {
         this.moveTo(obj, { range: 3 });
     }
-    if (this.store[RESOURCE_ENERGY] == 0 || this.mainRoom().controller.upgradeBlocked) {
+    if (this.store[RESOURCE_ENERGY] === 0 || this.mainRoom().controller.upgradeBlocked) {
         this.popTask().execLastTask();
     }
-    if (this.ticksToLive % 3 == 0) this.memory.dontPullMe = false;
+    if (this.ticksToLive % 3 === 0) this.memory.dontPullMe = false;
 };
 
 const pro = {
@@ -115,15 +115,15 @@ const pro = {
      * cleanBuild + registerCleanBuild。
      */
     exec(): void {
-        if (global.taskDispatchThrottle !== false && Game.time % 10 != 0) return;
+        if (global.taskDispatchThrottle !== false && Game.time % 10 !== 0) return;
         if (!ManagerFlags.hasPrefix(CLEAN_BUILD_FLAG_PREFIX)) return;
         ManagerFlags.getFlagsByPrefix(CLEAN_BUILD_FLAG_PREFIX).forEach((flag: any) => {
-            if (flag.room && flag.room.my && flag.room.find(FIND_HOSTILE_STRUCTURES).length == 0) { // 全部清理完毕
+            if (flag.room && flag.room.my && flag.room.find(FIND_HOSTILE_STRUCTURES).length === 0) { // 全部清理完毕
                 return flag.remove();
             }
 
             if (!flag._creeps) flag._creeps = [];
-            const workerCount = parseInt(flag.getNameSplit()[3]) || 1;
+            const workerCount = parseInt(flag.getNameSplit()[3], 10) || 1;
             if (flag._creeps.length < workerCount) {
                 const body = StationWork.getMiddleLevelWorkerBodyConfig(flag.getRoom(2));
                 StationHive.trySpawn(flag.getRoom(2), flag.getRoomName(), body, "cleanBuild", [UtilsTask.taskFlag(flag, "cleanBuild", "registerCleanBuild")]);

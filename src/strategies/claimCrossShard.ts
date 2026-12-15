@@ -68,7 +68,7 @@ const pro: any = {
 
     /** 每 3 tick 扫一遍 claimCrossShard 旗：摘旗 / 停派 / 派 claimer / 立工地补 worker。 */
     exec(): void {
-        if (global.taskDispatchThrottle !== false && Game.time % 3 != 0) return;
+        if (global.taskDispatchThrottle !== false && Game.time % 3 !== 0) return;
         if (!ManagerFlags.hasPrefix("claimCrossShard")) return;
         ManagerFlags.getFlagsByPrefix("claimCrossShard").forEach((flag: any) => {
             // 房已是我们的（且 storage 也在）→ 目标达成，摘旗

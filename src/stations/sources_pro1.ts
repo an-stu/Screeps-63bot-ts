@@ -144,7 +144,7 @@ export const sourceMethods1: any = {
         return Math.min(travel, srcConst.KEEPER_TRAVEL_CAP) + spawnTicks + margin + sharedSpawnBuffer;
     },
     /** 外矿矿物采集爬：固定 15M/30W/4C 满编体型（energy 只保留签名，不参与计算）。 */
-    getMineralHarvesterBodyConfig(energy: any) {
+    getMineralHarvesterBodyConfig(_energy: any) {
         return ManagerCreeps.calcBodyPart({ [MOVE]: 15, [WORK]: 30, [CARRY]: 4 });
     },
     /** claim 回转爬：CLAIM+MOVE 成对配平，最多 8 对，按预算逐个加。 */
@@ -173,7 +173,7 @@ export const sourceMethods1: any = {
         if (Number.isFinite(targetCarry) && targetCarry > 0)
             triples = Math.min(triples, Math.ceil(targetCarry / 2));
         while (triples > 0 && triples * (BODYPART_COST[CARRY] * 2 + BODYPART_COST[MOVE]) > budget) triples--;
-        if (triples == 0) return [];
+        if (triples === 0) return [];
         const body: any[] = [];
         for (let i = 0; i < triples; i++) body.push(CARRY, CARRY, MOVE);
         const extraCost = BODYPART_COST[CARRY] + BODYPART_COST[MOVE];
@@ -195,10 +195,10 @@ export const sourceMethods1: any = {
         const groupCost = BODYPART_COST[CARRY] * 2 + BODYPART_COST[MOVE];
         let triples = Math.max(0, Math.min(Math.floor((partLimit - 2) / 3), 16));
         while (triples > 0 && triples * groupCost + workCost > budget) triples--;
-        if (triples == 0) return [];
+        if (triples === 0) return [];
         const body: any[] = [WORK, WORK];
         for (let i = 0; i < triples; i++) {
-            if (i == triples - 1) body.push(CARRY, MOVE, MOVE);
+            if (i === triples - 1) body.push(CARRY, MOVE, MOVE);
             else body.push(CARRY, CARRY, MOVE);
         }
         const extraMoveCost = BODYPART_COST[MOVE];
@@ -225,7 +225,7 @@ export const sourceMethods1: any = {
     outerBootstrapNeedsMoreMove(data: any) {
         const path = pro.getOuterRoadPath(data);
         if (!path?.length) return undefined;
-        let missing = 0, tailWeight = 0;
+        let missing = 0; let tailWeight = 0;
         for (const p of path) {
             if (p.x === 0 || p.x === 49 || p.y === 0 || p.y === 49) continue;
             const room = Game.rooms[p.roomName];
@@ -247,15 +247,15 @@ export const sourceMethods1: any = {
         if (!room || !hostiles) return false;
         const relevant = hostiles.filter((c: any) => c.owner?.username === "Invader" || pro.outerHostileIsThreat(c));
         if (relevant.length !== 2) return false;
-        const invaders = hostiles.filter((c: any) => c.owner && c.owner.username == "Invader");
+        const invaders = hostiles.filter((c: any) => c.owner && c.owner.username === "Invader");
         if (invaders.length !== 2) return false;
-        if (pro.defenseHostileStructures(room).some((s: any) => s.structureType == STRUCTURE_TOWER
-            || s.structureType == STRUCTURE_RAMPART || s.structureType == STRUCTURE_INVADER_CORE
-            || s.structureType == STRUCTURE_KEEPER_LAIR)) return false;
+        if (pro.defenseHostileStructures(room).some((s: any) => s.structureType === STRUCTURE_TOWER
+            || s.structureType === STRUCTURE_RAMPART || s.structureType === STRUCTURE_INVADER_CORE
+            || s.structureType === STRUCTURE_KEEPER_LAIR)) return false;
         for (const c of invaders) {
             if (!c.body || !c.body.length || c.body.some((p: any) => p.boost)) return false;
-            if (!c.body.some((p: any) => p.hits !== 0 && p.type == RANGED_ATTACK)) return false;
-            if (c.body.some((p: any) => p.hits !== 0 && p.type == HEAL)) return false;
+            if (!c.body.some((p: any) => p.hits !== 0 && p.type === RANGED_ATTACK)) return false;
+            if (c.body.some((p: any) => p.hits !== 0 && p.type === HEAL)) return false;
         }
         return true;
     },
@@ -298,9 +298,9 @@ export const sourceMethods1: any = {
         const squadBody = () => ({
             body: ManagerCreeps.calcBodyPart({[TOUGH]: 2, [RANGED_ATTACK]: 17, [HEAL]: 6, [MOVE]: 25}),
             boostRes: {
-                [BOOST_RES["damage"][2]]: 2 * 30,
-                [BOOST_RES["heal"][2]]: 6 * 30,
-                [BOOST_RES["rangedAttack"][2]]: 17 * 30,
+                [BOOST_RES.damage[2]]: 2 * 30,
+                [BOOST_RES.heal[2]]: 6 * 30,
+                [BOOST_RES.rangedAttack[2]]: 17 * 30,
             },
         });
         const hostiles = harRoom.getHostileCreeps().filter((c: any) =>
@@ -308,7 +308,7 @@ export const sourceMethods1: any = {
         if (!hostiles.length) {
             // 没有活体敌人：只有 lair / invaderCore 时用能拆掉它的配置即可。
             const hasNest = harRoom.find(FIND_HOSTILE_STRUCTURES)
-                .some((e: any) => e.structureType == STRUCTURE_KEEPER_LAIR || e.structureType == STRUCTURE_INVADER_CORE);
+                .some((e: any) => e.structureType === STRUCTURE_KEEPER_LAIR || e.structureType === STRUCTURE_INVADER_CORE);
             if (!hasNest) return {body: ManagerCreeps.calcBodyPart({[MOVE]: 6, [ATTACK]: 5, [HEAL]: 1}), boostRes: {}};
             return isInvader ? meleeBody() : smallBody();
         }
@@ -318,11 +318,11 @@ export const sourceMethods1: any = {
             // 大 squad 风筝死；RCL4 出兵房只有 1300 能量，2RA + 3HEAL + 5MOVE = 1300 满速。
             return {kind:"rangedKiter", body: ManagerCreeps.calcBodyPart({[HEAL]:3, [MOVE]:5, [RANGED_ATTACK]:2}), boostRes:{}};
         }
-        if (isInvader && hostiles.filter((e: any) => e.owner.username == "Invader").length >= 2) {
+        if (isInvader && hostiles.filter((e: any) => e.owner.username === "Invader").length >= 2) {
             // 优先派「RA+HEAL=MOVE 的最小非强化 kiter」（sim/invader-kiter-matrix.mjs
             // 标定，E57S29 双强化 Invader 对应 3RA/10HEAL/13MOVE = 3,600）；
             // 老 2T/17RA/6H/25M 大 squad（5,320）只在拟合不出来时兜底。
-            const invaderProfiles = hostiles.filter((e: any) => e.owner.username == "Invader")
+            const invaderProfiles = hostiles.filter((e: any) => e.owner.username === "Invader")
                 .map((e: any) => global.OuterInvaderPlan?.profile
                     ? global.OuterInvaderPlan.profile(e) : null)
                 .filter(Boolean);
@@ -357,7 +357,7 @@ export const sourceMethods1: any = {
             const big = meleeBody().body;
             if (body.length < big.length) return { body: big, boostRes: {} };
         }
-        return {body: body, boostRes: boostRes};
+        return {body, boostRes};
     },
     /**
      * 把防守体型压到当前 spawn 房的能量上限内：MOVE 不足 2 倍部件（跑不动）、
@@ -374,7 +374,7 @@ export const sourceMethods1: any = {
             if (fit) return {...cfg, ...fit};
         }
         if (cfg.kind === "rangedKiter") {
-            let ra = 2, heal = 3;
+            let ra = 2; let heal = 3;
             const price = () => ra * (BODYPART_COST[RANGED_ATTACK] + BODYPART_COST[MOVE])
                 + heal * (BODYPART_COST[HEAL] + BODYPART_COST[MOVE]);
             if (price() > capacity) ra = 1;
@@ -389,13 +389,13 @@ export const sourceMethods1: any = {
     /** 主房 keeper 任务：出房视野任务 + harvestEnergyKeeper，登记站点并标记到岗pending。 */
     generatorHarTask(data: any) {
         return [
-            UtilsTask.taskOutView(data["id"], data["roomName"], data["x"], data["y"], "harvestEnergyKeeper", "registerStationSources", {keeperArrivalPending:true})
+            UtilsTask.taskOutView(data.id, data.roomName, data.x, data.y, "harvestEnergyKeeper", "registerStationSources", {keeperArrivalPending:true})
         ];
     },
     /** 外矿 keeper 任务：同上，但用 harvestEnergyOuterKeeper（外矿路径/撤离逻辑不同）。 */
     generatorOuterHarTask(data: any) {
         return [
-            UtilsTask.taskOutView(data["id"], data["roomName"], data["x"], data["y"], "harvestEnergyOuterKeeper", "registerStationSources", {keeperArrivalPending:true})
+            UtilsTask.taskOutView(data.id, data.roomName, data.x, data.y, "harvestEnergyOuterKeeper", "registerStationSources", {keeperArrivalPending:true})
         ];
     },
     /**
@@ -405,13 +405,13 @@ export const sourceMethods1: any = {
      */
     generatorOuterMineTask(data: any) {
         return [
-            UtilsTask.taskOutView(data["id"], data["roomName"], data["x"], data["y"], "harvestMineralOuterKeeper", undefined)
+            UtilsTask.taskOutView(data.id, data.roomName, data.x, data.y, "harvestMineralOuterKeeper", undefined)
         ];
     },
     /** 外矿搬运任务：harvestEnergyOuterCarry，交回房间时登记到 registerStationSourcesCarryOutRoom。 */
     generatorOuterHarCarryTask(data: any) {
         return [
-            UtilsTask.taskOutView(data["id"], data["roomName"], data["x"], data["y"], "harvestEnergyOuterCarry", "registerStationSourcesCarryOutRoom")
+            UtilsTask.taskOutView(data.id, data.roomName, data.x, data.y, "harvestEnergyOuterCarry", "registerStationSourcesCarryOutRoom")
         ];
     },
     /**
@@ -479,9 +479,9 @@ export const sourceMethods1: any = {
      * outerRoadComplete、铺工地四处共用，任一处不一致就会出现「寻路能走、实际卡死」。
      */
     outerRoadStructureWalkable(s: any) {
-        return s.structureType == STRUCTURE_ROAD
-            || s.structureType == STRUCTURE_CONTAINER
-            || (s.structureType == STRUCTURE_RAMPART && (s.my || s.isPublic));
+        return s.structureType === STRUCTURE_ROAD
+            || s.structureType === STRUCTURE_CONTAINER
+            || (s.structureType === STRUCTURE_RAMPART && (s.my || s.isPublic));
     },
     /** 这条路能在本单位/公开 rampart 下铺或修；容器与其它已建建筑仍不可共享格。 */
     outerRoadCanShareTile(structures: any) {
@@ -503,9 +503,9 @@ export const sourceMethods1: any = {
      */
     outerRoadContainerTile(room: any, x: any, y: any) {
         if (!room || !room.lookForAt) return false;
-        if (room.lookForAt(LOOK_STRUCTURES, x, y).some((s: any) => s.structureType == STRUCTURE_CONTAINER)) return true;
+        if (room.lookForAt(LOOK_STRUCTURES, x, y).some((s: any) => s.structureType === STRUCTURE_CONTAINER)) return true;
         if (typeof LOOK_CONSTRUCTION_SITES != "undefined"
-            && room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y).some((s: any) => s.structureType == STRUCTURE_CONTAINER)) return true;
+            && room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y).some((s: any) => s.structureType === STRUCTURE_CONTAINER)) return true;
         return pro.outerRoadReservedContainerTileSet(room).has(x + ":" + y);
     },
     /**
@@ -516,17 +516,17 @@ export const sourceMethods1: any = {
     outerRoadReservedContainerTileSet(room: any) {
         if (!room) return new Set();
         const cached = room._outerRoadReservedContainerTiles;
-        if (cached && cached.tick == Game.time) return cached.tiles;
+        if (cached && cached.tick === Game.time) return cached.tiles;
         const tiles = new Set();
         const sm = Memory.rooms?.[room.name]?.[pro.stationName];
         if (sm) {
             for (const id in sm) {
                 const d = sm[id];
-                if (d && d.containerPos && d.roomName == room.name)
+                if (d && d.containerPos && d.roomName === room.name)
                     tiles.add(d.containerPos.x + ":" + d.containerPos.y);
             }
         }
-        room._outerRoadReservedContainerTiles = {tick:Game.time, tiles:tiles};
+        room._outerRoadReservedContainerTiles = {tick:Game.time, tiles};
         return tiles;
     },
     /**
@@ -536,19 +536,19 @@ export const sourceMethods1: any = {
      */
     trimOuterRoadSourceApproach(path: any, data: any) {
         if (!path || path.length < 2 || !data || data.x === undefined || data.y === undefined)
-            return {path:path, containerPos:undefined};
+            return {path, containerPos:undefined};
         let i = 0;
-        while (i < path.length && path[i].roomName == data.roomName
+        while (i < path.length && path[i].roomName === data.roomName
             && Math.max(Math.abs(path[i].x - data.x), Math.abs(path[i].y - data.y)) <= 1) i++;
-        if (!i) return {path:path, containerPos:undefined};
+        if (!i) return {path, containerPos:undefined};
         const first = path[0];
-        if (Math.max(Math.abs(first.x - data.x), Math.abs(first.y - data.y)) != 1)
-            return {path:path, containerPos:undefined}; // 首点就是 source 本身，不处理
+        if (Math.max(Math.abs(first.x - data.x), Math.abs(first.y - data.y)) !== 1)
+            return {path, containerPos:undefined}; // 首点就是 source 本身，不处理
         const next = path[i];
-        if (!next || next.roomName != data.roomName
+        if (!next || next.roomName !== data.roomName
             || Math.max(Math.abs(next.x - data.x), Math.abs(next.y - data.y)) < 2
             || Math.max(Math.abs(next.x - first.x), Math.abs(next.y - first.y)) > 1)
-            return {path:path, containerPos:undefined};
+            return {path, containerPos:undefined};
         return {path:path.slice(i), containerPos:{x:first.x, y:first.y}};
     },
     /**
@@ -562,33 +562,33 @@ export const sourceMethods1: any = {
         const terrain = Game.map.getRoomTerrain(room.name);
         const parse = (name: any) => {
             const m = /^([WE])(\d+)([NS])(\d+)$/.exec(name || "");
-            return m ? {x:(m[1] == "W" ? -1 : 1) * +m[2], y:(m[3] == "S" ? -1 : 1) * +m[4]} : null;
+            return m ? {x:(m[1] === "W" ? -1 : 1) * +m[2], y:(m[3] === "S" ? -1 : 1) * +m[4]} : null;
         };
         const homeName = pro.outerHomeRoom(room.name);
-        const a = parse(room.name), b = homeName && parse(homeName);
+        const a = parse(room.name); const b = homeName && parse(homeName);
         const homeVec = a && b ? {x:b.x - a.x, y:b.y - a.y} : null;
         const candidates: any[] = [];
         for (let dx = -1; dx <= 1; dx++) {
             for (let dy = -1; dy <= 1; dy++) {
                 if (!dx && !dy) continue;
-                const x = source.pos.x + dx, y = source.pos.y + dy;
+                const x = source.pos.x + dx; const y = source.pos.y + dy;
                 if (x < 1 || x > 48 || y < 1 || y > 48) continue;
                 if (terrain.get(x, y) & TERRAIN_MASK_WALL) continue;
                 const structures = room.lookForAt(LOOK_STRUCTURES, x, y) || [];
-                if (structures.some((st: any) => st.structureType != STRUCTURE_ROAD
-                    && st.structureType != (typeof STRUCTURE_RAMPART != "undefined" ? STRUCTURE_RAMPART : "rampart"))) continue;
+                if (structures.some((st: any) => st.structureType !== STRUCTURE_ROAD
+                    && st.structureType !== (typeof STRUCTURE_RAMPART != "undefined" ? STRUCTURE_RAMPART : "rampart"))) continue;
                 const sites = (typeof LOOK_CONSTRUCTION_SITES != "undefined" && room.lookForAt)
                     ? room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y) || [] : [];
                 if (sites.length) continue;                 // 已有工地（含 road）先不抢格
-                const hasRoad = structures.some((st: any) => st.structureType == STRUCTURE_ROAD);
-                let roadNear = 0, roadTwo = 0;
+                const hasRoad = structures.some((st: any) => st.structureType === STRUCTURE_ROAD);
+                let roadNear = 0; let roadTwo = 0;
                 for (let ox = -1; ox <= 1; ox++) for (let oy = -1; oy <= 1; oy++) {
                     if ((!ox && !oy) || terrain.get(x + ox, y + oy) & TERRAIN_MASK_WALL) continue;
                     const at = room.lookForAt(LOOK_STRUCTURES, x + ox, y + oy) || [];
-                    let road = at.some((st: any) => st.structureType == STRUCTURE_ROAD);
+                    let road = at.some((st: any) => st.structureType === STRUCTURE_ROAD);
                     if (!road && typeof LOOK_CONSTRUCTION_SITES != "undefined") {
                         const nearSites = room.lookForAt(LOOK_CONSTRUCTION_SITES, x + ox, y + oy) || [];
-                        road = nearSites.some((st: any) => st.structureType == STRUCTURE_ROAD);
+                        road = nearSites.some((st: any) => st.structureType === STRUCTURE_ROAD);
                     }
                     if (!road) continue;
                     roadNear++;
@@ -619,7 +619,7 @@ export const sourceMethods1: any = {
         const sites = (typeof FIND_MY_CONSTRUCTION_SITES != "undefined" && typeof room.find == "function")
             ? room.find(FIND_MY_CONSTRUCTION_SITES) || []
             : room.constructionSite || [];
-        const existing = sites.find((site: any) => site.structureType == STRUCTURE_CONTAINER && site.pos.isNearTo(source.pos));
+        const existing = sites.find((site: any) => site.structureType === STRUCTURE_CONTAINER && site.pos.isNearTo(source.pos));
         if (existing) {
             if (!creep.pos.isEqualTo(existing)) creep.moveTo(existing, {range:0});
             return;
@@ -628,10 +628,10 @@ export const sourceMethods1: any = {
         // 路书已经把 source 邻格定为 container 位（road 终点退到 2 格外），优先用它。
         const station = room.memory && room.memory[pro.stationName] && room.memory[pro.stationName][source.id];
         const reserved = station && station.containerPos;
-        if (reserved && Math.max(Math.abs(reserved.x - source.pos.x), Math.abs(reserved.y - source.pos.y)) == 1)
+        if (reserved && Math.max(Math.abs(reserved.x - source.pos.x), Math.abs(reserved.y - source.pos.y)) === 1)
             pos = {x:reserved.x, y:reserved.y, roomName:room.name};
         if (!pos) {
-            if (creep.ticksToLive % 7 == 0 && typeof creep.pos.createConstructionSite == "function") {
+            if (creep.ticksToLive % 7 === 0 && typeof creep.pos.createConstructionSite == "function") {
                 creep.pos.createConstructionSite(STRUCTURE_CONTAINER);
             }
             return;
@@ -640,12 +640,12 @@ export const sourceMethods1: any = {
             creep.moveTo(pos, {range:0});
             return;
         }
-        if (creep.ticksToLive % 7 == 0 && typeof room.createConstructionSite == "function") {
+        if (creep.ticksToLive % 7 === 0 && typeof room.createConstructionSite == "function") {
             // 路书预留格上可能还压着旧的 road 工地（一格只能有一个工地）；
             // 先拆掉它，container 才能落地（用户 2026-11-30 E48S29）。
             const sites = (typeof LOOK_CONSTRUCTION_SITES != "undefined" && room.lookForAt)
                 ? (room.lookForAt(LOOK_CONSTRUCTION_SITES, pos.x, pos.y) || []) : [];
-            sites.filter((s: any) => s.structureType == STRUCTURE_ROAD).forEach((s: any) => s.remove());
+            sites.filter((s: any) => s.structureType === STRUCTURE_ROAD).forEach((s: any) => s.remove());
             room.createConstructionSite(pos.x, pos.y, STRUCTURE_CONTAINER);
         }
     },
@@ -653,7 +653,7 @@ export const sourceMethods1: any = {
     outerRoadSourceContainerTileSet(room: any) {
         if (!room) return new Set();
         const cached = room._outerRoadSourceContainerTileCache;
-        if (cached && cached.tick == Game.time) return cached.tiles;
+        if (cached && cached.tick === Game.time) return cached.tiles;
         const sources = room.find ? (room.find(FIND_SOURCES) || []) : (room.source || []);
         const controller = room.controller?.my || room.my ? room.controller : undefined;
         if (!sources.length && !controller) {
@@ -670,21 +670,21 @@ export const sourceMethods1: any = {
         structures.forEach((s: any) => {
             const key = s.pos.x + ":" + s.pos.y;
             (structuresByTile[key] || (structuresByTile[key] = [])).push(s);
-            if (s.structureType == STRUCTURE_CONTAINER) containerTiles.add(key);
+            if (s.structureType === STRUCTURE_CONTAINER) containerTiles.add(key);
         });
         sites.forEach((s: any) => {
-            if (s.structureType == STRUCTURE_CONTAINER) containerTiles.add(s.pos.x + ":" + s.pos.y);
+            if (s.structureType === STRUCTURE_CONTAINER) containerTiles.add(s.pos.x + ":" + s.pos.y);
         });
         const planned = room.memory && room.memory.structMap && room.memory.structMap[STRUCTURE_CONTAINER];
         pro.structMapPositions(planned).forEach((p: any) => {
-            containerTiles.add((p.x != undefined ? p.x : p[0]) + ":" + (p.y != undefined ? p.y : p[1]));
+            containerTiles.add((p.x !== undefined ? p.x : p[0]) + ":" + (p.y !== undefined ? p.y : p[1]));
         });
         // 路书预留的 container 格（road 终点在 2 格外）：还没立工地也要当工作格保护。
         const sm = room.memory && room.memory[pro.stationName];
         if (sm) {
             for (const id in sm) {
                 const d = sm[id];
-                if (d && d.containerPos && d.roomName == room.name)
+                if (d && d.containerPos && d.roomName === room.name)
                     containerTiles.add(d.containerPos.x + ":" + d.containerPos.y);
             }
         }
@@ -699,7 +699,7 @@ export const sourceMethods1: any = {
             const pos = src.pos || src;
             for (let dx = -1; dx <= 1; dx++) {
                 for (let dy = -1; dy <= 1; dy++) {
-                    const x = pos.x + dx, y = pos.y + dy;
+                    const x = pos.x + dx; const y = pos.y + dy;
                     if (x < 0 || x > 49 || y < 0 || y > 49) continue;
                     if (dx || dy) addTile(x, y);
                 }
@@ -710,7 +710,7 @@ export const sourceMethods1: any = {
         if (upgrade?.structureType === STRUCTURE_CONTAINER && upgrade.pos?.roomName === room.name) {
             addTile(upgrade.pos.x, upgrade.pos.y);
         }
-        room._outerRoadSourceContainerTileCache = {tick: Game.time, tiles: tiles};
+        room._outerRoadSourceContainerTileCache = {tick: Game.time, tiles};
         return tiles;
     },
     /** 路线上穿过的可见容器工作格（排除本矿自己的起点容器），供修路爬避让。 */
@@ -727,10 +727,10 @@ export const sourceMethods1: any = {
             if (!tilesByRoom[p.roomName]) tilesByRoom[p.roomName] = pro.outerRoadSourceContainerTileSet(room);
             const key = p.x + ":" + p.y;
             if (!tilesByRoom[p.roomName].has(key)) continue;
-            let isOwnStart = i === 0 && ownPos && (ownPos.roomName || data.roomName) == p.roomName
-                && ownPos.x == p.x && ownPos.y == p.y;
+            let isOwnStart = i === 0 && ownPos && (ownPos.roomName || data.roomName) === p.roomName
+                && ownPos.x === p.x && ownPos.y === p.y;
             // source 只有可见容器工地、还没登记容器 id 时，首格也可能就是起点。
-            if (!isOwnStart && !ownPos && i === 0 && data && p.roomName == data.roomName
+            if (!isOwnStart && !ownPos && i === 0 && data && p.roomName === data.roomName
                 && Math.max(Math.abs(p.x - data.x), Math.abs(p.y - data.y)) <= 1) isOwnStart = true;
             if (!isOwnStart) crossings.add(p.roomName + ":" + key);
         }

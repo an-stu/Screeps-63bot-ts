@@ -87,7 +87,7 @@ Creep.prototype.moveCrossShardByPath = function (this: any): void {
     const getPortal = (waypoint: any): any => {
         if (Game.rooms && !Game.rooms[waypoint.roomName]) return undefined;
         const pos = new RoomPosition(waypoint.x, waypoint.y, waypoint.roomName);
-        return pos.lookFor(LOOK_STRUCTURES).filter((e: any) => e.structureType == STRUCTURE_PORTAL).head() as any;
+        return pos.lookFor(LOOK_STRUCTURES).filter((e: any) => e.structureType === STRUCTURE_PORTAL).head() as any;
     };
 
     // New tasks carry the expected destination and source portal. Do not treat
@@ -95,10 +95,10 @@ Creep.prototype.moveCrossShardByPath = function (this: any): void {
     // creep remains on the source shard for many ticks.
     const pending = task.pendingTransition;
     if (pending) {
-        if (shard == pending.toShard) {
+        if (shard === pending.toShard) {
             task.crossShardTransitionConfirmed = true;
             delete task.pendingTransition;
-        } else if (shard == pending.fromShard) {
+        } else if (shard === pending.fromShard) {
             const departure = pending.departure;
             if (departure) {
                 const departurePos = new RoomPosition(departure.x, departure.y, departure.roomName);
@@ -106,9 +106,9 @@ Creep.prototype.moveCrossShardByPath = function (this: any): void {
                     this.goTo(departurePos);
                     return;
                 }
-                const portal = departurePos.lookFor(LOOK_STRUCTURES).filter((e: any) => e.structureType == STRUCTURE_PORTAL).head() as any;
+                const portal = departurePos.lookFor(LOOK_STRUCTURES).filter((e: any) => e.structureType === STRUCTURE_PORTAL).head() as any;
                 const liveDestination = portal && portal.destination && portal.destination.shard;
-                if (portal && liveDestination == pending.toShard
+                if (portal && liveDestination === pending.toShard
                     && (!task.expectedDestRoom || portal.destination.room === task.expectedDestRoom)) {
                     if (!canEnterPortal(portal)) return;
                     // The original request already includes this task state;
@@ -133,7 +133,7 @@ Creep.prototype.moveCrossShardByPath = function (this: any): void {
 
     if (task.index >= path.length) {
         const last = path[path.length - 1];
-        if (shard != last.shard) {
+        if (shard !== last.shard) {
             // Legacy tasks did not remember the destination. A creep that has
             // left the last source shard has completed its final hop.
             return this.popTask().execLastTask();
@@ -146,8 +146,8 @@ Creep.prototype.moveCrossShardByPath = function (this: any): void {
         const lastPortal = getPortal(last);
         const prev = path[path.length - 2];
         const lastPos = new RoomPosition(last.x, last.y, last.roomName);
-        const reverseLanding = prev && prev.shard != shard && lastPortal
-            && lastPortal.destination && lastPortal.destination.shard == prev.shard;
+        const reverseLanding = prev && prev.shard !== shard && lastPortal
+            && lastPortal.destination && lastPortal.destination.shard === prev.shard;
         if (reverseLanding && lastPos.isNearTo(this)) {
             return this.popTask().execLastTask();
         }
@@ -158,37 +158,37 @@ Creep.prototype.moveCrossShardByPath = function (this: any): void {
     // new pending-transition marker was introduced. If the next waypoint is
     // on another shard but the previous departure is on this one, retry it.
     if (task.index > 0 && task.index < path.length
-        && path[task.index].shard != shard && path[task.index - 1].shard == shard) {
+        && path[task.index].shard !== shard && path[task.index - 1].shard === shard) {
         task.index -= 1;
     }
 
     for (let i = task.index; i < path.length; i++) {
         const e = path[i];
-        if (e.roomName == this.pos.roomName && e.shard == shard) {
+        if (e.roomName === this.pos.roomName && e.shard === shard) {
             task.index = i;
         }
     }
 
     // Never feed a waypoint from another shard to goTo: room names overlap
     // across shards. This can happen with malformed or partially migrated tasks.
-    if (task.index >= path.length || path[task.index].shard != shard) return;
+    if (task.index >= path.length || path[task.index].shard !== shard) return;
 
     const current = path[task.index];
     const pos = new RoomPosition(current.x, current.y, current.roomName);
     if (pos.isNearTo(this)) {
-        const portal = pos.lookFor(LOOK_STRUCTURES).filter((e: any) => e.structureType == STRUCTURE_PORTAL).head() as any;
+        const portal = pos.lookFor(LOOK_STRUCTURES).filter((e: any) => e.structureType === STRUCTURE_PORTAL).head() as any;
         if (portal) {
             const destShard = portal.destination && portal.destination.shard;
             if (task.expectedDestShard && destShard !== task.expectedDestShard) return;
             if (task.expectedDestRoom && portal.destination?.room !== task.expectedDestRoom) return;
             const prev = path[task.index - 1];
-            const reverseLanding = task.index == path.length - 1 && prev
-                && prev.shard != shard && destShard == prev.shard;
+            const reverseLanding = task.index === path.length - 1 && prev
+                && prev.shard !== shard && destShard === prev.shard;
             if (reverseLanding) {
                 // Compatibility with older two-way paths that append the
                 // landing-side return portal as their final waypoint.
                 return this.popTask().execLastTask();
-            } else if (destShard && destShard != shard) {
+            } else if (destShard && destShard !== shard) {
                 // A garrison member must be authorized at the last safe point:
                 // before recording/submitting the hop or moving onto the portal.
                 if (!canEnterPortal(portal)) return;
@@ -204,7 +204,7 @@ Creep.prototype.moveCrossShardByPath = function (this: any): void {
             }
         } else if (task.expectedDestShard) {
             return; // Explicitly bound operations may not walk onto a missing portal.
-        } else if (task.index == path.length - 1 && path.length > 1
+        } else if (task.index === path.length - 1 && path.length > 1
             && !task.crossShardTransitionConfirmed) {
             // Pre-marker two-way routes sometimes appended the landing-side
             // endpoint without a portal. Preserve that legacy completion only
@@ -223,7 +223,7 @@ Creep.prototype.moveCrossShardByPath = function (this: any): void {
  */
 Creep.prototype.notifyClaimDone = function (this: any, flagName?: string, flagShard?: string): void {
     const origin = flagShard || (this.name || "").split("_")[0];
-    if (!origin || origin == Game.shard.name || !flagName) return;
+    if (!origin || origin === Game.shard.name || !flagName) return;
     ManagerCrossShard.addCrossShardRequest(origin, { func: "removeFlag", data: { name: flagName } });
 };
 
@@ -263,7 +263,7 @@ const managerCrossShard = {
     addCrossShardRequest(toShard: string, data: any, id?: string): string {
         const task = { from: LOCAL_SHARD_NAME, data, createTime: Game.time, stat: REQUEST };
         const taskId = id ? toShard + ":" + id : toShard + ":" + managerCrossShard.getTaskId();
-        if (!toShard || toShard == LOCAL_SHARD_NAME) {
+        if (!toShard || toShard === LOCAL_SHARD_NAME) {
             ManagerMissions.addMission(data, taskId);
             return taskId;
         }
@@ -306,7 +306,7 @@ const managerCrossShard = {
         const existed = !!managerCrossShard.localShardData[taskId];
         const task = managerCrossShard.localShardData[taskId] = (managerCrossShard.localShardData[taskId]
             || { createTime: Game.time, stat: CLOSE });
-        const changed = !existed || task.stat != CLOSE || task.from != from || !!task.data;
+        const changed = !existed || task.stat !== CLOSE || task.from !== from || !!task.data;
         if (task.data && task.data.callBack) {
             const callback = global.missionCallBack && global.missionCallBack[task.data.callBack];
             if (typeof callback == "function") callback(task.data);
@@ -337,7 +337,7 @@ const managerCrossShard = {
         };
         // 获取所有 shard 的 InterShardMemory
         ALL_SHARD_NAME.forEach((name: string) => {
-            if (name == LOCAL_SHARD_NAME) managerCrossShard.shardData[name] = parse(InterShardMemory.getLocal());
+            if (name === LOCAL_SHARD_NAME) managerCrossShard.shardData[name] = parse(InterShardMemory.getLocal());
             else managerCrossShard.shardData[name] = parse(InterShardMemory.getRemote(name));
         });
 
@@ -351,9 +351,9 @@ const managerCrossShard = {
         // 获取其他 shard 的信息：本地发起的请求要执行，别人关掉的要清理。
         ALL_SHARD_NAME.forEach((name: string) => {
             managerCrossShard.shardData[name] = managerCrossShard.shardData[name] || {};
-            if (name != LOCAL_SHARD_NAME) {
+            if (name !== LOCAL_SHARD_NAME) {
                 _.keys(managerCrossShard.shardData[name]).forEach((taskId: string) => {
-                    if (taskId.startsWith(LOCAL_SHARD_NAME) && managerCrossShard.shardData[name][taskId].stat == REQUEST) {
+                    if (taskId.startsWith(LOCAL_SHARD_NAME) && managerCrossShard.shardData[name][taskId].stat === REQUEST) {
                         managerCrossShard.applyRequest(taskId, managerCrossShard.shardData[name][taskId]);
                     } else if (taskId.startsWith(name)) {
                         managerCrossShard.closeRequest(taskId, name);
@@ -368,14 +368,14 @@ const managerCrossShard = {
             const entry = managerCrossShard.localShardData[id];
             if (id.startsWith(LOCAL_SHARD_NAME)) {
                 if (!managerCrossShard.shardData[entry.from] || !managerCrossShard.shardData[entry.from][id]
-                    || managerCrossShard.shardData[entry.from][id].stat == CLOSE) {
+                    || managerCrossShard.shardData[entry.from][id].stat === CLOSE) {
                     delete managerCrossShard.localShardData[id];
                     managerCrossShard.dirty = true;
                 }
             } else if (!id.startsWith("shard") || Game.time - entry.createTime > CORSS_SHARD_TIME_OUT) {
                 delete managerCrossShard.localShardData[id];
                 managerCrossShard.dirty = true;
-            } else if (entry.stat == CLOSE
+            } else if (entry.stat === CLOSE
                 && (!managerCrossShard.shardData[entry.from] || !managerCrossShard.shardData[entry.from][id])) {
                 delete managerCrossShard.localShardData[id];
                 managerCrossShard.dirty = true;

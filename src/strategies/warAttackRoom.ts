@@ -33,16 +33,16 @@ Creep.prototype.attackRoom = function (this: any): void {
         // 3 tick 内锁定同一目标，避免每 tick 重算最近目标导致来回横跳
         let em: any = this.memory.attackRoomTargetUntil >= Game.time
             ? Game.getObjectById(this.memory.attackRoomTargetId) : undefined;
-        if (em && em.pos.roomName != this.room.name) em = undefined;
+        if (em && em.pos.roomName !== this.room.name) em = undefined;
         if (!em) em = this.pos.findClosestByPath(FIND_HOSTILE_STRUCTURES, {
-            filter: (e: any) => checkStructs(e) && e.structureType != STRUCTURE_WALL && !e.pos.coverRampart(),
+            filter: (e: any) => checkStructs(e) && e.structureType !== STRUCTURE_WALL && !e.pos.coverRampart(),
         });
         if (!em) em = this.pos.findClosestByPath(FIND_HOSTILE_CONSTRUCTION_SITES, { filter: (e: any) => e.progress });
         if (!em) em = this.pos.findClosestByPath(FIND_HOSTILE_CREEPS, { filter: (e: any) => inner(e.pos) });
         if (!em) em = this.pos.findClosestByPath(FIND_HOSTILE_POWER_CREEPS, { filter: (e: any) => inner(e.pos) });
-        if (!em) em = this.pos.findClosestByPath(FIND_HOSTILE_STRUCTURES, { filter: (e: any) => e.structureType == STRUCTURE_SPAWN });
+        if (!em) em = this.pos.findClosestByPath(FIND_HOSTILE_STRUCTURES, { filter: (e: any) => e.structureType === STRUCTURE_SPAWN });
         if (!em) em = this.pos.findClosestByPath(FIND_HOSTILE_STRUCTURES, {
-            filter: (e: any) => checkStructs(e) && e.structureType != STRUCTURE_RAMPART,
+            filter: (e: any) => checkStructs(e) && e.structureType !== STRUCTURE_RAMPART,
         });
         if (!em) em = this.pos.findClosestByPath(FIND_HOSTILE_STRUCTURES, { filter: (e: any) => checkStructs(e) });
 
@@ -64,12 +64,12 @@ Creep.prototype.attackRoom = function (this: any): void {
     this.heal(this);
     if (!flag) return;
     const tarPos = flag.pos;
-    if (this.room.name != flag.pos.roomName) {
+    if (this.room.name !== flag.pos.roomName) {
         const innerRange = (pos: any): boolean => pos.x > 2 && pos.x < 47 && pos.y > 2 && pos.y < 47;
         // 没满血且还在房外侧：先回房中心回血，满血才继续推进
-        if (this.hits != this.hitsMax && !innerRange(this.pos)) {
+        if (this.hits !== this.hitsMax && !innerRange(this.pos)) {
             this.moveTo(new RoomPosition(25, 25, this.room.name));
-        } else if (this.hits == this.hitsMax) {
+        } else if (this.hits === this.hitsMax) {
             this.moveTo(tarPos);
         } else {
             this.atk();
@@ -133,7 +133,7 @@ const pro: any = {
     workB4Team(flag: any, spawnRoomName: string, crossShard: string): any {
         const spawnList = [pro.getBoostWork(), pro.getBoostHeal(), pro.getBoostWork(), pro.getBoostHeal()].map((e: any) =>
             WarTeamFlag.getCreepSpawnUnit(flag.name, e,
-                (crossShard && crossShard != Game.shard.name)
+                (crossShard && crossShard !== Game.shard.name)
                     ? [UtilsTask.taskData("moveCrossShardByPath", undefined, global.atkRoom2Path)] : [],
                 2));
         return { roomName: spawnRoomName, spawnList };
@@ -144,7 +144,7 @@ const pro: any = {
         const spawnList = [pro.getRangeAttack()].map((e: any) =>
             WarTeamFlag.getCreepSpawnUnit(flag.name, e,
                 [UtilsTask.taskFlag(flag, "attackRoom")]
-                    .concat((crossShard && crossShard != Game.shard.name)
+                    .concat((crossShard && crossShard !== Game.shard.name)
                         ? [UtilsTask.taskData("moveCrossShardByPath", undefined, global.atkRoom2Path)] : [])));
         return { roomName: spawnRoomName, spawnList };
     },
@@ -154,7 +154,7 @@ const pro: any = {
         const spawnList = [pro.getSmallAttack()].map((e: any) =>
             WarTeamFlag.getCreepSpawnUnit(flag.name, e,
                 [UtilsTask.taskFlag(flag, "attackRoom")]
-                    .concat((crossShard && crossShard != Game.shard.name)
+                    .concat((crossShard && crossShard !== Game.shard.name)
                         ? [UtilsTask.taskData("moveCrossShardByPath", undefined, global.atkRoom2Path)] : [])));
         return { roomName: spawnRoomName, spawnList };
     },
@@ -164,7 +164,7 @@ const pro: any = {
         const spawnList = [pro.getClaimer()].map((e: any) =>
             WarTeamFlag.getCreepSpawnUnit(flag.name, e,
                 [UtilsTask.taskFlag(flag, "claimRoom")]
-                    .concat((crossShard && crossShard != Game.shard.name)
+                    .concat((crossShard && crossShard !== Game.shard.name)
                         ? [UtilsTask.taskData("moveCrossShardByPath", undefined, global.atkRoom2Path)] : [])));
         return { roomName: spawnRoomName, spawnList };
     },
@@ -240,12 +240,12 @@ const pro: any = {
                     flag.memory.safeModeTime = flag.room.controller.safeMode + Game.time;
                 }
                 flag.memory.lastUpdate = Game.time;
-                if (flag.room.find(FIND_STRUCTURES, { filter: (e: any) => e.structureType == STRUCTURE_TOWER }).length) {
+                if (flag.room.find(FIND_STRUCTURES, { filter: (e: any) => e.structureType === STRUCTURE_TOWER }).length) {
                     flag.memory.hasTower = Game.time;
                 } else {
                     flag.memory.hasTower = undefined;
                 }
-                if (flag.room.find(FIND_STRUCTURES, { filter: (e: any) => e.structureType == STRUCTURE_SPAWN }).length) {
+                if (flag.room.find(FIND_STRUCTURES, { filter: (e: any) => e.structureType === STRUCTURE_SPAWN }).length) {
                     flag.memory.hasSpawn = Game.time;
                 } else {
                     flag.memory.hasSpawn = undefined;
@@ -258,7 +258,7 @@ const pro: any = {
                 const creep = flag.room.find(FIND_MY_CREEPS).head();
                 // 已有爬能走到控制器 ⇒ 记下「可打控制器」时刻
                 if (creep && creep.pos.findClosestByPath(FIND_STRUCTURES, {
-                    filter: (e: any) => e.structureType == STRUCTURE_CONTROLLER,
+                    filter: (e: any) => e.structureType === STRUCTURE_CONTROLLER,
                 })) {
                     flag.memory.atackController = Game.time;
                 } else {
@@ -271,7 +271,7 @@ const pro: any = {
     /** 派兵决策：safe mode 期间不动；无塔且能打控制器就派 CLAIM 队，否则派小队。 */
     execSpawn(flag: any): void {
         pro.checkRoomState(flag);
-        if (global.taskDispatchThrottle !== false && Game.time % 3 != 0) return;
+        if (global.taskDispatchThrottle !== false && Game.time % 3 !== 0) return;
         if (flag.memory.safeModeTime > Game.time) return;
         if (!flag.memory.hasTower) {
             if (flag.hasOps("attackController")) {

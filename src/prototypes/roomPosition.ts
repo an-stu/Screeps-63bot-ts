@@ -27,10 +27,10 @@ RoomPosition.prototype.borderNextPos = function (this: RoomPosition): RoomPositi
 /** 位于哪条边界（TOP/BOTTOM/LEFT/RIGHT），不在边界返回 -1。 */
 RoomPosition.prototype.getBorderDirect = function (this: RoomPosition): number {
     let direct = -1;
-    if (this.y == 0) direct = TOP;
-    else if (this.y == 49) direct = BOTTOM;
-    else if (this.x == 0) direct = LEFT;
-    else if (this.x == 49) direct = RIGHT;
+    if (this.y === 0) direct = TOP;
+    else if (this.y === 49) direct = BOTTOM;
+    else if (this.x === 0) direct = LEFT;
+    else if (this.x === 49) direct = RIGHT;
     return direct;
 };
 
@@ -51,21 +51,21 @@ RoomPosition.prototype.walkable = function (this: RoomPosition, withCreep = fals
         const structure = this.lookFor(LOOK_STRUCTURES).every((struct: any) => {
             return !(struct.structureType !== STRUCTURE_CONTAINER && struct.structureType !== STRUCTURE_ROAD &&
                 (struct.structureType !== STRUCTURE_RAMPART ||
-                    (rampartOwnerUserName ? rampartOwnerUserName != (struct.owner && struct.owner.username) : !struct.my) || struct.isPublic));
+                    (rampartOwnerUserName ? rampartOwnerUserName !== (struct.owner && struct.owner.username) : !struct.my) || struct.isPublic));
         }) && !(this.lookFor(LOOK_TERRAIN).find(o => o === "wall")
-            && this.lookFor(LOOK_STRUCTURES).every((struct: any) => struct == STRUCTURE_ROAD));
+            && this.lookFor(LOOK_STRUCTURES).every((struct: any) => struct === STRUCTURE_ROAD));
         if (withCreep) {
             const creepFree = this.lookFor(LOOK_CREEPS).length === 0;
             return structure && creepFree;
         }
         return structure;
     }
-    return new Room.Terrain(this.roomName).get(this.x, this.y) != 1; // 1 是 wall
+    return new Room.Terrain(this.roomName).get(this.x, this.y) !== 1; // 1 是 wall
 };
 
 /** 地形上是否是墙。 */
 RoomPosition.prototype.isTerrainWall = function (this: RoomPosition): boolean {
-    return new Room.Terrain(this.roomName).get(this.x, this.y) == 1; // 1 是 wall
+    return new Room.Terrain(this.roomName).get(this.x, this.y) === 1; // 1 是 wall
 };
 
 /** 周围 8 格中可通行的数量。 */
@@ -86,12 +86,12 @@ function getRoomCoordinate(roomName: string): { x: number; y: number } {
     for (let i = roomName.length - 1; i >= 0; i--) {
         const cc = roomName.charCodeAt(i) - CHAR_0;
         if (cc >= 0 && cc <= 9) {
-            if (sh == 0) tmp.y += cc * pow;
+            if (sh === 0) tmp.y += cc * pow;
             else tmp.x += cc * pow;
             pow *= 10;
         } else {
             const c = roomName[i];
-            if (sh == 0) {
+            if (sh === 0) {
                 tmp.y *= MAP_DIRECT[c];
                 tmp.y += MAP_OFFSET[c];
             } else {
@@ -113,14 +113,14 @@ RoomPosition.prototype.getRoomCoordinate = function (this: RoomPosition): { x: n
 /** 跨房间的 isNearTo。 */
 RoomPosition.prototype.isCrossRoomNearTo = function (this: RoomPosition, other: any): boolean {
     if (other.pos) other = other.pos;
-    if (this.roomName == other.roomName) return this.isNearTo(other);
+    if (this.roomName === other.roomName) return this.isNearTo(other);
     return this.crossRoomGetRangeTo(other) <= 1;
 };
 
 /** 跨房间的 getRangeTo（切比雪夫距离）。 */
 RoomPosition.prototype.crossRoomGetRangeTo = function (this: RoomPosition, other: any): number {
     if (other.pos) other = other.pos;
-    if (this.roomName == other.roomName) return this.getRangeTo(other);
+    if (this.roomName === other.roomName) return this.getRangeTo(other);
     const det = this.crossRoomSubPos(other);
     return Math.max(Math.abs(det.x), Math.abs(det.y));
 };
@@ -131,8 +131,8 @@ RoomPosition.prototype.crossRoomGetRangeTo = function (this: RoomPosition, other
  */
 RoomPosition.prototype.crossRoomSubPos = function (this: RoomPosition, other: any): { x: number; y: number } {
     if (other.pos) other = other.pos;
-    const sameRoom = this.roomName == other.roomName;
-    const change = (e: number): number => sameRoom ? e : (e == 49 ? 50 : (e == 0 ? -1 : e));
+    const sameRoom = this.roomName === other.roomName;
+    const change = (e: number): number => sameRoom ? e : (e === 49 ? 50 : (e === 0 ? -1 : e));
     const a = other.getRoomCoordinate();
     const b = this.getRoomCoordinate();
     const x = b.x - a.x;
@@ -170,7 +170,7 @@ RoomPosition.prototype.getDirectPos = function (this: RoomPosition, direction: n
     else if (x > 49) offsetX += 1;
     if (y < 0) offsetY -= 1;
     else if (y > 49) offsetY += 1;
-    if (offsetX == 0 && offsetY == 0) return new RoomPosition(x, y, this.roomName);
+    if (offsetX === 0 && offsetY === 0) return new RoomPosition(x, y, this.roomName);
     const co = getRoomCoordinate(this.roomName);
     return new RoomPosition((x + 50) % 50, (y + 50) % 50, getRoomNameByXY(co.x + offsetX, co.y + offsetY));
 };
@@ -186,7 +186,7 @@ RoomPosition.prototype.getDirectPos = function (this: RoomPosition, direction: n
 /** 该格上的 rampart（无视野返回 undefined）。 */
 RoomPosition.prototype.coverRampart = function (this: RoomPosition): StructureRampart | undefined {
     if (!Game.rooms[this.roomName]) return undefined;
-    return this.lookFor(LOOK_STRUCTURES).find((e: any) => e.structureType == STRUCTURE_RAMPART) as any;
+    return this.lookFor(LOOK_STRUCTURES).find((e: any) => e.structureType === STRUCTURE_RAMPART) as any;
 };
 
 /**

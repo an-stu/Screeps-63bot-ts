@@ -859,7 +859,7 @@ const pro: any = {
     levelWallHits: {
         // 8 级最少修 300m（shard3）/150m（其它）
         1: 5000, 2: 5000, 3: 5000, 4: 5000, 5: 5000, 6: 500000, 7: 5000000,
-        8: (Game.shard.name == "shard3" ? 300 : 150) * 1000000,
+        8: (Game.shard.name === "shard3" ? 300 : 150) * 1000000,
     } as { [level: number]: number },
 
     /** 本房本级的 rampart 维护目标；特殊防守房从 RCL6 起至少 29M。 */
@@ -917,7 +917,7 @@ const pro: any = {
         if (!pro.needRepairWallMap[room.name]) return false;
         let wall: any = pro.firstWallNeedingRepair(room, 0.999);
         return !!wall
-            || (isSaveCpu && Game.cpu.bucket > 8000 && (room.level as number) == 8
+            || (isSaveCpu && Game.cpu.bucket > 8000 && (room.level as number) === 8
                 && (wall = Game.getObjectById(pro.needRepairWallMap[room.name].head()))
                 && wall && wall.hits < pro.HitsCPUSave);
     },
@@ -945,8 +945,8 @@ const pro: any = {
         if (!map || !map.length) return undefined;
         if (specialDefense(room)?.perimeterTiles) return selectPerimeterRepair(room, map, undefined, margin);
         const ratio = margin || 1;
-        for (let i = 0; i < map.length; i++) {
-            const w: any = Game.getObjectById(map[i]);
+        for (const id of map) {
+            const w: any = Game.getObjectById(id);
             if (w && w.hits < pro.repairTargetForWall(room, w) * ratio) return w;
         }
         return undefined;
@@ -1113,10 +1113,10 @@ const pro: any = {
             if (structureIndex) {
                 existing = structureIndex[pos.x + "," + pos.y + ":" + structType];
             } else {
-                existing = pos.lookFor(LOOK_STRUCTURES).filter((e: any) => e.structureType == structType).head();
+                existing = pos.lookFor(LOOK_STRUCTURES).filter((e: any) => e.structureType === structType).head();
             }
             if (!existing && (force || !hasConSite) && !created) {
-                if (OK == pos.createConstructionSite(structType as BuildableStructureConstant)) created = true;
+                if (OK === pos.createConstructionSite(structType as BuildableStructureConstant)) created = true;
             }
             if (existing) return existing;
             return undefined;
@@ -1193,12 +1193,12 @@ const pro: any = {
         for (const hostile of hostileList) {
             const owner = hostile.owner && hostile.owner.username;
             // NPC（Invader / Source Keeper）不拆建筑，永不触发 safe mode。
-            if (owner == "Invader" || owner == "Source Keeper") continue;
+            if (owner === "Invader" || owner === "Source Keeper") continue;
             if (hostile.getActiveBodyparts(ATTACK) > 0 || hostile.getActiveBodyparts(RANGED_ATTACK) > 0
                 || hostile.getActiveBodyparts(WORK) > 0) armed = true;
             let count = 0;
             for (const part of hostile.body) {
-                if (part.type == HEAL && part.boost && ++count >= 5) {
+                if (part.type === HEAL && part.boost && ++count >= 5) {
                     boostedHeal = true;
                     break;
                 }
@@ -1206,12 +1206,12 @@ const pro: any = {
         }
         if (!armed || !boostedHeal) return;
         const MyRuinCnt = room.find(FIND_RUINS, {
-            filter: (e: any) => e.structure.owner && e.structure.owner.username == room.controller.owner.username
-                && e.structure.structureType != STRUCTURE_ROAD
-                && e.structure.structureType != STRUCTURE_CONTAINER
-                && e.structure.structureType != STRUCTURE_RAMPART
-                && e.structure.structureType != STRUCTURE_EXTRACTOR
-                && e.structure.structureType != STRUCTURE_LINK,
+            filter: (e: any) => e.structure.owner && e.structure.owner.username === room.controller.owner.username
+                && e.structure.structureType !== STRUCTURE_ROAD
+                && e.structure.structureType !== STRUCTURE_CONTAINER
+                && e.structure.structureType !== STRUCTURE_RAMPART
+                && e.structure.structureType !== STRUCTURE_EXTRACTOR
+                && e.structure.structureType !== STRUCTURE_LINK,
         }).length;
         if (!MyRuinCnt) return;
         room.controller.activateSafeMode();
@@ -1230,7 +1230,7 @@ Object.defineProperty(pro, "repairWallEnergyFloor", {
  * 同 tick 多只修墙工由 repairWallClaim 分配不同目标（避免互相堵路）。
  */
 Creep.prototype.repairWall = function (this: any): void {
-    if (this.store[RESOURCE_ENERGY] == 0) {
+    if (this.store[RESOURCE_ENERGY] === 0) {
         return this.popTask();
     }
     const core = global.StationWork?.recoverySite?.(this.room);
@@ -1255,7 +1255,7 @@ Creep.prototype.repairWall = function (this: any): void {
     // repair 的作用距离是 3；如果从矿房外绕过来，moveTo(obj,{range:3}) 会停在
     // 墙外侧。这里优先选一个「朝主房一侧」的站位，避免修墙工跑到墙外。
     const stand = pro.repairWallApproachPos ? pro.repairWallApproachPos(this, obj) : null;
-    if (stand && (code == ERR_NOT_IN_RANGE || !this.pos.isEqualTo(stand))) {
+    if (stand && (code === ERR_NOT_IN_RANGE || !this.pos.isEqualTo(stand))) {
         const ret = this.moveTo(stand, { range: 0, reusePath: 20, visualizePathStyle: { stroke: "#fffa00" } });
         if (typeof ERR_NO_PATH == "undefined" || ret !== ERR_NO_PATH) {
             if (this.ticksToLive % 3) this.memory.dontPullMe = false;
@@ -1263,7 +1263,7 @@ Creep.prototype.repairWall = function (this: any): void {
         }
         delete this.memory.repairWallStand;
     }
-    if (code == ERR_NOT_IN_RANGE) {
+    if (code === ERR_NOT_IN_RANGE) {
         // repair 的作用距离是 3：走到 3 格内即可，不需要贴到目标格上。
         this.moveTo(obj, { range: 3, reusePath: 20, visualizePathStyle: { stroke: "#fffa00" } });
     }
@@ -1285,15 +1285,15 @@ if (!(Creep.prototype as any)._w31SafeZoneMoveWrapped) {
     const nativeMove: any = Creep.prototype.move;
     const nativePull: any = (Creep.prototype as any).pull;
 
-    function targetPosition(first: any, second: any, third: any, creep: any): any {
+    const targetPosition = (first: any, second: any, third: any, creep: any): any => {
         if (typeof first == "number") return { x: first, y: second, roomName: creep.room && creep.room.name };
         return first && (first.pos || first);
-    }
+    };
 
     // Memory task objects are plain {x,y,roomName} data, not live RoomObjects.
     // The native moveTo rejects them with "serialized game object" — convert
     // them (and id-only task objects) before crossing the runtime boundary.
-    function nativeTarget(first: any, second: any, third: any, creep: any): any {
+    const nativeTarget = (first: any, second: any, third: any, creep: any): any => {
         const roomName = creep.room && creep.room.name;
         if (typeof first == "number") return new RoomPosition(first, second, roomName);
         if (!first) return first;
@@ -1306,9 +1306,9 @@ if (!(Creep.prototype as any)._w31SafeZoneMoveWrapped) {
             if (live) return live;
         }
         return first;
-    }
+    };
 
-    function protectedOptions(options: any, info: any, currentRoomName: any, currentPos: any): any {
+    const protectedOptions = (options: any, info: any, currentRoomName: any, currentPos: any): any => {
         const opts = Object.assign({}, options || {});
         const userCostCallback = opts.costCallback;
         opts.costCallback = function (roomName: string, matrix: any): any {
@@ -1338,7 +1338,7 @@ if (!(Creep.prototype as any)._w31SafeZoneMoveWrapped) {
         };
         opts.reusePath = 0;
         return opts;
-    }
+    };
 
     if (typeof nativeMoveTo === "function") {
         (Creep.prototype as any).moveTo = function (this: any, first: any, second: any, third: any): any {
@@ -1393,15 +1393,15 @@ if (!(Creep.prototype as any)._w31SafeZoneMoveWrapped) {
     if (typeof nativeMove === "function") {
         (Creep.prototype as any).move = function (this: any, direction: number): any {
             const info = safeZoneForCreep(this);
-            if (!info) return nativeMove.apply(this, arguments as any);
+            if (!info) return nativeMove.call(this, direction);
             const currentRoomName = (this.pos && this.pos.roomName) || (this.room && this.room.name);
             if (currentRoomName !== info.roomName) {
-                return this._w31SafeMoveAuthorized ? nativeMove.apply(this, arguments as any) : blockedMoveCode();
+                return this._w31SafeMoveAuthorized ? nativeMove.call(this, direction) : blockedMoveCode();
             }
             const next = nextRoomPosition(this.pos, direction);
             if (!next) return blockedMoveCode();
             if (info.siege) return StationSiege.allowed(info.siege, this.pos, next)
-                ? nativeMove.apply(this, arguments as any) : blockedMoveCode();
+                ? nativeMove.call(this, direction) : blockedMoveCode();
             if (isInZone(info, this.pos)) {
                 if (!isInZone(info, next)) return blockedMoveCode();
             } else {
@@ -1416,7 +1416,7 @@ if (!(Creep.prototype as any)._w31SafeZoneMoveWrapped) {
                     if (nextDistance >= distance) return blockedMoveCode();
                 }
             }
-            return nativeMove.apply(this, arguments as any);
+            return nativeMove.call(this, direction);
         };
     }
 

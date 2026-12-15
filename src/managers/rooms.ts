@@ -43,7 +43,7 @@ const managerRooms = {
         Memory.rooms = Memory.rooms || {};
         // 观测覆盖下记忆房间上百个，每 tick 巡检 TTL 是纯固定开销。
         // TTL 窗口 20000 tick，错峰到每 10 tick 巡检对过期清理无影响。
-        if (Game.time % ROOM_TTL_SWEEP_INTERVAL == 0) {
+        if (Game.time % ROOM_TTL_SWEEP_INTERVAL === 0) {
             for (const roomName in Memory.rooms) {
                 const roomMemory = Memory.rooms[roomName];
                 if (!roomMemory.ttl) roomMemory.ttl = Game.time + ROOM_MEMORY_TTL;
@@ -99,12 +99,12 @@ const managerRooms = {
 
         const roomHash = room.hashCode();
         const needsBootstrapRefresh = managerRooms.bootstrapRefreshPending;
-        if ((Game.time + roomHash) % ROOM_REFRESH_INTERVAL == 0 || needsBootstrapRefresh) {
+        if ((Game.time + roomHash) % ROOM_REFRESH_INTERVAL === 0 || needsBootstrapRefresh) {
             HelperError.catchError(() => managerRooms.refreshRoom(room), room.name);
             managerRooms.bootstrapRefreshPending = false;
         }
         if ((!isSaveCpu || !needsBootstrapRefresh)
-            && ((Game.time + roomHash) % MOVEMENT_CACHE_REFRESH_INTERVAL == 0 || needsBootstrapRefresh)) {
+            && ((Game.time + roomHash) % MOVEMENT_CACHE_REFRESH_INTERVAL === 0 || needsBootstrapRefresh)) {
             if (global.BetterMove) BetterMove.deletePathInRoom(room.name);
         }
 
@@ -171,7 +171,7 @@ const managerRooms = {
         if (global.StrategyPillage && isCpuFeatureEnabled("pillage") && ManagerFlags.hasPrefix("pillage")) {
             HelperError.catchError(() => StrategyPillage.exec(room), room.name);
         }
-        if (!MIN_CPU && global.StationObserver && isCpuFeatureEnabled("observer") && Game.shard.name != "shard1") {
+        if (!MIN_CPU && global.StationObserver && isCpuFeatureEnabled("observer") && Game.shard.name !== "shard1") {
             HelperError.catchError(() => StationObserver.obOverRooms(room), room.name);
         }
         if (!MIN_CPU && global.StrategyDeposits && isCpuFeatureEnabled("deposits") && ManagerFlags.hasPrefix("deposit")) {
@@ -181,7 +181,7 @@ const managerRooms = {
             HelperError.catchError(() => StrategyDefenserHighWay.exec(room), room.name);
         }
 
-        if (Game.time % 30 == 0 && (room.level as number) >= 7 && room.storage && room.storage.store.getFreeCapacity() <= 0) {
+        if (Game.time % 30 === 0 && (room.level as number) >= 7 && room.storage && room.storage.store.getFreeCapacity() <= 0) {
             Logger.log("Rooms", room.name + " storage is full");
         }
     },

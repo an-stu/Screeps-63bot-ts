@@ -35,7 +35,7 @@
                     return creep.hitsMax - creep.hits > 100;
                 }
             });
-            if (needHeal && this.heal(needHeal) == ERR_NOT_IN_RANGE) {
+            if (needHeal && this.heal(needHeal) === ERR_NOT_IN_RANGE) {
                 this.moveTo(needHeal);
             }
         }
@@ -43,7 +43,7 @@
         if (attacker) this.$moveTo(attacker.pos);
         let healed = false;
         if (attacker && attacker.hits < attacker.hitsMax) {
-            if (this.heal(attacker) == ERR_NOT_IN_RANGE) {
+            if (this.heal(attacker) === ERR_NOT_IN_RANGE) {
                 this.moveTo(attacker);
             }
             healed = true;
@@ -58,7 +58,7 @@
                     return creep.hitsMax - creep.hits > 100;
                 }
             });
-            if (needHeal && this.heal(needHeal) == ERR_NOT_IN_RANGE) {
+            if (needHeal && this.heal(needHeal) === ERR_NOT_IN_RANGE) {
                 this.moveTo(needHeal);
             }
         }
@@ -80,13 +80,13 @@
         const forcedTarget = Game.getObjectById(global.atkl2Target) as any;
         let cachedTarget =
             this.memory.atkL2TargetUntil >= Game.time ? (Game.getObjectById(this.memory.atkL2TargetId) as any) : undefined;
-        if (cachedTarget && cachedTarget.pos.roomName != this.room.name) cachedTarget = undefined;
+        if (cachedTarget && cachedTarget.pos.roomName !== this.room.name) cachedTarget = undefined;
         let em = forcedTarget || cachedTarget;
         if (!em) em = this.pos.findClosestByPath(FIND_HOSTILE_CREEPS, { filter: (e: any) => inner(e.pos) });
         if (!em) {
             em = this.room
                 .find(FIND_HOSTILE_STRUCTURES)
-                .filter((e: any) => e.structureType == STRUCTURE_INVADER_CORE)
+                .filter((e: any) => e.structureType === STRUCTURE_INVADER_CORE)
                 .head();
         }
         // 非己方房间才拆建筑：先跳过 controller/rampart/wall/powerBank/spawn，再退一步只跳过 key 结构。
@@ -95,30 +95,30 @@
                 em = this.pos.findClosestByPath(FIND_HOSTILE_STRUCTURES, {
                     filter: (e: any) =>
                         !e.my &&
-                        e.structureType != STRUCTURE_CONTROLLER &&
-                        e.structureType != STRUCTURE_RAMPART &&
-                        e.structureType != STRUCTURE_WALL &&
-                        e.structureType != STRUCTURE_POWER_BANK &&
-                        e.structureType != STRUCTURE_SPAWN
+                        e.structureType !== STRUCTURE_CONTROLLER &&
+                        e.structureType !== STRUCTURE_RAMPART &&
+                        e.structureType !== STRUCTURE_WALL &&
+                        e.structureType !== STRUCTURE_POWER_BANK &&
+                        e.structureType !== STRUCTURE_SPAWN
                 });
             }
             if (!em) {
                 em = this.pos.findClosestByPath(FIND_HOSTILE_STRUCTURES, {
                     filter: (e: any) =>
                         !e.my &&
-                        e.structureType != STRUCTURE_CONTROLLER &&
-                        e.structureType != STRUCTURE_WALL &&
-                        e.structureType != STRUCTURE_POWER_BANK &&
-                        e.structureType != STRUCTURE_SPAWN
+                        e.structureType !== STRUCTURE_CONTROLLER &&
+                        e.structureType !== STRUCTURE_WALL &&
+                        e.structureType !== STRUCTURE_POWER_BANK &&
+                        e.structureType !== STRUCTURE_SPAWN
                 });
             }
             if (!em) {
                 em = this.pos.findClosestByPath(FIND_STRUCTURES, {
                     filter: (e: any) =>
                         !e.my &&
-                        e.structureType != STRUCTURE_CONTROLLER &&
-                        e.structureType != STRUCTURE_POWER_BANK &&
-                        e.structureType != STRUCTURE_SPAWN
+                        e.structureType !== STRUCTURE_CONTROLLER &&
+                        e.structureType !== STRUCTURE_POWER_BANK &&
+                        e.structureType !== STRUCTURE_SPAWN
                 });
             }
         }
@@ -147,12 +147,12 @@
     };
     if (!flag) return;
     const tarPos = flag.pos;
-    if (this.room.name != flag.pos.roomName) {
+    if (this.room.name !== flag.pos.roomName) {
         // 跨房时的内圈判定换成 3..46（留出边界格，避免被弹回）。
         const inner = (pos: any): boolean => pos.x > 2 && pos.x < 47 && pos.y > 2 && pos.y < 47;
-        if (healer && (this.hits != this.hitsMax || healer.hits != healer.hitsMax) && !inner(this.pos)) {
+        if (healer && (this.hits !== this.hitsMax || healer.hits !== healer.hitsMax) && !inner(this.pos)) {
             if (walkAble || inner(this.pos)) this.$moveTo(new RoomPosition(25, 25, this.room.name));
-        } else if (this.hits == this.hitsMax && healer && healer.hits == healer.hitsMax) {
+        } else if (this.hits === this.hitsMax && healer && healer.hits === healer.hitsMax) {
             if (healer && !healer.spawning && walkAble) this.$moveTo(tarPos);
         } else {
             this.atk();
@@ -180,18 +180,18 @@ const pro: any = {
     /** 强化攻手体型：40 ATTACK + 10 MOVE（当前实际使用）。 */
     attackBody_boost: ManagerCreeps.calcBodyPart({ [ATTACK]: 40, [MOVE]: 10 }),
     /** 强化攻手资源：30*40 attack + 30*10 fatigue。 */
-    attackBoostRes: { [BOOST_RES["attack"][2]]: 30 * 40, [BOOST_RES["fatigue"][2]]: 30 * 10 },
+    attackBoostRes: { [BOOST_RES.attack[2]]: 30 * 40, [BOOST_RES.fatigue[2]]: 30 * 10 },
     /** 强化奶妈体型：40 HEAL + 10 MOVE（当前实际使用）。 */
     healBody_boost: ManagerCreeps.calcBodyPart({ [HEAL]: 40, [MOVE]: 10 }),
     /** 强化奶妈资源：30*40 heal + 30*10 fatigue。 */
-    healBoostRes: { [BOOST_RES["heal"][2]]: 30 * 40, [BOOST_RES["fatigue"][2]]: 30 * 10 },
+    healBoostRes: { [BOOST_RES.heal[2]]: 30 * 40, [BOOST_RES.fatigue[2]]: 30 * 10 },
 
     /** 攻手体型（spawnRoom 参数保留，统一走强化版）。 */
-    getAttackBody(spawnRoom: any): any {
+    getAttackBody(_spawnRoom: any): any {
         return pro.attackBody_boost;
     },
     /** 奶妈体型（spawnRoom 参数保留，统一走强化版）。 */
-    getHealBody(spawnRoom: any): any {
+    getHealBody(_spawnRoom: any): any {
         return pro.healBody_boost;
     },
     /**
@@ -204,7 +204,7 @@ const pro: any = {
             if (Game.creeps[n]) return true;
             for (const sn in Game.spawns) {
                 const s = Game.spawns[sn];
-                if (s.spawning && s.spawning.name == n) return true;
+                if (s.spawning && s.spawning.name === n) return true;
             }
             return false;
         };

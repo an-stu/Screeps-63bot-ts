@@ -28,7 +28,7 @@ export const sourceMethods6: any = {
         if (spawnRoom.spawn && !spawnRoom.spawn.some((e: any) => !e.spawning && e.isActive())) return;
         const flags = ManagerFlags.getFlagsByPrefix("har");
         for (const flag of flags) {
-            if (flag.memory.spawnRoom && flag.memory.spawnRoom != spawnRoom.name) continue;
+            if (flag.memory.spawnRoom && flag.memory.spawnRoom !== spawnRoom.name) continue;
             const targetRoomName = flag.pos.roomName;
             // 2026-11-29：外矿有 Invader 时除 defenser 外一只外矿爬都不再生（含 reserver），
             // 这条高优先级补员绕过 strategy_outerHarvest 的撤退 continue（E51S27 白跑过一趟）。
@@ -46,10 +46,10 @@ export const sourceMethods6: any = {
             if (!harRoom || !harRoom.controller || harRoom.controller.my) continue;
             const resv = harRoom.controller.reservation;
             // 自己的保留且余量充足 → 不用管；没有保留 / 快到期 / 别人的保留 → 派
-            if (resv && resv.username == WHO_AM_I && resv.ticksToEnd >= 1000) continue;
+            if (resv && resv.username === WHO_AM_I && resv.ticksToEnd >= 1000) continue;
             const assigned = spawnRoom.creeps("reserver", false).some((e: any) => {
                 const t = e.headTask && e.headTask();
-                return t && t.roomName == targetRoomName;
+                return t && t.roomName === targetRoomName;
             });
             if (assigned) continue;
             const body = pro.getReverserBodyConfig(spawnRoom.getEnergyCapacityAvailable());
@@ -67,7 +67,7 @@ export const sourceMethods6: any = {
         if (!home || !home.store) return;
         const flags = ManagerFlags.getFlagsByPrefix("har");
         for (const flag of flags) {
-            if (flag.memory && flag.memory.spawnRoom && flag.memory.spawnRoom != spawnRoom.name) continue;
+            if (flag.memory && flag.memory.spawnRoom && flag.memory.spawnRoom !== spawnRoom.name) continue;
             const targetName = flag.pos.roomName;
             const room = Game.rooms[targetName];
             if (!room || !room.memory) continue;
@@ -92,21 +92,21 @@ export const sourceMethods6: any = {
                 if (!container || !container.store) continue;
                 const exp = expected[containerId];
                 const dirty = Object.keys(container.store).filter((r: any) =>
-                    r != exp && (container.store[r] || 0) > 0);
+                    r !== exp && (container.store[r] || 0) > 0);
                 if (!dirty.length) continue;
                 const carrier = spawnRoom.creeps("outerHarvestEnergyCarrier", false).find((e: any) => {
                     if (!e.store || e.store.getFreeCapacity() <= 0) return false;
-                    return (e.memory.tasks || []).some((t: any) => t && t.roomName == targetName);
+                    return (e.memory.tasks || []).some((t: any) => t && t.roomName === targetName);
                 });
                 if (!carrier) continue;   // 下次低频巡检再试
                 // 栈底放卸货、栈顶放取货：LIFO 先逐个取出，最后回主房卸货。
                 const tasks: any[] = [];
                 for (const resType of dirty) {
-                    tasks.push(UtilsTask.task(home, "fillRes", undefined, {resType: resType}));
+                    tasks.push(UtilsTask.task(home, "fillRes", undefined, {resType}));
                 }
                 for (const resType of dirty) {
                     tasks.push(UtilsTask.task(container, "carryRes", "registerStationCarryDrop", {
-                        resType: resType, resCount: container.store[resType],
+                        resType, resCount: container.store[resType],
                     }));
                 }
                 carrier.addTask(tasks);
@@ -134,7 +134,7 @@ export const sourceMethods6: any = {
         // 原来写在补员循环里，被 outerMineStarvesSpawnRoom 与 carrierMax 早返回挡住：
         // carrier 数一到上限 8 就整条外矿路维护全停 —— 路线换道后新路面永远没有工地，
         // 旧路面衰减到 0 也没人补。主房自己的 keeper/carrier 不走这条缓存，故只维护外矿。
-        if (targetName != spawnRoom.name) {
+        if (targetName !== spawnRoom.name) {
             _.values(sm).forEach((data: any) => {
                 // 预先计算并缓存固定修路路径（一次性寻路，避免多个修路爬各走各的路线）
                 pro.ensureOuterRoadPath(data, spawnRoom);
@@ -142,7 +142,7 @@ export const sourceMethods6: any = {
                 pro.cleanupOuterRoadSites(data, spawnRoom);
                 // 安全网：任务栈被扒空的 carrier 没有任何地方会补任务，会永久闲置在原地；
                 // 仍按积压恢复任务，但别把空栈车重派给已有足够运力的其他矿点。
-                (data["carryCreeps"] || []).map((e: any) => Game.getObjectById(e))
+                (data.carryCreeps || []).map((e: any) => Game.getObjectById(e))
                     .filter((e: any) => e && (!e.memory.tasks || !e.memory.tasks.length))
                     .forEach((e: any) => {
                         let target: any = data;
@@ -155,7 +155,7 @@ export const sourceMethods6: any = {
                                 || pro.outerCarrierBoundParts(spawnRoom, d2) >= d2.carryNeed)) return;
                             if (e2 > best) { best = e2; target = d2; }
                         });
-                        if (target != data) {
+                        if (target !== data) {
                             pro.migrateOuterCarrierRegistration(data, target, e.id);
                         }
                         e.memory.tasks = pro.generatorOuterHarCarryTask(target);
@@ -183,7 +183,7 @@ export const sourceMethods6: any = {
         // **出兵房自己的 keeper 没满员就一律不补外矿搬运**（2026-10-27 W26N58 的 1,800
         // hive 被 1,250 外矿车反复抽干 → keeper 老死、收入归零，是 E53S21 同一形态）。
         const ownSourceCnt = spawnRoom.source ? spawnRoom.source.length : 2;
-        if (targetName != spawnRoom.name
+        if (targetName !== spawnRoom.name
             && spawnRoom.creeps("harvestEnergyKeeper", false).length < ownSourceCnt) {
             why("keeper<src" + spawnRoom.creeps("harvestEnergyKeeper", false).length + "<" + ownSourceCnt);
             return null;
@@ -194,7 +194,7 @@ export const sourceMethods6: any = {
         // 地面 8,356 在涨而 0 只 upgrader，spawn 一空就被外矿拿走）。守卫只在退化态
         // 生效，孵出第一只立刻自清；在役外矿搬运与主房两条能量循环都不经过这里。
         const high = global.StrategyHighLevel;
-        const needsUpgrader = targetName != spawnRoom.name && high && typeof high.upgraderStarved == "function"
+        const needsUpgrader = targetName !== spawnRoom.name && high && typeof high.upgraderStarved == "function"
             && high.upgraderStarved(spawnRoom);
         // 刻意持有的存货与升级预留不能互相阻塞：upgrader 不合格时允许一辆车把已被证明的
         // 积压运回来，正常体型与配额照旧。
@@ -235,7 +235,7 @@ export const sourceMethods6: any = {
             if (!data?.id || fleetFull() || stockRecovery && spawnRoom._outerStockRecoverySpawned) return;
             // 被接受的孵化意图可能还没出现在 Game.creeps 里：让下一 pass 先看到这批货再开新坑。
             if (spawnRoom._outerCarrierQueuedParts?.[data.id] > 0) return;
-            const pathTime = data["pathTime"];
+            const pathTime = data.pathTime;
             // 补员才需要空闲 Spawn；`spawnFailure` 只是「本 tick 有过一次孵化尝试失败」的
             // 粘滞标记（本房 keeper 付不起 / spawn 正忙都会置真），用它挡外矿补员会大面积
             // 误伤 —— 2026-10-27 W26N58 容器 2000 满 + 地面堆 6,700，12 小时没孵出一只。
@@ -246,14 +246,14 @@ export const sourceMethods6: any = {
             // (27,29) 容器 2000 满 + 地面 2,249 且 +2.3/tick 在涨、0 只车」被判成够了
             // （2026-11-01 实测 W26N59）。改到矿点粒度后总和上限几乎不变
             // （Σ floor(w_i/1650) ≤ floor(Σw/1650)+矿点数-1），只是把「谁该分到车」判对。
-            if (stockRecovery || (targetName != spawnRoom.name && pro.outerMineStarvesSpawnRoom(spawnRoom, true))) {
+            if (stockRecovery || (targetName !== spawnRoom.name && pro.outerMineStarvesSpawnRoom(spawnRoom, true))) {
                 // 配额的分母必须是**本房实际孵得出的体型**的运力（见 outerCarrierTripCapacity）：
                 // 直接用满编常数会把小车房的豁免配额算小，那道豁免就形同虚设。
                 const mineQuota = Math.floor(pro.outerMineWaitingByMine(spawnRoom, targetName, data)
                     / pro.outerCarrierTripCapacity(spawnRoom));
                 const mineCarriers = roomCarriers.filter((c: any) => {
                     const t = c.headTask && c.headTask();
-                    return t && t.roomName == targetName && t.id == data["id"];
+                    return t && t.roomName === targetName && t.id === data.id;
                 }).length;
                 if (mineCarriers >= mineQuota) {
                     why("starves+mineQ" + mineCarriers + ">=" + mineQuota + "@" + data.x + "," + data.y);
@@ -262,7 +262,7 @@ export const sourceMethods6: any = {
             }
             // container 不可见时仍可按缓存 ID / 坐标孵化；carrier 抵达矿区后再解析对象即可。
             // 否则 keeper 死后失去视野会再次把外矿锁死。
-            if (pathTime && data["container"]) {
+            if (pathTime && data.container) {
                 const storedCarryCreeps = data.carryCreeps || [];
                 // 用实际岗位校验登记：清掉重复与过期 source id（含已不再服务的矿点）。
                 // 每个登记 id 只解析一次，只有确实删掉失效/重复项时才写回归一化数组。
@@ -277,7 +277,7 @@ export const sourceMethods6: any = {
                     if (!creep) continue;
                     if (typeof creep.headTask == "function") {
                         const task = creep.headTask();
-                        if (!task || task.id != data["id"] || task.roomName != targetName) continue;
+                        if (!task || task.id !== data.id || task.roomName !== targetName) continue;
                     }
                     normalizedCarryCreeps.push(id);
                     if (pro.outerCarrierRetiring(creep)) continue;
@@ -285,7 +285,7 @@ export const sourceMethods6: any = {
                         carrierCreeps.push(creep);
                     }
                 }
-                if (normalizedCarryCreeps.length != storedCarryCreeps.length) data.carryCreeps = normalizedCarryCreeps;
+                if (normalizedCarryCreeps.length !== storedCarryCreeps.length) data.carryCreeps = normalizedCarryCreeps;
                 // **换代提前量**（Overmind Overlord.ts:273 的计数公式
                 // `ttl > CREEP_SPAWN_TIME × body.length + spawnDistance + prespawn`）：剩余
                 // 寿命不足以「再孵一只 + 走到矿点」的老车不计入覆盖运力，缺口立刻回填 →
@@ -300,7 +300,7 @@ export const sourceMethods6: any = {
                     carrierBuildCreep = roomCarriers.find((c: any) => {
                         if (pro.outerCarrierRetiring(c)) return false;
                         const t = c.headTask && c.headTask();
-                        if (!t || t.roomName != targetName || t.id != data["id"]) return false;
+                        if (!t || t.roomName !== targetName || t.id !== data.id) return false;
                         return c.getPartCnt(WORK) > 0;
                     });
                 }
@@ -475,7 +475,7 @@ export const sourceMethods6: any = {
     defenseGroupStation(room: any, groupLairs: any) {
         const stations = room && room.memory && room.memory[pro.stationName];
         if (!stations || !groupLairs || !groupLairs.length) return undefined;
-        let best: any, bestD = Infinity;
+        let best: any; let bestD = Infinity;
         _.values(stations).forEach((d: any) => {
             if (!d || !d.id) return;
             let dist = 0;
@@ -509,10 +509,9 @@ export const sourceMethods6: any = {
             if (gi >= 0) return pick(gi);
         }
         // 补员：挑人最少的那组（统计时不含还没出生的自己）
-        const cnt: any[] = [];
-        for (let i = 0; i < groups.length; i++) cnt.push(0);
+        const cnt: any[] = groups.map(() => 0);
         harRoom.find(FIND_MY_CREEPS).forEach((c: any) => {
-            if (!c.memory || c.memory.role != "outerHarvestDefenser") return;
+            if (!c.memory || c.memory.role !== "outerHarvestDefenser") return;
             const g = c.memory.defenseGroup;
             if (g >= 0 && g < groups.length) cnt[g]++;
         });
@@ -529,7 +528,7 @@ export const sourceMethods6: any = {
         if (!room) return [];
         if (room._defLairsCache) return room._defLairsCache;
         const lairs = pro.defenseHostileStructures(room)
-            .filter((e: any) => e.structureType == STRUCTURE_KEEPER_LAIR)
+            .filter((e: any) => e.structureType === STRUCTURE_KEEPER_LAIR)
             .sort((a: any, b: any) => (a.pos.x - b.pos.x) || (a.pos.y - b.pos.y));
         room._defLairsCache = lairs;
         // 无视野时的编制要用「上次看到几个窝」（keeper 房编制 = ceil(lairs/2)）。
@@ -562,7 +561,7 @@ export const sourceMethods6: any = {
         if (room._defCoreTargetTick === Game.time) return room._defCoreTarget;
         room._defCoreTargetTick = Game.time;
         const core = pro.defenseHostileStructures(room)
-            .find((s: any) => s && s.structureType == STRUCTURE_INVADER_CORE);
+            .find((s: any) => s && s.structureType === STRUCTURE_INVADER_CORE);
         const attackable = !!core && !(core.ticksToDeploy > 0) && (core.level || 0) <= 1;
         return room._defCoreTarget = attackable ? core : undefined;
     },
@@ -574,7 +573,7 @@ export const sourceMethods6: any = {
         if (creep.fatigue > 0) return;
         if (creep.memory?.role !== "outerHarvestDefenser"
             && global.taskDispatchThrottle !== false && Game.time % 2 !== 0) return;
-        creep.moveTo(target, { range: range });
+        creep.moveTo(target, { range });
     },
     /**
      * 防守爬驻守站位（用户 2026-12-06）：道路/容器/贴边格都算堵路。
@@ -598,7 +597,7 @@ export const sourceMethods6: any = {
         const open = (p: any) => {
             for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
                 if (!dx && !dy) continue;
-                const x = p.x + dx, y = p.y + dy;
+                const x = p.x + dx; const y = p.y + dy;
                 if (x < 0 || x > 49 || y < 0 || y > 49) continue;
                 const q = new RoomPosition(x, y, p.roomName);
                 if (typeof q.walkable !== "function" || q.walkable()) return true;
@@ -610,7 +609,7 @@ export const sourceMethods6: any = {
             let best: any;
             for (let dx = -r; dx <= r && !best; dx++) for (let dy = -r; dy <= r; dy++) {
                 if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
-                const x = pos.x + dx, y = pos.y + dy;
+                const x = pos.x + dx; const y = pos.y + dy;
                 if (x < 2 || x > 47 || y < 2 || y > 47) continue;
                 const tile = new RoomPosition(x, y, pos.roomName);
                 if (typeof tile.walkable === "function" && !tile.walkable()) continue;
@@ -628,7 +627,7 @@ export const sourceMethods6: any = {
     /** 入侵者走后的自愈：优先奶最近的伤员（同距离取血比例更低的），自己掉血则先自奶。 */
     healOuterAfterInvader(creep: any) {
         if (!creep.getActiveBodyparts(HEAL)) return false;
-        let patient: any, distance = Infinity;
+        let patient: any; let distance = Infinity;
         for (const ally of pro.defenseAllies(creep.room)) {
             if (ally === creep || ally.spawning || !(ally.hits < ally.hitsMax)) continue;
             const range = creep.pos.getRangeTo(ally);
@@ -660,7 +659,7 @@ export const sourceMethods6: any = {
     outerDefensePatrolTarget(creep: any, posts: any) {
         const hot = Object.create(null);
         pro.defenseHostiles(creep.room).forEach((h: any) => {
-            if (!h.owner || h.owner.username != "Source Keeper") return;
+            if (!h.owner || h.owner.username !== "Source Keeper") return;
             for (const l of posts) {
                 if (h.pos.getRangeTo(l.pos) <= srcConst.OUTER_DEFENSE_GUARD_RADIUS) hot[l.id] = true;
             }
@@ -670,7 +669,7 @@ export const sourceMethods6: any = {
         const stable = posts.slice().sort((a: any, b: any) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
         const hotPosts = stable.filter((l: any) => hot[l.id]);
         const mates = pro.defenseAllies(creep.room)
-            .filter((c: any) => c.memory.role == "outerHarvestDefenser"
+            .filter((c: any) => c.memory.role === "outerHarvestDefenser"
                 && c.memory.defenseGroup === creep.memory.defenseGroup)
             .map((c: any) => c.name).sort();
         const slot = mates.indexOf(creep.name);
@@ -717,11 +716,10 @@ export const sourceMethods6: any = {
         const keys = groups.map((g: any) => pro.defenseGroupKey(g));
         // 分组号：默认/越界/或者自己这组已经比别组挤，就重新挑人最少的那组。
         // 统计时排除自己，否则两只爬会互相把对方挤走、来回抖。
-        const cnt: any[] = [];
-        for (let i = 0; i < groups.length; i++) cnt.push(0);
+        const cnt: any[] = groups.map(() => 0);
         pro.defenseAllies(room).forEach((c: any) => {
             if (c === creep) return;
-            if (c.memory.role == "outerHarvestDefenser" && c.memory.defenseGroup >= 0
+            if (c.memory.role === "outerHarvestDefenser" && c.memory.defenseGroup >= 0
                 && c.memory.defenseGroup < groups.length) cnt[c.memory.defenseGroup]++;
         });
         const least = Math.min.apply(null, cnt);
@@ -747,7 +745,7 @@ export const sourceMethods6: any = {
         // 且自己那组还有别人（cnt[g] > 0）才准走，所以不会把本组走空。
         if (cnt[g] > 0) {
             const empty = cnt.indexOf(0);
-            if (empty >= 0 && empty != g) g = empty;
+            if (empty >= 0 && empty !== g) g = empty;
         }
         creep.memory.defenseGroup = g;
         creep.memory.defenseLairIds = keys[g];

@@ -49,9 +49,9 @@ let visibleBy: any;
 /** 下一次补看目标房的 tick。 */
 let nextObserve = 0;
 /** 市场历史价缓存：resource → {tick, price}。 */
-let priceCache: any = Object.create(null);
+const priceCache: any = Object.create(null);
 /** 买单深度缓存：resource → {tick, orders}。 */
-let buyDepth: any = Object.create(null);
+const buyDepth: any = Object.create(null);
 
 /** 三开关全开且在本方目标分片时才启用拦截。 */
 function enabled(): boolean {
@@ -189,7 +189,7 @@ function scaledMinerals(spec: any, count: any): any {
 /** 该爬是否已完全按 spec 强化（受伤掉块的部件不计入）。 */
 function fullyBoosted(creep: any, spec: any): boolean {
     return Object.entries(spec).every(([type, pair]: any) => {
-        const count = pair[0], boost = pair[1];
+        const count = pair[0]; const boost = pair[1];
         return creep.body.filter((p: any) => p.type === type && p.hits > 0 && (!boost || p.boost === boost)).length >= count;
     });
 }
@@ -201,7 +201,7 @@ function estimatePrice(resource: any): number {
     const cache = priceCache[resource];
     if (cache && Game.time - cache.tick < 1500) return cache.price;
     const entries = (Game.market.getHistory(resource) || []).slice(-7);
-    let n = 0, sum = 0;
+    let n = 0; let sum = 0;
     for (const e of entries) if (e.volume > 0 && e.avgPrice > 0) { n += e.volume; sum += e.volume * e.avgPrice; }
     const price = n ? sum / n : 0;
     priceCache[resource] = { tick: Game.time, price };
@@ -233,7 +233,7 @@ function estimateLootValue(resource: any, amount: any): number {
  * 并要求收益达到成本的 1.20 倍。
  */
 function worthLaunching(resource: any, amount: any, bodies: any[], boost: any): boolean {
-    const value = estimateLootValue(resource, amount), energyPrice = estimatePrice(RESOURCE_ENERGY);
+    const value = estimateLootValue(resource, amount); const energyPrice = estimatePrice(RESOURCE_ENERGY);
     if (!value || !energyPrice) return false;
     let cost = (bodies.reduce((n: number, body: any) => n + Utils.getBodyEnergyNeed(body), 0)
         + (Object.values(boost) as any[]).reduce((n: number, v: any) => n + v, 0) / LAB_BOOST_MINERAL * LAB_BOOST_ENERGY) * energyPrice;
@@ -251,7 +251,7 @@ function worthLaunching(resource: any, amount: any, bodies: any[], boost: any): 
  */
 function plan(home: any, room: any, route: any, oldAttempt: any): any {
     if (!route || !home.storage || home.storage.store[RESOURCE_ENERGY] < 50000) return undefined;
-    const hostiles = hostileCreeps(room), portals = portalPositions(room);
+    const hostiles = hostileCreeps(room); const portals = portalPositions(room);
     const capacity = HAULER.carry[0] * CARRY_CAPACITY * (BOOSTS as any)[CARRY][CARGO_BOOST].capacity;
     const bodies = [materialize(FIGHTER), haulerBody()];
     const boost = { ...minerals(FIGHTER), ...minerals(HAULER) };
@@ -283,10 +283,10 @@ function exec(): void {
     }
     if (MIN_CPU || (global.isSaveCpu !== false && Game.cpu.bucket < MIN_BUCKET)) return;
     if (visibleBy?.tick === Game.time) {
-        const home = Game.rooms[visibleBy.room], room = Game.rooms[TARGET_ROOM];
+        const home = Game.rooms[visibleBy.room]; const room = Game.rooms[TARGET_ROOM];
         const attempt = state?.until > Game.time ? state.attempted : undefined;
         if (room && observerReady(home) && (home.observer as any)?.id === visibleBy.observerId) {
-            const route = routeFor(home), p = plan(home, room, route, attempt);
+            const route = routeFor(home); const p = plan(home, room, route, attempt);
             if (p) {
                 state = Memory.npcConvoy || (Memory.npcConvoy = {});
                 state.op = { start: Game.time, route, group: p.group, target: p.cargo.id, resource: p.resource, deadline: Game.time + p.cargo.ticksToLive - 20 };
@@ -338,7 +338,7 @@ function dodge(creep: any, enemies: any[], waitingForPickup: any): number {
 
 /** 沿 route 前进/后退一房，到边缘后 move 到下一房；返回是否还在路上。 */
 function followRoute(creep: any, route: any[], direction: any): boolean {
-    const index = route.indexOf(creep.room.name), next = index >= 0 && route[index + direction];
+    const index = route.indexOf(creep.room.name); const next = index >= 0 && route[index + direction];
     if (!next) return false;
     const exit = Game.map.findExit(creep.room.name, next);
     if (exit < 0) return false;
@@ -372,7 +372,7 @@ function inspectLoot(op: any, room: any): any {
 
 /** 拦截爬主循环：先自愈/强化，再按 route 抵进，掉血、危险或过期立即回家。 */
 (Creep.prototype as any).npcConvoyIntercept = function (this: any): void {
-    const task = this.lastTask(), op = Memory.npcConvoy?.op;
+    const task = this.lastTask(); const op = Memory.npcConvoy?.op;
     if (task.kind === "fighter" && this.hits < this.hitsMax) this.heal(this);
     if (!op || op.group !== task.group || op.returning || !enabled() || !rcl8(Game.rooms[task.route[0]])
         || MIN_CPU || this.ticksToLive <= RETURN_FLOOR + 50 * (task.route.length - 1)) {
@@ -538,7 +538,7 @@ function execScoutWatch(): void {
         }
         // 空闲 spawn + 够付 50 能量才试：失败会置 spawnFailure，挡掉本 tick 后续孵化
         if (home.getEnergyAvailable() < 50) continue;
-        if (!home.spawn.some((e: any) => !e.spawning && (home.level == 8 || e.isActive()))) continue;
+        if (!home.spawn.some((e: any) => !e.spawning && (home.level === 8 || e.isActive()))) continue;
         const task = UtilsTask.taskOutView("scoutwatch:" + watch.room, watch.room, watch.x, watch.y, "goToPop");
         home.spawnFailure = false;
         const name = StationHive.trySpawn(home, home.name, [MOVE], "scouter", [task]);
@@ -696,7 +696,7 @@ function salvageSearch(room: any, field: any, start: any, goals: any[]): any {
 /** 找贴身位：先看邻格，没有安全路才逐圈外扩到 5 格（scout 至少 2 格）。 */
 function salvageNearCargo(room: any, field: any, start: any, cargo: any, scout: any = false): any {
     if (salvageThreatened(field, start)) return undefined;
-    let matrix: any, terrain: any;
+    let matrix: any; let terrain: any;
     const minRange = scout ? 2 : 1;
     const onPortal = portalPositions(room).some((p: any) => range(p.pos, start) === 0);
     for (let distance = minRange; distance <= 5; distance++) {
@@ -1011,7 +1011,7 @@ function salvageReturn(creep: any, task: any): void {
 /** 跨片 salvage 爬主循环（任务 npcConvoySalvage，slot = scout 或 cargo 名）。 */
 (Creep.prototype as any).npcConvoySalvage = function (this: any): void {
     applySalvageProfile();
-    const task = this.lastTask(), scout = task.slot === "scout", shard = Game.shard.name;
+    const task = this.lastTask(); const scout = task.slot === "scout"; const shard = Game.shard.name;
     const cfg = shard === SALVAGE_ORIGIN ? Memory.npcConvoySalvage : undefined;
     if (scout && ((cfg?.ready && cfg.id === task.id)
         || (shard === SALVAGE_TARGET && task.readyAcknowledged))) { this.suicide(); return; }
@@ -1094,14 +1094,6 @@ function salvageReturn(creep: any, task: any): void {
 const LOCAL_MAX_HAULERS = 4;
 /** 出动提前量（tick）：死亡 tick 前这么久就把车派出去。 */
 const LOCAL_LEAD = 350;
-/** 本地抢货窗口（tick）：墓碑存在约 5,000 tick，过期就撤。 */
-const LOCAL_LOOT_WINDOW = 5100;
-
-/** 本地搬运爬体型（与 HAULER 同型，便于换算强化需求）。 */
-function localHaulerBody(): any[] { return haulerBody(); }
-/** 本地空车体型：25C/25M（不做 boost）。 */
-function localPlainBody(): any[] { return haulerBody(); }
-
 /** 本地车队 intel：与 convoyIntel 同口径，但允许场上有「无武装外来者」（抢货的搬运工打不了我们）。 */
 function localConvoyIntel(room: any): any {
     const groups: any = Object.create(null);
@@ -1265,7 +1257,7 @@ function localCapacityBoost(home: any, amount: any, count: any): any {
     // 且必须当前实验室确实能配出 30/part 的资源，否则不挂注定卡住的 boost 任务。
     if (!home || !(amount > count * LOCAL_HAULER_CAPACITY)) return null;
     if (!global.StationLab || !StationLab.boostAble) return null;
-    const res = BOOST_RES && BOOST_RES["capacity"] && BOOST_RES["capacity"][1];
+    const res = BOOST_RES && BOOST_RES.capacity && BOOST_RES.capacity[1];
     if (!res) return null;
     const need: { [res: string]: number } = { [res]: 30 * LOCAL_HAULER_PAIRS };
     return StationLab.boostAble(home, need) ? need : null;

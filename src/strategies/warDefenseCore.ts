@@ -135,11 +135,11 @@ const pro = {
             if (hostile.spawning || hostile.owner?.username === "Invader"
                 || hostile.owner?.username === "Source Keeper") continue;
             for (const part of hostile.body) {
-                if (part.hits > 0 && part.type == HEAL && part.boost == "XLHO2") healCnt++;
+                if (part.hits > 0 && part.type === HEAL && part.boost === "XLHO2") healCnt++;
             }
         }
         const flag = Game.flags["defense_" + room.name];
-        if ((room.level == 8 && healCnt >= 12) || (room.level == 7 && healCnt >= 6)) {
+        if ((room.level === 8 && healCnt >= 12) || (room.level === 7 && healCnt >= 6)) {
             // 本 tick 新建的旗在局部变量里仍是 undefined，故这一 tick 不写 lastCheck（同源）。
             if (!flag) room.randomPosition().createFlag("defense_" + room.name);
             if (flag) flag.memory.lastCheck = Game.time + 2000;
@@ -160,7 +160,7 @@ const pro = {
                 flag.remove();
                 return;
             }
-            if (global.taskDispatchThrottle !== false && (Game.time + room.hashCode()) % 3 != 0) return;
+            if (global.taskDispatchThrottle !== false && (Game.time + room.hashCode()) % 3 !== 0) return;
 
             if (!room.getHostileCreeps().length) {
                 if ((flag.memory.lastHostileTime || 0) + 200 <= Game.time) flag.remove();

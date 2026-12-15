@@ -50,8 +50,8 @@ const managerAutoPlanner = {
         // 1) 从“可走且是 roomManor 边缘”的格子出发，算到各格的距离
         visited.init();
         roomManor.forEach((x: number, y: number, val: number) => {
-            if (roomWalkable.get(x, y) && val == 1) {
-                let nd: any = undefined;
+            if (roomWalkable.get(x, y) && val === 1) {
+                let nd: any;
                 roomManor.forNear((x1: number, y1: number, val1: number) => {
                     if (roomWalkable.get(x1, y1) && !val1 && !nd) nd = NewNode(1, x, y);
                 }, x, y);
@@ -76,14 +76,14 @@ const managerAutoPlanner = {
         // 2) 把建筑写进可走图（rampart 不挡路），并标记建筑近邻需要修路
         for (const k in structMap) {
             structMap[k].forEach((e: any) => {
-                if (k == STRUCTURE_RAMPART && roomWalkable.get(e.x, e.y)) return;
+                if (k === STRUCTURE_RAMPART && roomWalkable.get(e.x, e.y)) return;
                 roomWalkable.set(e.x, e.y, k as any);
             });
         }
         for (const k in structMap) {
             structMap[k].forEach((e: any) => {
-                if (k == STRUCTURE_RAMPART || k == STRUCTURE_WALL || k == STRUCTURE_LINK
-                    || k == STRUCTURE_CONTAINER || k == STRUCTURE_EXTRACTOR) return;
+                if (k === STRUCTURE_RAMPART || k === STRUCTURE_WALL || k === STRUCTURE_LINK
+                    || k === STRUCTURE_CONTAINER || k === STRUCTURE_EXTRACTOR) return;
                 costRoad.forNear((x: number, y: number) => {
                     costRoad.set(x, y, 1);
                     costRoad2.set(x, y, 1);
@@ -92,7 +92,7 @@ const managerAutoPlanner = {
         }
         // 把“建筑近邻”周围 1 格也标上（除了空白处）
         costRoad2.forEach((x: number, y: number, val: number) => {
-            if (val == 0) {
+            if (val === 0) {
                 costRoad.forNear((x1: number, y1: number) => costRoad.set(x1, y1, 0), x, y);
             }
         });
@@ -101,7 +101,7 @@ const managerAutoPlanner = {
         visited.init();
         queMin.whileNoEmpty((nd: any) => {
             roomWalkable.forNear((x: number, y: number, val: number) => {
-                if (!visited.exec(x, y, 1) && (val > 0 || (val as any) == STRUCTURE_RAMPART)) {
+                if (!visited.exec(x, y, 1) && (val > 0 || (val as any) === STRUCTURE_RAMPART)) {
                     queMin.push(NewNode(nd.k + 1, x, y));
                 }
             }, nd.x, nd.y);
@@ -122,9 +122,9 @@ const managerAutoPlanner = {
             roomWalkable.set(nd.x, nd.y, STRUCTURE_ROAD as any);
         });
 
-        structMap["road"] = [];
+        structMap.road = [];
         roomWalkable.forEach((x: number, y: number, val: number) => {
-            if ((val as any) == STRUCTURE_ROAD) structMap["road"].push({ x, y });
+            if ((val as any) === STRUCTURE_ROAD) structMap.road.push({ x, y });
         });
 
         // 5) costMatrix：边界更贵（防止绕到房外），给每个 container 连最短外矿路
@@ -134,28 +134,28 @@ const managerAutoPlanner = {
             for (let j = 0; j < 50; j++) {
                 const te = terrain.get(i, j);
                 if (i >= 40 || i < 10 || j >= 40 || j < 10) {
-                    costs.set(i, j, te == TERRAIN_MASK_WALL ? 255 : (te == TERRAIN_MASK_SWAMP ? 5 : 3));
+                    costs.set(i, j, te === TERRAIN_MASK_WALL ? 255 : (te === TERRAIN_MASK_SWAMP ? 5 : 3));
                 } else {
-                    costs.set(i, j, te == TERRAIN_MASK_WALL ? 255 : (te == TERRAIN_MASK_SWAMP ? 4 : 2));
+                    costs.set(i, j, te === TERRAIN_MASK_WALL ? 255 : (te === TERRAIN_MASK_SWAMP ? 4 : 2));
                 }
             }
         }
         for (const struct of OBSTACLE_OBJECT_TYPES as unknown as string[]) {
-            if (structMap[struct] && struct != STRUCTURE_RAMPART && struct != STRUCTURE_CONTAINER && struct != STRUCTURE_ROAD) {
+            if (structMap[struct] && struct !== STRUCTURE_RAMPART && struct !== STRUCTURE_CONTAINER && struct !== STRUCTURE_ROAD) {
                 structMap[struct].forEach((e: any) => costs.set(e.x, e.y, 255));
             }
         }
         for (const o of [room.controller, room.mineral, ...(room.source || [])] as any[]) {
             if (o?.pos) costs.set(o.pos.x, o.pos.y, 255);
         }
-        const workTiles = Utils.roomContainerWorkTiles(room, { planned: structMap["container"] || [] });
-        structMap["road"] = structMap["road"].filter(({ x, y }: any) => !workTiles.has(y * 50 + x));
-        structMap["road"].forEach((e: any) => {
+        const workTiles = Utils.roomContainerWorkTiles(room, { planned: structMap.container || [] });
+        structMap.road = structMap.road.filter(({ x, y }: any) => !workTiles.has(y * 50 + x));
+        structMap.road.forEach((e: any) => {
             if (costs.get(e.x, e.y) < 255) costs.set(e.x, e.y, 1);
         });
         Utils.preferOffSourceContainers(costs, workTiles);
 
-        const containers = (structMap["container"] || []).slice()
+        const containers = (structMap.container || []).slice()
             .sort((a: any, b: any) => Math.hypot(a.x - storageX, a.y - storageY) - Math.hypot(b.x - storageX, b.y - storageY));
         containers.forEach((e: any) => {
             const ret = PathFinder.search(
@@ -165,8 +165,8 @@ const managerAutoPlanner = {
             );
             if (ret.incomplete) return;
             ret.path.forEach(pos => {
-                if (!workTiles.has(pos.y * 50 + pos.x) && costs.get(pos.x, pos.y) != 1) {
-                    structMap["road"].push({ x: pos.x, y: pos.y });
+                if (!workTiles.has(pos.y * 50 + pos.x) && costs.get(pos.x, pos.y) !== 1) {
+                    structMap.road.push({ x: pos.x, y: pos.y });
                     costs.set(pos.x, pos.y, 1);
                 }
             });
@@ -190,10 +190,10 @@ const managerAutoPlanner = {
 
         for (const k in structMap) {
             structMap[k].forEach((e: any) => {
-                if (k == STRUCTURE_ROAD && roomWalkable.get(e.x, e.y)) return;
+                if (k === STRUCTURE_ROAD && roomWalkable.get(e.x, e.y)) return;
                 roomStructures.set(e.x, e.y, k as any);
-                if (k != STRUCTURE_RAMPART && k != STRUCTURE_WALL && k != STRUCTURE_CONTAINER
-                    && k != STRUCTURE_LINK && k != STRUCTURE_EXTRACTOR) {
+                if (k !== STRUCTURE_RAMPART && k !== STRUCTURE_WALL && k !== STRUCTURE_CONTAINER
+                    && k !== STRUCTURE_LINK && k !== STRUCTURE_EXTRACTOR) {
                     roomWalkable.forNear((x: number, y: number) => {
                         if (roomWalkable.get(x, y) && !visited.exec(x, y, 1)) {
                             queMin.push(NewNode(0, x, y));
@@ -209,7 +209,7 @@ const managerAutoPlanner = {
         queMin.whileNoEmpty((nd: any) => {
             const struct = roomStructures.get(nd.x, nd.y);
             roomManor.set(nd.x, nd.y, 1);
-            if (struct == STRUCTURE_WALL || struct == STRUCTURE_RAMPART) return;
+            if (struct === STRUCTURE_WALL || struct === STRUCTURE_RAMPART) return;
             if (!roomWalkable.get(nd.x, nd.y)) return;
             const isBorder = (e: any): boolean => !(e.x > 0 && e.y > 0 && e.x < 49 && e.y < 49);
             if (isBorder(nd)) WallError = true;
@@ -229,7 +229,7 @@ const managerAutoPlanner = {
             if (!val && roomWalkable.get(x, y)) {
                 roomManor.forNear((x1: number, y1: number) => {
                     const struct = roomStructures.get(x1, y1) as any;
-                    if ((struct == STRUCTURE_RAMPART || struct == STRUCTURE_WALL)
+                    if ((struct === STRUCTURE_RAMPART || struct === STRUCTURE_WALL)
                         && !visited.exec(x1, y1, 1) && roomManor.get(x1, y1)) {
                         structMap[struct].push({ x: x1, y: y1 });
                     }
@@ -249,8 +249,8 @@ const managerAutoPlanner = {
             return;
         }
         const structs = room.find(FIND_STRUCTURES, {
-            filter: (e: any) => (e.my || e.structureType == STRUCTURE_CONTAINER || e.structureType == STRUCTURE_WALL)
-                && e.structureType != STRUCTURE_ROAD && e.structureType != STRUCTURE_CONTROLLER,
+            filter: (e: any) => (e.my || e.structureType === STRUCTURE_CONTAINER || e.structureType === STRUCTURE_WALL)
+                && e.structureType !== STRUCTURE_ROAD && e.structureType !== STRUCTURE_CONTROLLER,
         });
 
         const structMap: any = {};
@@ -262,9 +262,9 @@ const managerAutoPlanner = {
         // 检查蓝图是否用满了该等级的建筑上限（只告警，不阻塞）
         _.keys(CONTROLLER_STRUCTURES).forEach((struct: string) => {
             let len = (CONTROLLER_STRUCTURES as any)[struct][8];
-            if (struct == STRUCTURE_RAMPART || struct == STRUCTURE_WALL || struct == STRUCTURE_ROAD) return;
-            if (struct == STRUCTURE_LINK) len = 3;
-            if (struct == STRUCTURE_CONTAINER) len = 4;
+            if (struct === STRUCTURE_RAMPART || struct === STRUCTURE_WALL || struct === STRUCTURE_ROAD) return;
+            if (struct === STRUCTURE_LINK) len = 3;
+            if (struct === STRUCTURE_CONTAINER) len = 4;
             if (!structMap[struct] || structMap[struct].length < len) {
                 const currentLen = structMap[struct] ? structMap[struct].length : 0;
                 Logger.log("Planner", struct + " 未使用完:现有" + currentLen + ",最少" + len);
@@ -297,11 +297,11 @@ const managerAutoPlanner = {
         if ((roomAny._construct_builed || 0) >= (roomAny._blueprintTierSiteCeiling ?? Infinity)) return false;
         if (struct === STRUCTURE_ROAD && managerAutoPlanner.roadWorkTiles(room).has(pos.y * 50 + pos.x)) return false;
         if ((room.constructionSite as any).length + (roomAny._construct_builed || 0) < SITE_LIMIT || roomAny._recoveryPlacement) {
-            const head = pos.lookFor(LOOK_STRUCTURES).filter((e: any) => e.structureType == struct).head();
-            const site = pos.lookFor(LOOK_CONSTRUCTION_SITES).filter((e: any) => e.structureType == struct).head();
+            const head = pos.lookFor(LOOK_STRUCTURES).filter((e: any) => e.structureType === struct).head();
+            const site = pos.lookFor(LOOK_CONSTRUCTION_SITES).filter((e: any) => e.structureType === struct).head();
             if (!head && !site) {
                 const code = pos.createConstructionSite(struct as BuildableStructureConstant);
-                if (code == OK) {
+                if (code === OK) {
                     roomAny._construct_builed = (roomAny._construct_builed || 0) + 1;
                     roomAny._constructIntents = roomAny._constructIntents || {};
                     roomAny._constructIntents[intentKey] = true;
@@ -311,7 +311,7 @@ const managerAutoPlanner = {
                 // global site cap indistinguishable from a broken blueprint.
                 // Keep only the latest compact result for console/dashboard
                 // diagnosis; no growing error log in Memory.
-                if (struct == STRUCTURE_EXTENSION) {
+                if (struct === STRUCTURE_EXTENSION) {
                     room.memory.autoBuild = room.memory.autoBuild || {};
                     room.memory.autoBuild.extensionFailure = {
                         tick: Game.time, code, x: pos.x, y: pos.y,
@@ -338,7 +338,7 @@ const managerAutoPlanner = {
         if (structMap[struct]) {
             const roomAny = room as any;
             const built = roomAny[struct] && roomAny[struct].length > -1 ? roomAny[struct].length : (roomAny[struct] ? 1 : 0);
-            const queued = (room.constructionSite as any).filter((e: any) => e.structureType == struct).length;
+            const queued = (room.constructionSite as any).filter((e: any) => e.structureType === struct).length;
             let missing = structCnt - built - queued;
             if (missing > 0) {
                 // RCL 分级蓝图是有序的：只能使用当前等级的前 N 个槽位，不能
@@ -361,7 +361,7 @@ const managerAutoPlanner = {
             allowed[pos.x + ":" + pos.y] = true;
         });
         (room.constructionSite as any)
-            .filter((site: any) => site.structureType == STRUCTURE_EXTENSION
+            .filter((site: any) => site.structureType === STRUCTURE_EXTENSION
                 && !allowed[site.pos.x + ":" + site.pos.y])
             .forEach((site: any) => site.remove());
     },
@@ -370,13 +370,13 @@ const managerAutoPlanner = {
     showRoomStructures(roomName: string, structMap: any): void {
         const roomStructs = new RoomArray<string>().init();
         const visual = new RoomVisual(roomName);
-        if (structMap["road"]) structMap["road"].forEach((e: any) => roomStructs.set(e.x, e.y, "road"));
+        if (structMap.road) structMap.road.forEach((e: any) => roomStructs.set(e.x, e.y, "road"));
         _.keys(CONTROLLER_STRUCTURES).forEach((struct: string) => {
             if (!structMap[struct]) return;
-            if (struct == "road") {
+            if (struct === "road") {
                 structMap[struct].forEach((e: any) => {
                     roomStructs.forNear((x: number, y: number, val: string) => {
-                        if (val == "road" && ((e.x >= x && e.y >= y) || (e.x > x && e.y < y))) {
+                        if (val === "road" && ((e.x >= x && e.y >= y) || (e.x > x && e.y < y))) {
                             visual.line(x, y, e.x, e.y, { color: structuresColor[struct] });
                         }
                     }, e.x, e.y);
@@ -391,7 +391,7 @@ const managerAutoPlanner = {
     /** 低级房自动造 spawn/extension（节流：每 ~150 tick 一次）。 */
     tryAutoBuildLowLevel0(room: Room): void {
         if (room.memory.structMap && (global.isSaveCpu === false || Game.cpu.bucket > 50)
-            && (global.taskDispatchThrottle === false || (Game.time + room.hashCode()) % 150 == 0)) {
+            && (global.taskDispatchThrottle === false || (Game.time + room.hashCode()) % 150 === 0)) {
             managerAutoPlanner.tryCreateStructs(room, room.memory.structMap, STRUCTURE_SPAWN);
             managerAutoPlanner.tryCreateStructs(room, room.memory.structMap, STRUCTURE_EXTENSION);
         }
@@ -414,7 +414,7 @@ const managerAutoPlanner = {
         const containers = roomAny[STRUCTURE_CONTAINER] || [];
         const sites = (room.constructionSite as any) || [];
         const covered = (target: any): boolean => containers.some((c: any) => near(c.pos, target))
-            || sites.some((s: any) => s.structureType == STRUCTURE_CONTAINER && near(s.pos, target));
+            || sites.some((s: any) => s.structureType === STRUCTURE_CONTAINER && near(s.pos, target));
         const tryBlueprintContainerNear = (target: any): boolean => {
             if (!target || covered(target)) return false;
             for (const spot of planned) {
@@ -422,13 +422,13 @@ const managerAutoPlanner = {
                 const structures = room.lookForAt(LOOK_STRUCTURES, spot.x, spot.y);
                 // Containers may legally share a tile with a road or rampart.
                 // Other built structures and any existing site make this slot unusable.
-                if (structures.some((s: any) => s.structureType != STRUCTURE_ROAD
-                    && s.structureType != STRUCTURE_RAMPART)) continue;
+                if (structures.some((s: any) => s.structureType !== STRUCTURE_ROAD
+                    && s.structureType !== STRUCTURE_RAMPART)) continue;
                 if (room.lookForAt(LOOK_CONSTRUCTION_SITES, spot.x, spot.y).length) continue;
                 const intentKey = spot.x + ":" + spot.y;
                 if (roomAny._constructIntents && roomAny._constructIntents[intentKey]) continue;
                 const pos = room.getPositionAt(spot.x, spot.y);
-                if (pos && pos.createConstructionSite(STRUCTURE_CONTAINER) == OK) {
+                if (pos && pos.createConstructionSite(STRUCTURE_CONTAINER) === OK) {
                     roomAny._priorityContainerIntentTick = Game.time;
                     roomAny._construct_builed = (roomAny._construct_builed || 0) + 1;
                     roomAny._constructIntents = roomAny._constructIntents || {};
@@ -451,7 +451,7 @@ const managerAutoPlanner = {
     /** 低级房例行建造（每 ~150 tick）：extension/container/tower/storage/road。 */
     tryAutoBuildLowLevel800(room: Room): void {
         if (room.memory.structMap && (global.isSaveCpu === false || Game.cpu.bucket > 50)
-            && (global.taskDispatchThrottle === false || (Game.time + room.hashCode()) % 150 == 0)) {
+            && (global.taskDispatchThrottle === false || (Game.time + room.hashCode()) % 150 === 0)) {
             // Source/controller containers precede other sites. Only RCL6+
             // rooms may also queue the other blueprint slots (e.g. mineral).
             managerAutoPlanner.ensureSourceContainers(room);
@@ -629,11 +629,11 @@ const managerAutoPlanner = {
         // 都立即尝试；满额后才退回零成本的 150-tick 检查。
         if (room.memory.structMap) managerAutoPlanner.pruneOutOfTierExtensionSites(room);
         const extensionLimit = (CONTROLLER_STRUCTURES as any)[STRUCTURE_EXTENSION][room.level as number];
-        const extensionQueued = (room.constructionSite as any).filter((e: any) => e.structureType == STRUCTURE_EXTENSION).length;
+        const extensionQueued = (room.constructionSite as any).filter((e: any) => e.structureType === STRUCTURE_EXTENSION).length;
         const extensionMissing = room.extension.length + extensionQueued < extensionLimit;
         const hasReserve = global.isSaveCpu === false || Game.cpu.bucket > 500;
         if (hasReserve && room.memory.structMap && (extensionMissing
-            || (global.taskDispatchThrottle !== false && (Game.time + room.hashCode()) % 150 == 0))) {
+            || (global.taskDispatchThrottle !== false && (Game.time + room.hashCode()) % 150 === 0))) {
             managerAutoPlanner.tryCreateStructs(room, room.memory.structMap, STRUCTURE_EXTENSION);
         }
         // Old off-plan roads must not hide missing bypasses. Spread exact
@@ -644,9 +644,9 @@ const managerAutoPlanner = {
             managerAutoPlanner.tryCreateRoads(room, room.memory.structMap);
         }
         if (hasReserve && room.memory.structMap
-            && (global.taskDispatchThrottle === false || (Game.time + room.hashCode()) % 600 == 0)) {
+            && (global.taskDispatchThrottle === false || (Game.time + room.hashCode()) % 600 === 0)) {
             _.keys(CONTROLLER_STRUCTURES).forEach((struct: string) => {
-                if (struct == STRUCTURE_RAMPART || struct == STRUCTURE_WALL || struct == STRUCTURE_EXTENSION || struct == STRUCTURE_ROAD) return;
+                if (struct === STRUCTURE_RAMPART || struct === STRUCTURE_WALL || struct === STRUCTURE_EXTENSION || struct === STRUCTURE_ROAD) return;
                 managerAutoPlanner.tryCreateStructs(room, room.memory.structMap, struct);
             });
         }
@@ -761,8 +761,8 @@ const managerAutoPlanner = {
         const flood = (start: number): void => {
             const queue = [start];
             joined.add(start);
-            for (let i = 0; i < queue.length; i++) {
-                for (const n of neighbors(queue[i])) {
+            for (const q of queue) {
+                for (const n of neighbors(q)) {
                     if (!joined.has(n) && (roads.has(n) || addRoads.has(n))) {
                         joined.add(n);
                         queue.push(n);
@@ -849,7 +849,7 @@ const managerAutoPlanner = {
         if (ManagerFlags.getFlagsByPrefix("block").length) {
             roomArray = new RoomArray<number>().init();
             ManagerFlags.getFlagsByPrefix("block").forEach((f: Flag) => {
-                const size = parseInt(f.getNameSplit()[1] || "1");
+                const size = parseInt(f.getNameSplit()[1] || "1", 10);
                 roomArray!.set(f.pos.x, f.pos.y, TERRAIN_MASK_WALL as any);
                 roomArray!.forNear((x: number, y: number) => {
                     roomArray!.set(x, y, TERRAIN_MASK_WALL as any);

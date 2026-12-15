@@ -65,12 +65,12 @@ global.missionFunc = {
         let node: any = Memory;
         for (let i = 0; i < segments.length - 1; i++) {
             const key = segments[i];
-            if (key == "__proto__" || key == "constructor" || key == "prototype") return false;
+            if (key === "__proto__" || key === "constructor" || key === "prototype") return false;
             if (node[key] === undefined || node[key] === null) node[key] = {};
             node = node[key];
         }
         const last = segments[segments.length - 1];
-        if (last == "__proto__" || last == "constructor" || last == "prototype") return false;
+        if (last === "__proto__" || last === "constructor" || last === "prototype") return false;
         node[last] = data.data;
         return true;
     },
@@ -80,15 +80,15 @@ global.missionFunc = {
         const from = Game.rooms[data.fromRoomName];
         if (from && from.my) {
             const terminal = from.terminal;
-            if (terminal && terminal.cooldown == 0) {
+            if (terminal && terminal.cooldown === 0) {
                 const want = Math.min((terminal.store as any)[data.resType], data.amount);
-                if (want && (want == data.amount || want >= 3000)) {
+                if (want && (want === data.amount || want >= 3000)) {
                     // Terminal 始终用 energy 支付交易成本。发送 energy 时本体
                     // 和成本共享库存；发送其他资源时只检查独立的 energy 库存。
                     const energy = (terminal.store as any)[RESOURCE_ENERGY] || 0;
                     const affordable = (amount: number): boolean => {
                         const cost = Game.market.calcTransactionCost(amount, data.fromRoomName, data.toRoomName);
-                        return data.resType == RESOURCE_ENERGY ? amount + cost <= energy : cost <= energy;
+                        return data.resType === RESOURCE_ENERGY ? amount + cost <= energy : cost <= energy;
                     };
                     let low = 0;
                     let high = want;
@@ -98,9 +98,9 @@ global.missionFunc = {
                         else high = mid - 1;
                     }
                     const cnt = low;
-                    if (cnt && (cnt == data.amount || cnt >= 3000)) {
+                    if (cnt && (cnt === data.amount || cnt >= 3000)) {
                         const code = terminal.send(data.resType, cnt, data.toRoomName);
-                        if (code == OK) {
+                        if (code === OK) {
                             data.amount -= cnt;
                             if (!data.amount) return true;
                         }

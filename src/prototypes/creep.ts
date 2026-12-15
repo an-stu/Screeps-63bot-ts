@@ -318,25 +318,25 @@ Creep.prototype.isFree = function (this: any): boolean {
 Creep.prototype.getPartCnt = function (this: any, bodyPart: string): number {
     if (this.my) {
         const name = bodyPart + "+";
-        if (this.memory[name] == undefined) {
-            this.memory[name] = this.body.filter((e: any) => e.type == bodyPart).length;
+        if (this.memory[name] === undefined) {
+            this.memory[name] = this.body.filter((e: any) => e.type === bodyPart).length;
         }
         return this.memory[name];
     }
     const name = bodyPart + "+";
-    if (this[name] == undefined) {
-        this[name] = this.body.filter((e: any) => e.type == bodyPart).length;
+    if (this[name] === undefined) {
+        this[name] = this.body.filter((e: any) => e.type === bodyPart).length;
     }
     return this[name];
 };
 
 /** 未强化的某部件数量。 */
 Creep.prototype.getUnBoostPartCnt = function (this: any, bodyPart: string): number {
-    return this.body.filter((e: any) => e.type == bodyPart && !e.boost).length;
+    return this.body.filter((e: any) => e.type === bodyPart && !e.boost).length;
 };
 
 /** 走到目标（默认走栈顶任务目标），支持纯坐标任务。 */
-Creep.prototype.goTo = function (this: any, obj?: any, opts?: any): void {
+Creep.prototype.goTo = function (this: any, obj?: any, _opts?: any): void {
     if (!obj) obj = this.lastTask();
     if (!obj) return;
     if (obj.pos) {
@@ -387,12 +387,12 @@ Creep.prototype.claimRoom = function (this: any): void {
     }
     if (!this.pos.isNearTo(this.room.controller)) this.autoHeal(this);
     if (!obj) return;
-    if (this.room.name == (obj.roomName || obj.pos.roomName)) {
+    if (this.room.name === (obj.roomName || obj.pos.roomName)) {
         if (!this.room.my) {
-            if (this.claimController(this.room.controller) != OK) {
+            if (this.claimController(this.room.controller) !== OK) {
                 this.goTo(this.room.controller);
                 if (this.room.controller.pos.isNearTo(this)) {
-                    if (this.attackController(this.room.controller) == OK) {
+                    if (this.attackController(this.room.controller) === OK) {
                         if (this.ticksToLive > 350 && this.mainRoom()) {
                             this.popTask();
                             this.addTask([UtilsTask.taskData("recycleCreep")]);
@@ -400,7 +400,7 @@ Creep.prototype.claimRoom = function (this: any): void {
                             this.suicide();
                         }
                     }
-                    if (!this.memory.signed && this.signController(this.room.controller, "I want this room") == OK) {
+                    if (!this.memory.signed && this.signController(this.room.controller, "I want this room") === OK) {
                         this.memory.signed = true;
                     }
                 }
@@ -454,15 +454,15 @@ Creep.prototype.goToNearPop = function (this: any): void {
 };
 
 Creep.prototype.storeEmpty = function (this: any): boolean {
-    return this.store.getUsedCapacity() == 0;
+    return this.store.getUsedCapacity() === 0;
 };
 
 /** 除了能量还有别的资源（空的也算没有）。 */
 Creep.prototype.storeContainsEnergyOtherResType = function (this: any): boolean {
     const resLs = _.keys(this.store);
     if (resLs.length > 1) return true;
-    if (resLs.length == 0) return false;
-    return resLs[0] != RESOURCE_ENERGY;
+    if (resLs.length === 0) return false;
+    return resLs[0] !== RESOURCE_ENERGY;
 };
 
 /**
@@ -474,19 +474,19 @@ Creep.prototype.dismantleAtPos = function (this: any): void {
     // 带 HEAL 部件的拆墙爬：自奶与拆墙是两类意图可同 tick 并行——
     // 在塔的射程内作业时，自奶是续航的关键（T3 tough 先减伤 + T3 heal 续）。
     if (this.hits < this.hitsMax && this.getActiveBodyparts(HEAL) > 0) this.heal(this);
-    if (task.roomName != this.room.name) {
+    if (task.roomName !== this.room.name) {
         this.moveTo(new RoomPosition(task.x, task.y, task.roomName), { range: 1 });
         return;
     }
     const goal = new RoomPosition(task.x, task.y, task.roomName);
     const target = goal.lookFor(LOOK_STRUCTURES)
-        .filter((e: any) => e.hits && !e.my && e.structureType != STRUCTURE_CONTROLLER).head();
+        .filter((e: any) => e.hits && !e.my && e.structureType !== STRUCTURE_CONTROLLER).head();
     if (!target) {
         return this.popTask()
             .addTask([UtilsTask.taskData("recycleCreep")])
             .execLastTask();
     }
-    if (this.dismantle(target) == ERR_NOT_IN_RANGE) {
+    if (this.dismantle(target) === ERR_NOT_IN_RANGE) {
         // 目标格被结构本体占着（不可走）：以它为终点的寻路会失败，
         // 爬原地站桩。改走目标格旁边**可走**的相邻格里离自己最近的那格，
         // 到位后隔格拆；相邻格还要排除已被其它爬占用的。
@@ -517,7 +517,7 @@ Creep.prototype.mainRoom = function (this: any): Room {
 
 /** 登记“本 tick 该目标已被占用”（同房搬运动作去重）。 */
 Creep.prototype.registerUsed = function (this: any): void {
-    const room = Game.rooms[this.memory["roomName"]];
+    const room = Game.rooms[this.memory.roomName];
     room.used = room.used || {};
     room.used[this.headTask().id] = true;
 };
@@ -530,7 +530,7 @@ Creep.prototype.pickupRes = function (this: any): void {
         return;
     }
     const code = this.pickup(target);
-    if (code == ERR_NOT_IN_RANGE) {
+    if (code === ERR_NOT_IN_RANGE) {
         this.moveTo(target);
     } else {
         this.popTask();
@@ -552,7 +552,7 @@ Creep.prototype.carryRes = function (this: any): void {
         this.execLastTask();
         return;
     }
-    if (obj.store[task.resType] == 0 || this.storeFull()) {
+    if (obj.store[task.resType] === 0 || this.storeFull()) {
         this.popTask();
         this.execLastTask();
         return;
@@ -576,7 +576,7 @@ Creep.prototype.carryRes = function (this: any): void {
         this.execLastTask();
         return;
     }
-    if (task.resType == undefined) throw new Error("resType no found:" + task);
+    if (task.resType === undefined) throw new Error("resType no found:" + task);
     // Validate the source before routing, then stop after issuing movement.
     // Calling withdraw while out of range only returns ERR_NOT_IN_RANGE; the
     // old fall-through repeated that no-op for every travel tick.
@@ -591,14 +591,14 @@ Creep.prototype.carryRes = function (this: any): void {
     const code = this.withdraw(obj, task.resType, task.resCount
         ? Math.min(obj.store[task.resType] || 0, this.store.getFreeCapacity(task.resType), task.resCount)
         : undefined);
-    if (code == OK) {
+    if (code === OK) {
         this._move_res_active_OK = true;
-        const number = Math.min(Math.min(Math.max(this.store.getFreeCapacity(task.resType), 0), task.resCount ? task.resCount : 1e5), obj.store[task.resType]);
-        this.store[task.resType] = (this.store[task.resType] || 0) + number;
-        obj.store[task.resType] -= number;
+        const amount = Math.min(Math.min(Math.max(this.store.getFreeCapacity(task.resType), 0), task.resCount ? task.resCount : 1e5), obj.store[task.resType]);
+        this.store[task.resType] = (this.store[task.resType] || 0) + amount;
+        obj.store[task.resType] -= amount;
         this.popTask();
         this.execLastTask();
-    } else if (code == ERR_NOT_ENOUGH_RESOURCES) {
+    } else if (code === ERR_NOT_ENOUGH_RESOURCES) {
         this.popTask();
     }
 };
@@ -627,7 +627,7 @@ Creep.prototype.carryEnergyAuto = function (this: any): void {
     let target: any = task.sourceId && Game.getObjectById(task.sourceId);
     // hive 缺能时（allowStorage）允许从 terminal 取到 0，否则保留 5 万市场储备。
     const terminalReserve = task.allowStorage ? 0 : 50000;
-    let reserve = task.sourceType == "terminal" ? terminalReserve : task.sourceType == "storage" ? 2000 : 0;
+    let reserve = task.sourceType === "terminal" ? terminalReserve : task.sourceType === "storage" ? 2000 : 0;
     if (!target || !target.store || target.store[RESOURCE_ENERGY] <= reserve || room.used[target.id]) {
         delete task.sourceId;
         delete task.sourceType;
@@ -657,7 +657,7 @@ Creep.prototype.carryEnergyAuto = function (this: any): void {
         candidates.sort((a: any, b: any) => b.available - a.available);
         // Source containers retain one full carrier load as keeper buffer;
         // terminal excess may be drained partially down to its reserve.
-        let selected = candidates.find((item: any) => item.type == "terminal" ? item.available > 0 : item.available > load);
+        let selected = candidates.find((item: any) => item.type === "terminal" ? item.available > 0 : item.available > load);
         if (!selected && task.allowStorage && room.storage && room.storage.store[RESOURCE_ENERGY] > 2000) {
             selected = { object: room.storage, available: room.storage.store[RESOURCE_ENERGY] - 2000, type: "storage" };
         }
@@ -665,7 +665,7 @@ Creep.prototype.carryEnergyAuto = function (this: any): void {
         target = selected.object;
         task.sourceId = target.id;
         task.sourceType = selected.type;
-        reserve = selected.type == "terminal" ? terminalReserve : selected.type == "storage" ? 2000 : 0;
+        reserve = selected.type === "terminal" ? terminalReserve : selected.type === "storage" ? 2000 : 0;
     }
     room.used[target.id] = true;
     if (!this.pos.isNearTo(target)) {
@@ -673,7 +673,7 @@ Creep.prototype.carryEnergyAuto = function (this: any): void {
         return;
     }
     const amount = Math.min(target.store[RESOURCE_ENERGY] - reserve, load);
-    if (amount <= 0 || this.withdraw(target, RESOURCE_ENERGY, amount) != OK) {
+    if (amount <= 0 || this.withdraw(target, RESOURCE_ENERGY, amount) !== OK) {
         delete task.sourceId;
         delete task.sourceType;
         return;
@@ -692,7 +692,7 @@ Creep.prototype.carryEnergyAuto = function (this: any): void {
  */
 Creep.prototype.fillRes = function (this: any): void {
     const task = this.lastTask();
-    if (task.resType == undefined) throw new Error("resType no found:" + task);
+    if (task.resType === undefined) throw new Error("resType no found:" + task);
     let obj: any = this.lastTaskObj();
 
     // A pre-upgrade outer-hauler stack can already be on its old Link
@@ -712,7 +712,7 @@ Creep.prototype.fillRes = function (this: any): void {
     if (this[task.id]) return this.popTask();
     if (!obj) {
         this[task.id] = true;
-        if (this.room.name == task.roomName) return this.popTask().execLastTask();
+        if (this.room.name === task.roomName) return this.popTask().execLastTask();
         return;
     }
     const carryAbleCnt = task.resCount || this.store.getFreeCapacity(RESOURCE_ENERGY);
@@ -727,13 +727,13 @@ Creep.prototype.fillRes = function (this: any): void {
         return;
     }
     const objFreeCapacity = obj.store.getFreeCapacity(task.resType);
-    if ((obj && objFreeCapacity <= 0) || this.store[task.resType] == 0) {
+    if ((obj && objFreeCapacity <= 0) || this.store[task.resType] === 0) {
         this[task.id] = true;
         this.popTask().execLastTask();
         return;
     }
 
-    if (this.room.name != task.roomName || !this.pos.isNearTo(obj)) {
+    if (this.room.name !== task.roomName || !this.pos.isNearTo(obj)) {
         const delivery = task.resType === RESOURCE_ENERGY && this.room.name === task.roomName
             && typeof StationUpgrade !== "undefined" && StationUpgrade.getDeliveryPosition?.(this.room, obj);
         if (delivery) this.moveTo(delivery, { range: 0, reusePath: 20, visualizePathStyle: { stroke: "#67ffed" } });
@@ -741,21 +741,21 @@ Creep.prototype.fillRes = function (this: any): void {
         this._move_res_active = true;
     }
     if (this._move_res_active) return;
-    if (this.room.name == task.roomName && this.pos.isNearTo(obj)) {
-        let number = Math.min(this.store[task.resType], task.resCount ? task.resCount : 100000);
-        number = Math.min(objFreeCapacity, number);
-        const code = this.transfer(obj, task.resType, number);
-        if (code == OK && task.resCount > number && objFreeCapacity != number) {
+    if (this.room.name === task.roomName && this.pos.isNearTo(obj)) {
+        let amount = Math.min(this.store[task.resType], task.resCount ? task.resCount : 100000);
+        amount = Math.min(objFreeCapacity, amount);
+        const code = this.transfer(obj, task.resType, amount);
+        if (code === OK && task.resCount > amount && objFreeCapacity !== amount) {
             this._move_res_active = true;
-            task.resCount -= number;
-            this.store[task.resType] -= number;
-            obj.store[task.resType] = (obj.store[task.resType] || 0) + number;
+            task.resCount -= amount;
+            this.store[task.resType] -= amount;
+            obj.store[task.resType] = (obj.store[task.resType] || 0) + amount;
             return this.execLastTask();
         }
-        if (code == OK) {
+        if (code === OK) {
             this._move_res_active = true;
-            this.store[task.resType] -= number;
-            obj.store[task.resType] = (obj.store[task.resType] || 0) + number;
+            this.store[task.resType] -= amount;
+            obj.store[task.resType] = (obj.store[task.resType] || 0) + amount;
             return this.popTask().execLastTask();
         }
     }
@@ -780,16 +780,16 @@ Creep.prototype.buildConst = function (this: any): void {
     // 永远弹不掉 —— 爬就顶着一条死任务站在原地不动了。
     // 通用规则：**叶子任务里凡是"目标可能已不存在"的，第一句就是判空退出。**
     if (!obj) return this.popTask().execLastTask();
-    const completesRampart = obj.structureType == STRUCTURE_RAMPART
+    const completesRampart = obj.structureType === STRUCTURE_RAMPART
         && obj.progress + this.getActiveBodyparts(WORK) * BUILD_POWER >= obj.progressTotal;
     const code = this.build(obj);
-    if (code == ERR_NOT_IN_RANGE) {
+    if (code === ERR_NOT_IN_RANGE) {
         // 寻路忽略 creep：移动优化器默认 ignoreCreeps=true，这里显式写 false
         // 会让 builder 一撞到爬就重新寻路（撞一次算一次 PathFinder），既费 CPU
         // 又让爬在原地抖动 —— 外矿那种单格宽单行道上一堵就是一大片。
         this.moveTo(obj, { reusePath: 20, visualizePathStyle: { stroke: "#00f3ff" }, range: 3 });
     }
-    if (completesRampart && code == OK) {
+    if (completesRampart && code === OK) {
         // 新 rampart 建成时只有 1 hits。不要把 builder 释放给普通升级任务：
         // 下一 tick 继续对同一格 repair，避免它在维护扫描前就自然消失。
         this.popTask();
@@ -808,16 +808,16 @@ Creep.prototype.repairFreshRampart = function (this: any): void {
     const task = this.lastTask();
     const room = Game.rooms[task.roomName];
     const rampart = room && room.lookForAt(LOOK_STRUCTURES, task.x, task.y)
-        .find((e: any) => e.structureType == STRUCTURE_RAMPART && e.my);
+        .find((e: any) => e.structureType === STRUCTURE_RAMPART && e.my);
     // Structure intent becomes visible next tick. Keep this targeted task for
     // a short grace period, then yield normally if construction was cancelled.
     if (!rampart) {
         if (Game.time <= task.expire) return;
         return this.popTask().execLastTask();
     }
-    if (this.store[RESOURCE_ENERGY] == 0) return this.popTask().execLastTask();
+    if (this.store[RESOURCE_ENERGY] === 0) return this.popTask().execLastTask();
     const code = this.repair(rampart);
-    if (code == ERR_NOT_IN_RANGE) this.moveTo(rampart, { range: 3, reusePath: 10 });
+    if (code === ERR_NOT_IN_RANGE) this.moveTo(rampart, { range: 3, reusePath: 10 });
     // 新 rampart 必须优先吃完 builder 已携带的能量。若只 repair 一次就
     // 回到升级/搬运任务，低等级 rampart 会长期停在极低 hits，甚至衰减消失。
     if (rampart.hits >= rampart.hitsMax) this.popTask().execLastTask();
@@ -827,7 +827,7 @@ Creep.prototype.repairFreshRampart = function (this: any): void {
 Creep.prototype.fillAllTask = function (this: any): void {
     const lastTaskObj: any = this.lastTaskObj();
     if (lastTaskObj && this.store.getResTypeList().length
-        && (lastTaskObj.structureType != STRUCTURE_STORAGE || lastTaskObj.store.getFreeCapacity(RESOURCE_ENERGY) > 0)) {
+        && (lastTaskObj.structureType !== STRUCTURE_STORAGE || lastTaskObj.store.getFreeCapacity(RESOURCE_ENERGY) > 0)) {
         this.fillAll(lastTaskObj);
     } else {
         this.popTask().execLastTask();
@@ -887,7 +887,7 @@ Creep.prototype.needUnBoost = function (this: any): number {
 /** 回收任务：先回主房，解除 boost 后进 spawn 回收。 */
 Creep.prototype.recycleCreep = function (this: any): void {
     const task = this.headTask();
-    if (this.mainRoom().name != this.room.name) {
+    if (this.mainRoom().name !== this.room.name) {
         this.goTo(this.mainRoom().storage || this.mainRoom().controller);
     } else {
         if (this.needUnBoost() && this.ticksToLive < 700) {
@@ -895,7 +895,7 @@ Creep.prototype.recycleCreep = function (this: any): void {
             if (taskUnboost.length) return this.addTask(taskUnboost).execLastTask();
         }
         let spawn = Game.getObjectById(task.id);
-        if (!spawn || (spawn as any).structureType != STRUCTURE_SPAWN) {
+        if (!spawn || (spawn as any).structureType !== STRUCTURE_SPAWN) {
             spawn = this.mainRoom().spawn.head();
             if (spawn) task.id = spawn.id;
         }
@@ -915,7 +915,7 @@ if (!(Creep.prototype as any).$heal) {
     (Creep.prototype as any).$heal = Creep.prototype.heal;
     (Creep.prototype as any).heal = function (this: any, creep: any): number {
         const code = (Creep.prototype as any).$heal.call(this, creep);
-        if (code == OK && creep.id != this.id) this.memory.healLastId = creep.id;
+        if (code === OK && creep.id !== this.id) this.memory.healLastId = creep.id;
         return code;
     };
 }
@@ -923,10 +923,10 @@ if (!(Creep.prototype as any).$heal) {
 /** 自动治疗上个治疗目标；双方满血且无威胁时直接返回省 CPU。 */
 Creep.prototype.autoHeal = function (this: any): void {
     const lastHealCreep: any = Game.getObjectById(this.memory.healLastId);
-    if ((this.hits == this.hitsMax && (!lastHealCreep || lastHealCreep.hitsMax == lastHealCreep.hits)) && // 两个都满血
+    if ((this.hits === this.hitsMax && (!lastHealCreep || lastHealCreep.hitsMax === lastHealCreep.hits)) && // 两个都满血
         (
             !this.pos.findInRange(FIND_HOSTILE_CREEPS, 4).length && // 附近没敌人
-            (this.room.my || !this.room.find(FIND_STRUCTURES, { filter: (e: any) => e.structureType == STRUCTURE_TOWER }).length) // 没防御塔（除了自己房间
+            (this.room.my || !this.room.find(FIND_STRUCTURES, { filter: (e: any) => e.structureType === STRUCTURE_TOWER }).length) // 没防御塔（除了自己房间
         )
     ) return;
     if (this.pos.isNearTo(lastHealCreep) && lastHealCreep.getRealDamage() >= this.getRealDamage()) {
@@ -966,7 +966,7 @@ Creep.prototype.getHitsNextTick = function (this: any, damage: number): number {
     let healthy = this.hits;
     for (const item of this.body) {
         if (item.hits > 0) {
-            const damageCarry = (item.type == TOUGH && item.boost) ? item.hits / BOOST_POWER[item.boost] : item.hits;
+            const damageCarry = (item.type === TOUGH && item.boost) ? item.hits / BOOST_POWER[item.boost] : item.hits;
             damage -= damageCarry;
             healthy -= damageCarry - (damage < 0 ? damage : 0);
             if (damage <= 0) break;
@@ -982,7 +982,7 @@ Creep.prototype.getRealDamage = function (this: any): number {
         let getRealHealNumber = 0;
         for (const item of this.body) {
             if (item.hits < 100) {
-                if (item.type == TOUGH && item.boost) {
+                if (item.type === TOUGH && item.boost) {
                     const toughBoostType: { [compound: string]: number } = { GO: 0.7, GHO2: 0.5, XGHO2: 0.3 };
                     getRealHealNumber += ((100 - item.hits) / toughBoostType[item.boost]);
                 } else {
@@ -1005,14 +1005,14 @@ Creep.prototype.getRealDamage = function (this: any): number {
  */
 Creep.prototype.possiblePartTypeDamage = function (this: any, bodyType: string, dis = 1, massAttack = false, checkHits = false): number {
     let power = BODY_POWER[bodyType];
-    if (massAttack && dis > 1 && dis <= 3 && bodyType == RANGED_ATTACK) power = dis == 2 ? 4 : 1; // mass 10:4:1
-    else if (massAttack && dis > 1 && dis <= 3 && bodyType == HEAL) power = RANGED_HEAL_POWER;
-    else if (dis > 1 && bodyType != RANGED_ATTACK) power = 0; // 近战没效果
+    if (massAttack && dis > 1 && dis <= 3 && bodyType === RANGED_ATTACK) power = dis === 2 ? 4 : 1; // mass 10:4:1
+    else if (massAttack && dis > 1 && dis <= 3 && bodyType === HEAL) power = RANGED_HEAL_POWER;
+    else if (dis > 1 && bodyType !== RANGED_ATTACK) power = 0; // 近战没效果
     else if (dis > 3) power = 0;
 
     /** 如果要确认生命值 每次调用都要重新算 这里没缓存 */
-    if (checkHits) return power * _.sum(this.body, (part: any) => part.type == bodyType && (part.hits || !checkHits) ? (part.boost ? BOOST_POWER[part.boost] : 1) : 0);
-    return power * _.sum(this.body, (part: any) => part.type == bodyType && (part.boost ? BOOST_POWER[part.boost] : 1));
+    if (checkHits) return power * _.sum(this.body, (part: any) => part.type === bodyType && (part.hits || !checkHits) ? (part.boost ? BOOST_POWER[part.boost] : 1) : 0);
+    return power * _.sum(this.body, (part: any) => part.type === bodyType && (part.boost ? BOOST_POWER[part.boost] : 1));
 };
 
 Creep.prototype.possibleRangeDamage = function (this: any, dis = 1, massAttack = false, checkHits = false): number {
@@ -1040,7 +1040,7 @@ Creep.prototype.possibleHealDamage = function (this: any, dis = 1, rangeHeal = t
         if (dis > 1 && !rangeHeal) power = 0;
         if (rangeHeal && dis > 1 && dis <= 3) power = RANGED_HEAL_POWER;
         checkHits = Math.ceil(checkHits / 100);
-        return power * _.sum(this.body.take(50).reverse().take(checkHits), (part: any) => part.type == HEAL && (part.boost ? BOOST_POWER[part.boost] : 1));
+        return power * _.sum(this.body.take(50).reverse().take(checkHits), (part: any) => part.type === HEAL && (part.boost ? BOOST_POWER[part.boost] : 1));
     }
     return this.possiblePartTypeDamage(HEAL, dis, rangeHeal, checkHits);
 };
@@ -1060,7 +1060,7 @@ Creep.prototype.possibleDamage = function (this: any, usedWork = true, dis = 1, 
  */
 Creep.prototype.possibleHealHoldRealDamage = function (this: any, healDamage: number, checkHits = false): number {
     if (healDamage <= 0) return 0;
-    const bodyHits = this.body.map((e: any) => [e.type != TOUGH ? (checkHits ? e.hits : 100) : (checkHits ? e.hits : 100) / (BOOST_POWER[e.boost] || 1), checkHits ? e.hits : 100, e]);
+    const bodyHits = this.body.map((e: any) => [e.type !== TOUGH ? (checkHits ? e.hits : 100) : (checkHits ? e.hits : 100) / (BOOST_POWER[e.boost] || 1), checkHits ? e.hits : 100, e]);
     let ToughDamageMax = 0;
     let DamageNow = 0;
     let hitsNow = 0;
@@ -1071,7 +1071,7 @@ Creep.prototype.possibleHealHoldRealDamage = function (this: any, healDamage: nu
         const hits = e[1];
         const part = e[2];
         // 左边还是右边：哪边减伤多选哪边
-        const selectIndex = part.type == TOUGH && (BOOST_POWER[part.boost] || 1) > (BOOST_POWER[bodyHits[lastIndex][2].boost] || 1) ? i : lastIndex;
+        const selectIndex = part.type === TOUGH && (BOOST_POWER[part.boost] || 1) > (BOOST_POWER[bodyHits[lastIndex][2].boost] || 1) ? i : lastIndex;
         ToughDamageMax = Math.max(ToughDamageMax, DamageNow + bodyHits[selectIndex][0]);
         // 加上右边的 part
         hitsNow += hits;
@@ -1098,7 +1098,8 @@ Creep.prototype.possibleDamageHeedRealHeal = function (this: any, damage: number
     let arr: number[] | null = null;
     if (checkHits && checkHits !== true) {
         arr = [];
-        for (let i = 0; i < this.body.length; i += 1) {
+        let bodyPartsLeft = this.body.length;
+        while (bodyPartsLeft-- > 0) {
             if (checkHits > 100) {
                 arr.push(100);
                 checkHits -= 100;
@@ -1113,7 +1114,7 @@ Creep.prototype.possibleDamageHeedRealHeal = function (this: any, damage: number
 
     for (let i = 0; i < this.body.length; i += 1) {
         const item = this.body[i];
-        const boost = item.type == TOUGH && item.boost ? toughBoostType[item.boost] : 1;
+        const boost = item.type === TOUGH && item.boost ? toughBoostType[item.boost] : 1;
         const currentHits = (checkHits === false ? 100 : (arr ? arr[i] : item.hits)) / boost;
         if (damage > currentHits) {
             damage -= currentHits;
@@ -1178,7 +1179,7 @@ Creep.prototype.posWalkAble = function (this: any, pos: RoomPosition, withCreep 
 Creep.prototype.touchAbleNTickInRange = function (this: any, objOrPos: any, tick: number, range = 1, plainCost = 1): boolean {
     if (objOrPos.pos) objOrPos = objOrPos.pos;
     if (tick > 100) throw new Error("range is too high (max:100) : " + range); // 性能限制
-    if (tick == 0) return this.pos.inRangeTo(objOrPos, range);
+    if (tick === 0) return this.pos.inRangeTo(objOrPos, range);
     const username = this.owner.username;
     const gol = { pos: objOrPos, range };
     const pathData = PathFinder.search(this.pos, [gol], {
@@ -1193,13 +1194,13 @@ Creep.prototype.touchAbleNTickInRange = function (this: any, objOrPos: any, tick
             if (!gameAny._username_CostMatrix[username + roomName]) {
                 const cm = new PathFinder.CostMatrix();
                 const structures = Game.rooms[roomName].find(FIND_STRUCTURES);
-                structures.filter((e: any) => e.structureType == STRUCTURE_ROAD).forEach((struct: any) => {
+                structures.filter((e: any) => e.structureType === STRUCTURE_ROAD).forEach((struct: any) => {
                     cm.set(struct.pos.x, struct.pos.y, 1);
                 });
-                structures.filter((e: any) => e.structureType != STRUCTURE_ROAD).forEach((struct: any) => {
+                structures.filter((e: any) => e.structureType !== STRUCTURE_ROAD).forEach((struct: any) => {
                     if (struct.structureType !== STRUCTURE_CONTAINER && struct.structureType !== STRUCTURE_ROAD &&
                         (struct.structureType !== STRUCTURE_RAMPART ||
-                            (username != struct.owner.username || struct.isPublic))) {
+                            (username !== struct.owner.username || struct.isPublic))) {
                         cm.set(struct.pos.x, struct.pos.y, 255);
                     }
                 });

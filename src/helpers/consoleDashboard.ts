@@ -30,7 +30,7 @@ function escapeHtml(value: any): string {
 }
 
 /** 大数字缩写：1.2M / 34.5k / 原值。 */
-function number(value: any): string {
+function formatNumber(value: any): string {
     value = Number(value || 0);
     if (Math.abs(value) >= 1000000) return (value / 1000000).toFixed(2) + "M";
     if (Math.abs(value) >= 1000) return (value / 1000).toFixed(1) + "k";
@@ -73,7 +73,7 @@ function sumStore(room: Room, resourceType: string): number {
 
 /** 归属某房间的 creep。 */
 function unitsForRoom(roomName: string): Creep[] {
-    return Object.values(Game.creeps).filter(creep => creep.memory.roomName == roomName);
+    return Object.values(Game.creeps).filter(creep => creep.memory.roomName === roomName);
 }
 
 /** 按 keyFn 分组计数。 */
@@ -162,19 +162,19 @@ function overview(): string {
         const units = unitsForRoom(room.name);
         const hostiles = room.find(FIND_HOSTILE_CREEPS).length;
         const controller = room.controller as StructureController;
-        const rclProgress = controller.level == 8 ? 100 : controller.progress / controller.progressTotal * 100;
+        const rclProgress = controller.level === 8 ? 100 : controller.progress / controller.progressTotal * 100;
         const storageUsed = room.storage ? room.storage.store.getUsedCapacity() : 0;
         const storageCap = room.storage ? room.storage.store.getCapacity() : 0;
         const tone = hostiles ? "bad" : room.energyAvailable < room.energyCapacityAvailable * 0.25 ? "warn" : "good";
         const roles = aggregate(units, unit => unit.memory.role || "unknown");
         const tasks = aggregate(units, taskName);
-        const hover = `Terminal ${number(room.terminal && room.terminal.store.getUsedCapacity())} | Power ${number(sumStore(room, RESOURCE_POWER))} | OPS ${number(sumStore(room, RESOURCE_OPS))} | Roles ${plainPairs(roles)} | Tasks ${plainPairs(tasks)}`;
+        const hover = `Terminal ${formatNumber(room.terminal && room.terminal.store.getUsedCapacity())} | Power ${formatNumber(sumStore(room, RESOURCE_POWER))} | OPS ${formatNumber(sumStore(room, RESOURCE_OPS))} | Roles ${plainPairs(roles)} | Tasks ${plainPairs(tasks)}`;
         return `<tr>`
             + `<td style="${style.left};color:${COLORS[tone]}">${hoverDetails(`<b>${room.name} ⓘ</b>`, `<div style="color:${COLORS.dim}">${escapeHtml(hover)}</div>`, 420)}</td>`
             + `<td style="${style.td}">${controller.level} ${bar(rclProgress, 100, "purple")}</td>`
-            + `<td style="${style.td}">${number(room.energyAvailable)}/${number(room.energyCapacityAvailable)}</td>`
-            + `<td style="${style.td}">${number(sumStore(room, RESOURCE_ENERGY))}</td>`
-            + `<td style="${style.td}">${number(storageUsed)}/${number(storageCap)}</td>`
+            + `<td style="${style.td}">${formatNumber(room.energyAvailable)}/${formatNumber(room.energyCapacityAvailable)}</td>`
+            + `<td style="${style.td}">${formatNumber(sumStore(room, RESOURCE_ENERGY))}</td>`
+            + `<td style="${style.td}">${formatNumber(storageUsed)}/${formatNumber(storageCap)}</td>`
             + `<td style="${style.td}">${units.length} <span style="color:${COLORS.dim}">(+${units.filter(unit => unit.spawning).length})</span></td>`
             + `<td style="${style.td};color:${hostiles ? COLORS.bad : COLORS.good}">${hostiles}</td>`
             + `<td style="${style.td}">${profile[room.name] === undefined ? "-" : Number(profile[room.name].average).toFixed(3)}</td>`
@@ -197,7 +197,7 @@ function roomDetail(roomName: string): string {
     const tasks = aggregate(units, taskName);
     const resources = roomResources(room);
     const resourceRows = Object.keys(resources).sort((a, b) => resources[b] - resources[a])
-        .map(resourceType => `<tr><td style="${style.left}">${escapeHtml(resourceType)}</td><td style="${style.td};color:${COLORS.good}">${number(resources[resourceType])}</td></tr>`).join("");
+        .map(resourceType => `<tr><td style="${style.left}">${escapeHtml(resourceType)}</td><td style="${style.td};color:${COLORS.good}">${formatNumber(resources[resourceType])}</td></tr>`).join("");
     const unitRows = units.sort((a, b) => (a.memory.role || "").localeCompare(b.memory.role || "") || a.name.localeCompare(b.name))
         .map(unit => {
             const current: any = (unit.memory.tasks || []).slice(-1)[0] || {};
@@ -210,7 +210,7 @@ function roomDetail(roomName: string): string {
                 + `<td style="${style.td}">${color(unit.spawning ? "spawn" : unit.ticksToLive, ttlTone)}</td>`
                 + `<td style="${style.left}">${hoverDetails(escapeHtml(current.taskName || "idle") + " ⓘ", `<div style="color:${COLORS.dim}">${escapeHtml(taskDetail)}</div>`, 460)}</td>`
                 + `<td style="${style.left}">${escapeHtml(shortTarget)}</td>`
-                + `<td style="${style.td}">${number(unit.store.getUsedCapacity())}/${number(unit.store.getCapacity())}</td></tr>`;
+                + `<td style="${style.td}">${formatNumber(unit.store.getUsedCapacity())}/${formatNumber(unit.store.getCapacity())}</td></tr>`;
         }).join("");
     const controller = room.controller;
     const summary = `<table style="${style.table};min-width:760px"><tbody>`
@@ -220,7 +220,7 @@ function roomDetail(roomName: string): string {
         + `</tbody></table>`;
     const resourceTable = `<table style="${style.table};min-width:420px"><thead><tr><th style="${style.th};text-align:left">Resource</th><th style="${style.th}">Amount</th></tr></thead><tbody>${resourceRows || `<tr><td style="${style.left}">empty</td><td style="${style.td}">0</td></tr>`}</tbody></table>`;
     const unitTable = `<table style="${style.table};min-width:880px"><thead><tr>`
-        + ["Creep", "Role", "TTL", "Current task", "Target", "Store"].map((name, index) => `<th style="${index < 2 || index == 3 || index == 4 ? style.th + ";text-align:left" : style.th}">${name}</th>`).join("")
+        + ["Creep", "Role", "TTL", "Current task", "Target", "Store"].map((name, index) => `<th style="${index < 2 || index === 3 || index === 4 ? style.th + ";text-align:left" : style.th}">${name}</th>`).join("")
         + `</tr></thead><tbody>${unitRows || `<tr><td style="${style.left}" colspan="6">no creeps assigned to this room</td></tr>`}</tbody></table>`;
     const sectionStyle = `background:${COLORS.panel};color:${COLORS.cyan};border:1px solid ${COLORS.line};padding:5px 8px;font:12px monospace;max-width:880px`;
     const collapsibleTasks = `<div style="${sectionStyle}">${hoverDetails(`ⓘ Creep task details (${units.length})`, unitTable, 920)}</div>`;

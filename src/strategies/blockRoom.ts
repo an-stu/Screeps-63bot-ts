@@ -22,7 +22,7 @@ Creep.prototype.BlockRoom = function (this: any): void {
     const flag = Game.flags[headTask.id];
     if (!flag) return this.popTask();
 
-    if (this.pos.roomName != flag.pos.roomName) {
+    if (this.pos.roomName !== flag.pos.roomName) {
         return this.moveTo(flag);
     }
 
@@ -42,7 +42,7 @@ Creep.prototype.BlockRoom = function (this: any): void {
 
     if (this.room.level < 2) {
         const code = this.upgradeController(this.room.controller);
-        if (code == ERR_NOT_IN_RANGE && this.ticksToLive % 3 == 0) this.moveTo(this.room.controller, { range: 3 });
+        if (code === ERR_NOT_IN_RANGE && this.ticksToLive % 3 === 0) this.moveTo(this.room.controller, { range: 3 });
     }
 
     // 站在矿点上：换个随机位置，避免长期堵在矿点格
@@ -81,17 +81,17 @@ const pro: any = {
     spawnTime: 0,
 
     exec(): void {
-        if (Game.time % 10 != 0) return;
+        if (Game.time % 10 !== 0) return;
         if (!ManagerFlags.hasPrefix("blockRoom")) return;
         ManagerFlags.getFlagsByPrefix("blockRoom").take(1).forEach((flag: any) => {
-            if (!Game.getObjectById(pro.aliveCreep) && pro.spawnTime != Game.time && (!flag.room || !flag.room.my)) {
+            if (!Game.getObjectById(pro.aliveCreep) && pro.spawnTime !== Game.time && (!flag.room || !flag.room.my)) {
                 const body = ManagerCreeps.calcBodyPart({ [CLAIM]: 1, [MOVE]: 2 });
                 if (StationHive.trySpawn(flag.getRoom(1), flag.getRoomName(), body, "BlockRoom",
                     [UtilsTask.taskFlag(flag, "BlockRoom", "registerBlockRoom")])) {
                     pro.spawnTime = Game.time;
                 }
             }
-            if (!Game.getObjectById(pro.aliveCreep2) && pro.spawnTime != Game.time) {
+            if (!Game.getObjectById(pro.aliveCreep2) && pro.spawnTime !== Game.time) {
                 const body = ManagerCreeps.calcBodyPart({ [WORK]: 5, [CARRY]: 5, [MOVE]: 10 });
                 if (StationHive.trySpawn(flag.getRoom(1), flag.getRoomName(), body, "BlockRoom",
                     [UtilsTask.taskFlag(flag, "BlockRoom", "registerBlockRoom2")])) {

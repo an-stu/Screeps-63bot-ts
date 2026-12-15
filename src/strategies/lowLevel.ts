@@ -51,7 +51,7 @@ const pro: any = {
 
     /** 该格上若还没有目标建筑，就铺一个工地。 */
     tryCreateCons(pos: any, struct: any): void {
-        const head: any = pos.lookFor(LOOK_STRUCTURES).filter((e: any) => e.structureType == struct).head();
+        const head: any = pos.lookFor(LOOK_STRUCTURES).filter((e: any) => e.structureType === struct).head();
         if (!head) pos.createConstructionSite(struct);
     },
 
@@ -70,7 +70,7 @@ const pro: any = {
     pickTasks(room: any, freeCarries: any, onlyEnergy = false): void {
         if (!freeCarries.length && !isTaskDispatchThrottled()) return;
         let pickTasks = pro.pickTasksMap[room.name] || [];
-        if (!isTaskDispatchThrottled() || (Game.time + room.hashCode()) % 9 == 0) {
+        if (!isTaskDispatchThrottled() || (Game.time + room.hashCode()) % 9 === 0) {
             pickTasks = StationCarry.generatorPickTask(room, onlyEnergy).concat(StationMineral.generatorCarryMineralTask(room));
         }
         if (freeCarries.length && pickTasks.length) { freeCarries.pop().addTask(pickTasks.shift()); }
@@ -235,13 +235,13 @@ const pro: any = {
 
     /** 每 3 tick 跑一次的低级房主 pass（<800 容量与 ≥800 两条分支）。 */
     exec(room: any): void {
-        if (isTaskDispatchThrottled() && (Game.time + room.hashCode()) % 3 != 0) {
+        if (isTaskDispatchThrottled() && (Game.time + room.hashCode()) % 3 !== 0) {
             return;
         }
         // 有敌人（非纯 MOVE 侦察兵）且没有塔时才产防守爬；safe mode 另由 checkSafeMode 处理。
         // 旧代码内层变量遮蔽外层，部件对象与字符串 MOVE 恒不等，过滤器曾形同虚设。
-        if (room.spawn.length && room.find(FIND_HOSTILE_CREEPS).filter((e: any) => e.body.filter((p: any) => p.type != MOVE).length).length) { // 如果有敌人的爬且不是侦察兵
-            if (room.creeps("lowLevelDefense").length < 3 && room.tower.length == 0) pro.trySpawnLowLevelDefense(room);
+        if (room.spawn.length && room.find(FIND_HOSTILE_CREEPS).filter((e: any) => e.body.filter((p: any) => p.type !== MOVE).length).length) { // 如果有敌人的爬且不是侦察兵
+            if (room.creeps("lowLevelDefense").length < 3 && room.tower.length === 0) pro.trySpawnLowLevelDefense(room);
         }
         // 全空房 + 本房 spawn 有能量 ⇒ 先自孵一只，别让 hive 在援建爬赶路时空转。
         // 放在防守之后、所有经济分支之前：它不抢任何在岗岗位的能量。
@@ -279,12 +279,12 @@ const pro: any = {
             _.values(room.memory[StationSources.stationName]).filter((e: any) => srcOf(e).energy)
                 .sort((a: any, b: any) => srcOf(b) ? srcOf(b).energy - srcOf(a).energy : 0) // 如果有视野 按能量多少从大到小排序
                 .forEach((data: any) => {
-                    const posLen = room[data["id"]].pos.nearPos(1).filter((e: any) => e.walkable()).length;
-                    const targetCnt = posLen * 1.5 - room.creeps("worker").filter((e: any) => e.headTask() && e.headTask().id == data["id"]).length;
+                    const posLen = room[data.id].pos.nearPos(1).filter((e: any) => e.walkable()).length;
+                    const targetCnt = posLen * 1.5 - room.creeps("worker").filter((e: any) => e.headTask() && e.headTask().id === data.id).length;
                     if (Math.min(6, Math.ceil(targetCnt)) > 0) {
                         const creep: any = room.creeps("worker").filter((e: any) => e.storeEmpty() && e.isFree()).head();
                         if (creep) creep.addTask(StationSources.generatorReleaseAbleHarTask(data));
-                        else if (room.creeps("worker").length < 20 && !room.find(FIND_FLAGS).filter((e: any) => e.getPrefix() == FLAG_CLAIM_CROSS_SHARD).length) {
+                        else if (room.creeps("worker").length < 20 && !room.find(FIND_FLAGS).filter((e: any) => e.getPrefix() === FLAG_CLAIM_CROSS_SHARD).length) {
                             // **出兵房必须先养活自己**（2026-11-26 E51S29）：自己一只爬都不剩、
                             // hive 只剩 244 仍被选作出兵房，把最后 244 能量孵成外派 worker 走去 E58S26。
                             // 本房 spawn 空闲且付得起本地体型就自己生；编制 <2 才走这条，
@@ -311,8 +311,8 @@ const pro: any = {
                             }
                             if (!spawnRoom) return;
                             // 用户政策（2026-11-18）：出兵房 RCL<5 一律禁止本地援建（援建走跨 shard）。
-                            if (spawnRoom.name != room.name && (spawnRoom.level || 0) < 5) return;
-                            if (spawnRoom.name != room.name && room.creeps("worker", false).length >= 4) return; // 如果不是自己的房间最多生4个
+                            if (spawnRoom.name !== room.name && (spawnRoom.level || 0) < 5) return;
+                            if (spawnRoom.name !== room.name && room.creeps("worker", false).length >= 4) return; // 如果不是自己的房间最多生4个
                             if (spawnRoom.name === room.name) {
                                 StationHive.trySpawn(spawnRoom, room.name, StationWork.getLowLevelWorkerBodyConfig(spawnRoom), "worker", []);
                             } else if (!room._workerAidQueued) {
@@ -422,7 +422,7 @@ const pro: any = {
             // 新矿工仅登记、尚未到位或源容器仍是工地时，每源留一只可释放的直采 worker。
             pro.assignDirectHarvest(room, fallbackSources, workers);
 
-            if ((room.constructionSite.length || room.creeps(undefined, false).length == 0)  // 有工地的时候在造worker 或者全死光了
+            if ((room.constructionSite.length || room.creeps(undefined, false).length === 0)  // 有工地的时候在造worker 或者全死光了
                 && (room.creeps("worker", false).length < 2 ||
                     ((room.creeps("carrier").filter((e: any) => e.isFree()).length > room.creeps("worker", false).length)
                         && room.creeps("worker", false).filter((e: any) => e.isFree()).length < 2))) {
@@ -465,7 +465,7 @@ const pro: any = {
                     }
                 } catch (e) { containerStock = 0; }
                 const maxUpg = containerStock > 3000 ? 5 : containerStock > 1500 ? 4 : 3;
-                if (upgCnt == 0 || (upgCnt < maxUpg && (upgCnt < loadedFree - 1 || surplus))) {
+                if (upgCnt === 0 || (upgCnt < maxUpg && (upgCnt < loadedFree - 1 || surplus))) {
                     StationUpgrade.spawnUpgrader(room);
                 }
             }
@@ -478,9 +478,9 @@ const pro: any = {
             const fillTowerTasks: any = StationTower.generatorFillEnergyTasks(room);
             if (invaderThreat && fillTowerTasks.length) {
                 const hasTowerFill = (creep: any): boolean => (creep.memory.tasks || []).some((t: any) => {
-                    if (!t || t.taskName != "fillRes") return false;
+                    if (!t || t.taskName !== "fillRes") return false;
                     const target: any = Game.getObjectById(t.id);
-                    return target && target.structureType == STRUCTURE_TOWER;
+                    return target && target.structureType === STRUCTURE_TOWER;
                 });
                 const loadedHelpers: any = room.creeps("carrier").concat(room.creeps("worker"))
                     .filter((e: any) => e && e.store[RESOURCE_ENERGY] > 0 && !hasTowerFill(e));
