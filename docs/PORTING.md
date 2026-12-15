@@ -574,3 +574,16 @@ version 0.78.580-ts   CPU 2.5~8.9   lastError: none   missingTaskHandlers: {}
   过时情报与出现攻击爬的路线不放行；`exec` 在走廊观测期跳过 3 tick 节流并接入 `longClaim`。
 - 移植 `Creep.prototype.claimRoute`（调用 `StrategyClaim.travelClaim`），补充原型声明。
 - 版本号 `src/mount.ts` → `0.78.677-ts`。验收：`npx tsc --noEmit`、`npm test`、`npm run audit` 通过。
+
+## 同步 JS v0.78.678（2026-12-15）
+
+- 基线：JS v0.78.677 → v0.78.678（解堵 portal 列与远房首 spawn 工人走廊）。
+- 移植 `src/strategies/claim.ts`：`claimCorridor` 在目标房已属己方时不再因避让表拒绝；新增
+  `aidPlan`，占领成功但尚无 spawn 时让本房第一只 worker 沿同一 `claimRoute` 走廊进场；
+  `travelClaim` 支持 `aid` 任务并在失败时仅置 `aidRetry`；`exec` 在观察房可见时记录走廊状态并
+  清除 `claimWatch`；占房成功不再清除 `claimSurvey`，供首 spawn 走廊复用。
+- 移植 `src/strategies/lowLevel.ts`：本房无 spawn 且找不到自给出兵房时，调用
+  `StrategyClaim.aidPlan` 派援建 worker，并把任务交给延迟孵化队列。
+- 移植 `src/strategies/teamRaL1.ts`：`gateColumn` 波次的队员靠拢/放行半径由 4 放宽到 6，
+  避免等待中的前排挡住 5 格外的小队医。
+- 版本号 `src/mount.ts` → `0.78.678-ts`。验收：`npx tsc --noEmit`、`npm test`、`npm run audit` 通过。

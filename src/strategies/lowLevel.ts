@@ -301,10 +301,15 @@ const pro: any = {
                                 StationHive.trySpawn(room, room.name, selfBody, "worker", []);
                                 return;
                             }
-                            const spawnRoom = StationHive.getClosestSpawnRoom(room, 7, 5, 15, { requireSelfSustaining: true });
-                            if (!spawnRoom) {
-                                return;
+                            let spawnRoom = StationHive.getClosestSpawnRoom(room, 7, 5, 15, { requireSelfSustaining: true });
+                            let aid: any;
+                            if (!spawnRoom && !room.spawn.length && !room._workerAidChecked
+                                && room.creeps("worker", false).length < 4 && global.StrategyClaim?.aidPlan) {
+                                room._workerAidChecked = true;
+                                aid = StrategyClaim.aidPlan(room);
+                                spawnRoom = aid?.home;
                             }
+                            if (!spawnRoom) return;
                             // 用户政策（2026-11-18）：出兵房 RCL<5 一律禁止本地援建（援建走跨 shard）。
                             if (spawnRoom.name != room.name && (spawnRoom.level || 0) < 5) return;
                             if (spawnRoom.name != room.name && room.creeps("worker", false).length >= 4) return; // 如果不是自己的房间最多生4个
@@ -314,7 +319,7 @@ const pro: any = {
                                 room._workerAidQueued = true;
                                 StationHive.deferSpawn("aid", () => {
                                     if (room.creeps("worker", false).length >= 4) return;
-                                    StationHive.trySpawn(spawnRoom, room.name, StationWork.getLowLevelWorkerBodyConfig(spawnRoom), "worker", []);
+                                    StationHive.trySpawn(spawnRoom, room.name, StationWork.getLowLevelWorkerBodyConfig(spawnRoom), "worker", aid?.tasks || []);
                                 });
                             }
                         }

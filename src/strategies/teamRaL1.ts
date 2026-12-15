@@ -2872,8 +2872,9 @@ const garrisonPro: any = {
         }
         const [front, medic] = crew;
         if (front.fatigue || medic.fatigue) return;
+        const approach = task.gateColumn ? 6 : 4;
         if (!front.pos.isNearTo(medic) && (arrived || room.name !== task.portalPath?.[0]?.roomName
-            || crew.some((c: any) => garrisonRange(c, task.portalPath[0]) > 4))) {
+            || crew.some((c: any) => garrisonRange(c, task.portalPath[0]) > approach))) {
             if (creep === medic) medic.moveTo(front, { range: 1, maxRooms: 1, reusePath: 3 });
             else if (front.pos.isBorder()) garrisonClearRail(front);
             return;
@@ -2893,7 +2894,8 @@ const garrisonPro: any = {
             if (arrived) return;
             const p = task.portalPath[0];
             if (task.gateColumn && waveCrew.length !== 4) return;
-            if (waveCrew.every((c: any) => c.room === room && garrisonRange(c, p) <= 4)) {
+            // 等待中的前排可能挡住 5 格外的小队医，让四只各自靠拢即可，不放松放行半径。
+            if (waveCrew.every((c: any) => c.room === room && garrisonRange(c, p) <= approach)) {
                 if (!garrisonFresh(cfg?.remote, GARRISON_PLAN_MAX_AGE) || !cfg.remote.open) return;
                 // 先各自靠到门环，再统一放行；窄环上后面的 slot 可以退一步排队。
                 cfg.portalStage ??= { tick: Game.time };
