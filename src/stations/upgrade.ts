@@ -1,9 +1,7 @@
 /**
- * 升级站（原 modules/station_upgrade.js，global.StationUpgrade）——第 1 部分。
+ * 升级站（原 modules/station_upgrade.js，global.StationUpgrade）。
  *
  * 职责：upgrader 的补员与站位、控制器签名、link/container 取能、降级保护。
- * 本文件先落常量与签名/站位/升级本体，upgradeKeeper 与 exec/update 分轮追加，
- * 全部完成前不挂载。
  */
 
 /** GCL 升级目标上限。 */
@@ -227,9 +225,6 @@ Creep.prototype.upgrade = function (this: any): void {
     if (this.ticksToLive % 3 == 0) this.memory.dontPullMe = false;
     if (upgradePosition && this.pos.isEqualTo(upgradePosition)) this.memory.dontPullMe = true;
 };
-
-// TODO(part2)：upgradeKeeper、exec/update、补员编制、签名与 traffic 将在下一轮追加后挂载。
-
 
 /**
  * 常驻 upgrader 主循环：升级、补能、卸强化/回收、交通避让。
