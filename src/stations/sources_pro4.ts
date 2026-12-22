@@ -122,9 +122,10 @@ export const sourceMethods4: any = {
                 && data && !pro.outerRetreatRoadBlocked(creep, data, threats)) {
                 if (pro.moveOuterCarrierOnRoad(creep, task, data, 1)) return;
             }
-            const exits = pro.outerRetreatExitTargets(creep, hunter);
+            const exits = pro.outerRetreatExitTargets(creep, hunter, creep.memory?.roomName || pro.outerHomeRoom(mineRoom));
             if (exits) {
                 for (const target of exits) {
+                    if (target.roomName === creep.pos.roomName && target.x === creep.pos.x && target.y === creep.pos.y) continue;
                     const code = creep.moveTo(target, {range: 0, maxRooms: 2, reusePath: 4});
                     if (typeof ERR_NO_PATH == "undefined" || code !== ERR_NO_PATH) return code;
                 }

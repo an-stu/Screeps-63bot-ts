@@ -773,30 +773,35 @@ function focus(op: any, front: any, enemies: any): any {
     return aim;
 }
 
-/** 记录一次有效接触：接战/接触/进度时间戳，以及对本目标造成的新伤害。 */
+/** 记录一次有效接触：接战/接触/进度时间戳，以及敌方掉血进展（换目标不能清零进度）。 */
 function contact(op: any, target: any): void {
     op.lastContactAt = Game.time;
     if (!op.engaged) {
         op.engaged = Game.time;
         op.lastProgress = Game.time;
     }
+    if (!Number.isFinite(op.phaseContactAt)) op.phaseContactAt = Game.time;
     if (Number.isFinite(op.searchSince)) {
         delete op.searchSince;
         op.phaseContactAt = Game.time;
         op.lastProgress = Game.time;
     }
-    if (op.lastTarget === target.id && target.hits < op.lastEnemyHits) op.lastProgress = Game.time;
+    const seen = op._enemyHp || (op._enemyHp = {});
+    if (seen[target.id] === undefined || target.hits < seen[target.id]) op.lastProgress = Game.time;
+    seen[target.id] = target.hits;
     op.lastTarget = target.id;
     op.lastEnemyHits = target.hits;
 }
 
-/** 是否停滞：搜索期按 280 / 75 tick，接战期按 lastProgress 与阶段超时。 */
+/** 是否停滞：搜索期按 280 / 75 tick，接战期按最近开火/掉血进展与阶段超时。 */
 function stalled(op: any, rounds: any): boolean {
     const start = op.searchSince ?? op.arrived;
     if (!op.engaged || Number.isFinite(op.searchSince)) return Number.isFinite(start)
         && (Game.time - start > 280 || Game.time - (op.approachAt ?? start) > 75);
-    return Game.time - op.lastProgress > Math.max(25, rounds + 10)
-        || Game.time - (op.phaseContactAt ?? op.engaged) > rounds * 2 + 30;
+    const r = Number.isFinite(rounds) && rounds > 0 ? rounds : 30;
+    const lastActivity = Math.max(op.lastProgress ?? 0, op.lastContactAt ?? 0);
+    return Game.time - lastActivity > Math.max(40, r + 25)
+        || Game.time - (op.phaseContactAt ?? op.engaged) > r * 5 + 60;
 }
 
 /** 不接触 kiter 的安全格：躲开近战 1~2 格，取受压最小、离目标最近的一格。 */

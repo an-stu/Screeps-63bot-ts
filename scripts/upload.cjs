@@ -44,7 +44,7 @@ function validateTarget(dest, cfg) {
         console.log("提示：官服上传建议使用 Access Token 而不是 email/password。");
     }
     const basePath = cfg.path === undefined || cfg.path === "/" ? "" : cfg.path.replace(/\/+$/, "");
-    return { protocol: cfg.protocol, hostname: cfg.hostname, port, basePath, branch, hasToken, hasPassword };
+    return { protocol: cfg.protocol, hostname: cfg.hostname, port, basePath, branch, token: cfg.token, hasToken, hasPassword };
 }
 
 function makeClient(cfg) {
@@ -80,7 +80,7 @@ function makeClient(cfg) {
                     resolve(data || {});
                 });
             });
-            req.setTimeout(30000, () => req.destroy(new Error(`${method} ${apiPath} 请求超时（30s）`)));
+            req.setTimeout(120000, () => req.destroy(new Error(`${method} ${apiPath} 请求超时（120s）`)));
             req.on("error", reject);
             if (payload) req.write(payload);
             req.end();
@@ -117,8 +117,10 @@ async function main() {
     const branchesData = await request("GET", "/api/user/branches", undefined, token);
     const branches = (branchesData.list || []).map(b => (typeof b === "string" ? b : b.branch));
     if (!branches.includes(cfg.branch)) {
-        console.log(`目标分支 ${cfg.branch} 不存在，先创建分支（默认模块即本次构建产物）`);
-        await request("POST", "/api/user/clone-branch", { branch: "", newName: cfg.branch, defaultModules: modules }, token);
+        const srcBranch = branches.includes("default") ? "default" : branches[0];
+        if (!srcBranch) throw new Error("账号没有任何源分支可供 clone-branch 创建新分支");
+        console.log(`目标分支 ${cfg.branch} 不存在，先从 ${srcBranch} 克隆创建（随后覆盖为单模块 main 并回读校验）`);
+        await request("POST", "/api/user/clone-branch", { branch: srcBranch, newName: cfg.branch }, token);
     }
 
     const putRes = await request("POST", "/api/user/code", { branch: cfg.branch, modules }, token);

@@ -184,11 +184,19 @@ const pro = {
                         .concat(room.find(FIND_MY_POWER_CREEPS, { filter: (e: any) => e.hits < e.hitsMax }) as any);
                     injured = damaged.minBy((e: any) => e.hits / e.hitsMax);
                 }
+                // 只派够覆盖伤员缺口的几座高效塔（近塔治疗量高优先），不再让所有塔对同一小伤爬过量远射。
+                let healLeft = injured ? Math.max(0, injured.hitsMax - injured.hits) : 0;
+                const healRank: any[] = injured ? room.tower.filter(towerReady).slice().sort((a: any, b: any) =>
+                    towerHealAt(b, injured) - towerHealAt(a, injured)) : [];
+                const rankSet = new Set<any>(healRank);
                 for (const tower of room.tower) {
                     if (tower._used) continue;
-                    if (injured) {
-                        if (towerReady(tower)) tower.heal(injured);
-                        pro.lastUpdateMap[room.name] = 1;
+                    if (injured && healLeft > 0 && rankSet.has(tower)) {
+                        if (towerReady(tower)) {
+                            tower.heal(injured);
+                            healLeft -= towerHealAt(tower, injured);
+                            pro.lastUpdateMap[room.name] = 1;
+                        }
                         continue;
                     }
                     if (!repairEnabled || !maintenanceTick) continue;

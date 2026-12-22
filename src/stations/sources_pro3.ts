@@ -707,40 +707,50 @@ export const sourceMethods3: any = {
      * 还在矿区房里、且看得到 Invader 时的撤退出口（2026-11-29 E51S27）：为每条出口边算
      * 一个目标，按「离 hunter 越远越优先」排序；已在本房边界格时先给出跨进相邻房的格。
      */
-    outerRetreatExitTargets(creep: any, hunter: any) {
+    outerRetreatExitTargets(creep: any, hunter: any, preferRoom?: any) {
         if (!creep || !creep.pos || !hunter || !hunter.pos) return null;
         const roomName = creep.pos.roomName;
         const exits = Game.map && Game.map.describeExits ? Game.map.describeExits(roomName) : null;
         if (!exits) return null;
-        const targets = [];
+        const getTerrain = (name: any) => (Game.map && Game.map.getRoomTerrain ? Game.map.getRoomTerrain(name) : null);
+        const tHere = getTerrain(roomName);
+        const tAdjCache: { [room: string]: any } = {};
+        const walk = (t: any, x: number, y: number) =>
+            !t || typeof t.get !== "function" || t.get(x, y) !== 1;
+        const targets: any[] = [];
         for (const dirKey in exits) {
-            const adjacent = (exits as any)[dirKey];
+            const adjacent: any = (exits as any)[dirKey];
             if (!adjacent) continue;
             const dir = Number(dirKey);
-            let bx = creep.pos.x; let by = creep.pos.y;
-            if (dir === 1) by = 0;
-            else if (dir === 5) by = 49;
-            else if (dir === 7) bx = 0;
-            else if (dir === 3) bx = 49;
-            else continue; // describeExits 只有四个正方向
-            const border = new RoomPosition(bx, by, roomName);
-            const dist = Math.max(Math.abs(bx - hunter.pos.x), Math.abs(by - hunter.pos.y));
-            targets.push({dir, adjacent, border, dist});
-        }
-        targets.sort((a: any, b: any) => b.dist - a.dist);
-        const result = [];
-        for (const t of targets) {
-            // 已在本房边界格：直接跨进相邻房；否则先走到这条边的边界格。
-            if (creep.pos.x === t.border.x && creep.pos.y === t.border.y) {
-                let across;
-                if (t.dir === 1) across = new RoomPosition(creep.pos.x, 49, t.adjacent);
-                else if (t.dir === 5) across = new RoomPosition(creep.pos.x, 0, t.adjacent);
-                else if (t.dir === 7) across = new RoomPosition(49, creep.pos.y, t.adjacent);
-                else across = new RoomPosition(0, creep.pos.y, t.adjacent);
-                result.push(across);
+            if (dir !== 1 && dir !== 3 && dir !== 5 && dir !== 7) continue;
+            if (!(adjacent in tAdjCache)) tAdjCache[adjacent] = getTerrain(adjacent);
+            const tAdj = tAdjCache[adjacent];
+            // 只枚举真实可通行的出口格对：边界格、本房内格、邻房跨边格都不是墙，
+            // 避免旧逻辑按 creep 坐标硬凑 (0, creep.y) 落到墙角导致 moveTo ERR_NO_PATH。
+            for (let i = 1; i <= 48; i++) {
+                const bx = dir === 7 ? 0 : dir === 3 ? 49 : i;
+                const by = dir === 1 ? 0 : dir === 5 ? 49 : i;
+                const ax = dir === 7 ? 49 : dir === 3 ? 0 : bx;
+                const ay = dir === 1 ? 49 : dir === 5 ? 0 : by;
+                const innerX = bx === 0 ? 1 : bx === 49 ? 48 : bx;
+                const innerY = by === 0 ? 1 : by === 49 ? 48 : by;
+                if (!walk(tHere, bx, by) || !walk(tHere, innerX, innerY) || !walk(tAdj, ax, ay)) continue;
+                const border = new RoomPosition(bx, by, roomName);
+                const across = new RoomPosition(ax, ay, adjacent);
+                const dist = Math.max(Math.abs(bx - hunter.pos.x), Math.abs(by - hunter.pos.y));
+                const isCurrent = creep.pos.x === bx && creep.pos.y === by;
+                const creepDist = Math.abs(bx - creep.pos.x) + Math.abs(by - creep.pos.y);
+                targets.push({ border, across, dist, creepDist, isCurrent, isHome: !!preferRoom && adjacent === preferRoom });
             }
-            result.push(t.border);
         }
+        targets.sort((a: any, b: any) => {
+            if (a.isHome !== b.isHome) return a.isHome ? -1 : 1;
+            // 回主房出口选离自己最近的格，少绕路；其它出口按离 hunter 越远越优先兜底。
+            if (a.isHome) return a.creepDist - b.creepDist || b.dist - a.dist;
+            return b.dist - a.dist || Number(b.isCurrent) - Number(a.isCurrent);
+        });
+        // 脚下已是出口格时只给「跨到邻房」目标，绝不重复放自身坐标（moveTo 自身返回 OK 会让循环误判成功原地不动）。
+        const result = targets.map((t: any) => t.isCurrent ? t.across : t.border);
         return result.length ? result : null;
     },
     /** 当前房与矿区房相邻的方向（describeExits 的 key）；不相邻返回 null。 */
