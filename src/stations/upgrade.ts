@@ -1100,7 +1100,4 @@ Object.assign(pro, {
     },
 });
 
-// 暴露常量供外部只读使用（如 GCL 升级上限）。
-pro.MAX_GCL = MAX_GCL;
-
 global.StationUpgrade = pro;

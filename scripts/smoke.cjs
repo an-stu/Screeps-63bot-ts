@@ -2,257 +2,20 @@
 /**
  * 打包产物冒烟测试。
  *
- * 在 Node 里用最小 Screeps 沙箱加载 dist/main.js，验证：
+ * 在共享 mock 沙箱中用 CommonJS 函数壳（与游戏模块隔离方式一致）加载 dist/main.js，验证：
  *   1. 模块初始化（global 挂载）不抛错；
  *   2. 入口导出 loop、能连续执行并清理已死 creep 的记忆；
- *   3. 基础工具函数（Utils）行为正确。
+ *   3. 核心工具、原型方法、管理器与策略入口在运行时可用。
  *
  * 这不是行为等价性验证（最终要与原版对拍），只是防止移植过程中
  * 基础层被改坏。完整对拍见 docs/PORTING.md。
  */
-const fs = require("node:fs");
 const assert = require("node:assert/strict");
-const path = require("node:path");
-const vm = require("node:vm");
+const { loadTsBundle } = require("./mock-sandbox.cjs");
 
-const dist = path.join(__dirname, "..", "dist", "main.js");
-const code = fs.readFileSync(dist, "utf8");
 const otherShard = process.argv[2] === "shard2";
+const { sandbox, Game, Memory, cpuState, api } = loadTsBundle({ otherShard });
 
-let usedCpu = 1;
-const Game = {
-    time: 1,
-    cpu: { limit: otherShard ? 250 : 20, tickLimit: otherShard ? 250 : 20, bucket: 10000,
-        getUsed: () => usedCpu, unlock: () => 0, unlocked: false, unlockedTime: undefined },
-    shard: { name: otherShard ? "shard2" : "shard3", ptr: false },
-    rooms: {},
-    creeps: {},
-    powerCreeps: {},
-    flags: {},
-    spawns: {},
-    structures: {},
-    constructionSites: {},
-    gcl: { level: 0, progress: 0, progressTotal: 1 },
-    gpl: { level: 0, progress: 0, progressTotal: 1 },
-    resources: {},
-    market: { getHistory: () => [], orders: {}, myOrders: () => [], credits: 0, calcTransactionAmount: () => 0, deal: () => 0 },
-    map: { visual: { text: () => {}, line: () => {}, circle: () => {} } },
-    getObjectById: () => null,
-};
-const Memory = { cpuFeatures: { chat: false } };
-
-let smokeContext = null;
-
-const sandbox = {
-    Game,
-    Memory,
-    console: { log: () => {}, logUnsafe: undefined },
-    // lodash 在宿主 realm 里创建数组，拿不到包里给沙箱 Array.prototype 装的扩展方法
-    // （head/last/...）。这里把返回的数组重新挂到沙箱 Array.prototype 上，模拟游戏内行为。
-    _: (() => {
-        const lodash = require("lodash");
-        const rehome = (v) => {
-            // 原型必须懒取：扩展方法要等包跑起来之后才装到沙箱 Array.prototype 上。
-            if (Array.isArray(v) && smokeContext) {
-                Object.setPrototypeOf(v, vm.runInContext("Array.prototype", smokeContext));
-            }
-            return v;
-        };
-        return new Proxy(lodash, {
-            get(target, key) {
-                const value = target[key];
-                if (typeof value !== "function") return value;
-                return (...args) => rehome(value.apply(target, args));
-            },
-        });
-    })(),
-    require: (name) => {
-        // 唯一的运行时 require：wasm 二进制模块（部署时作为独立模块上传）。
-        if (name === "algo_wasm_priorityqueue") {
-            return fs.readFileSync(path.join(__dirname, "..", "assets", "algo_wasm_priorityqueue.wasm"));
-        }
-        throw new Error(`bundle 不应在冒烟测试中 require ${name}`);
-    },
-    PathFinder: {
-        CostMatrix: class CostMatrix {
-            constructor() { this.cells = {}; }
-            get() { return 0; }
-            set() { }
-            clone() { return this; }
-        },
-        search: () => ({ incomplete: false, path: [] }),
-    },
-    Room: class Room {},
-    Creep: class Creep {},
-    PowerCreep: class PowerCreep {},
-    Flag: class Flag {},
-    Store: class Store { getFreeCapacity() { return 0; } },
-    StructureTower: class StructureTower {},
-    StructureTerminal: class StructureTerminal {
-        send() { return 0; }
-    },
-    RoomPosition: class RoomPosition {
-        constructor(x, y, roomName) { this.x = x; this.y = y; this.roomName = roomName; }
-    },
-    RoomVisual: class RoomVisual {
-        constructor(name) { this.name = name; this.calls = 0; }
-        text() { this.calls++; }
-        line() { this.calls++; }
-        poly() { this.calls++; }
-    },
-    RawMemory: {
-        segments: {},
-        setActiveSegments: () => {},
-        getActiveSegments: () => [],
-    },
-    module: { exports: {} },
-    exports: undefined,
-    setTimeout,
-    // Screeps 运行时常量（冒烟测试用到的部分）
-    BODYPART_COST: { move: 50, work: 100, carry: 50, attack: 80, ranged_attack: 150, heal: 250, claim: 600, tough: 10 },
-    STRUCTURE_CONTAINER: "container",
-    ERR_TIRED: -6,
-    WORK: "work", CARRY: "carry", MOVE: "move", ATTACK: "attack",
-    RANGED_ATTACK: "ranged_attack", HEAL: "heal", TOUGH: "tough", CLAIM: "claim",
-    DISMANTLE_POWER: 50, ATTACK_POWER: 30, RANGED_ATTACK_POWER: 10,
-    HEAL_POWER: 12, RANGED_HEAL_POWER: 4, BUILD_POWER: 5,
-    UPGRADE_CONTROLLER_POWER: 1, REPAIR_POWER: 100,
-    // BOOSTS 的真实结构：BOOSTS[部位][化合物][动作] = 倍率。给沙箱一份最小可用子集，
-    // 让 BOOST_RES 这类在模块顶层就建表的代码能算出来（否则 smoke 里全是 undefined）。
-    BOOSTS: {
-        attack: { UH: { attack: 2 }, UH2O: { attack: 3 }, XUH2O: { attack: 4 } },
-        heal: { LO: { heal: 2 }, LHO2: { heal: 3 }, XLHO2: { heal: 4 } },
-        move: { ZO: { fatigue: 2 }, ZHO2: { fatigue: 3 }, XZHO2: { fatigue: 4 } },
-        tough: { GO: { damage: 2 }, GHO2: { damage: 3 }, XGHO2: { damage: 4 } },
-        work: { UO: { harvest: 3 }, UHO2: { harvest: 5 }, XUHO2: { harvest: 7 },
-            LH: { build: 3 }, LH2O: { build: 4 }, XLH2O: { build: 5 },
-            ZH: { dismantle: 2 }, ZH2O: { dismantle: 3 }, XZH2O: { dismantle: 4 },
-            GH: { upgradeController: 2 }, GH2O: { upgradeController: 3 }, XGH2O: { upgradeController: 4 } },
-        carry: { KH: { capacity: 2 }, KH2O: { capacity: 3 }, XKH2O: { capacity: 4 } },
-        ranged_attack: { KO: { rangedAttack: 2 }, KHO2: { rangedAttack: 3 }, XKHO2: { rangedAttack: 4 } },
-    },
-    OBSTACLE_OBJECT_TYPES: [], COMMODITIES: {},
-    REACTIONS: {},
-    REACTION_TIME: {},
-    POWER_INFO: { 4: { ops: 100 }, 1: { ops: 0 }, 2: { ops: 100 }, 3: { ops: 10 } },
-    PWR_GENERATE_OPS: 1,
-    PWR_OPERATE_SPAWN: 2,
-    PWR_OPERATE_TOWER: 3,
-    PWR_OPERATE_STORAGE: 4,
-    PWR_OPERATE_LAB: 5,
-    PWR_OPERATE_EXTENSION: 6,
-    PWR_OPERATE_FACTORY: 7,
-    PWR_OPERATE_POWER: 8,
-    PWR_REGEN_SOURCE: 9,
-    PWR_REGEN_MINERAL: 10,
-
-    TOP: 1, TOP_RIGHT: 2, RIGHT: 3, BOTTOM_RIGHT: 4,
-    BOTTOM: 5, BOTTOM_LEFT: 6, LEFT: 7, TOP_LEFT: 8,
-    CONTROLLER_STRUCTURES: { 7: { extension: 28 }, 8: { extension: 28 } },
-    RESOURCES_ALL: ["energy", "power", "ops", "U", "L", "K", "Z", "X", "O", "H", "G"],
-    OK: 0,
-    FIND_HOSTILE_CREEPS: 2,
-    STRUCTURE_SPAWN: "spawn",
-    STRUCTURE_EXTENSION: "extension",
-    STRUCTURE_ROAD: "road",
-    STRUCTURE_WALL: "constructedWall",
-    STRUCTURE_RAMPART: "rampart",
-    STRUCTURE_KEEPER_LAIR: "keeperLair",
-    STRUCTURE_PORTAL: "portal",
-    STRUCTURE_LINK: "link",
-    STRUCTURE_TOWER: "tower",
-    STRUCTURE_LAB: "lab",
-    STRUCTURE_CONTAINER: "container",
-    STRUCTURE_POWER_BANK: "powerBank",
-    STRUCTURE_OBSERVER: "observer",
-    STRUCTURE_POWER_SPAWN: "powerSpawn",
-    STRUCTURE_EXTRACTOR: "extractor",
-    STRUCTURE_NUKER: "nuker",
-    STRUCTURE_FACTORY: "factory",
-    STRUCTURE_INVADER_CORE: "invaderCore",
-    STRUCTURE_TERMINAL: "terminal",
-    STRUCTURE_STORAGE: "storage",
-    LOOK_MINERALS: "mineral",
-    LOOK_SOURCES: "source",
-    LOOK_DEPOSITS: "deposit",
-    LOOK_CONSTRUCTION_SITES: "constructionSite",
-    FIND_STRUCTURES: 5,
-    FIND_MINERALS: 6,
-    FIND_CREEPS: 1,
-    RESOURCE_ENERGY: "energy",
-    // 基础元素（compounds 依赖这些 id，缺一个就会在模块加载期抛 ReferenceError）
-    RESOURCE_HYDROGEN: "H",
-    RESOURCE_OXYGEN: "O",
-    RESOURCE_UTRIUM: "U",
-    RESOURCE_LEMERGIUM: "L",
-    RESOURCE_KEANIUM: "K",
-    RESOURCE_ZYNTHIUM: "Z",
-    RESOURCE_CATALYST: "X",
-    RESOURCE_GHODIUM: "G",
-    RESOURCE_CPU_UNLOCK: "cpu_unlock",
-    RESOURCE_COLORS: "color",
-    RESOURCE_POWER: "power",
-    RESOURCE_OPS: "ops",
-    RESOURCE_BATTERY: "battery",
-    RESOURCE_UTRIUM_BAR: "utrium_bar",
-    RESOURCE_LEMERGIUM_BAR: "lemergium_bar",
-    RESOURCE_KEANIUM_BAR: "keanium_bar",
-    RESOURCE_ZYNTHIUM_BAR: "zynthium_bar",
-    RESOURCE_PURIFIER: "purifier",
-    RESOURCE_OXIDANT: "oxidant",
-    RESOURCE_REDUCTANT: "reductant",
-    RESOURCE_GHODIUM_MELT: "ghodium_melt",
-    RESOURCE_COMPOSITE: "composite",
-    RESOURCE_CRYSTAL: "crystal",
-    RESOURCE_LIQUID: "liquid",
-    RESOURCE_DEVICE: "device",
-    RESOURCE_CIRCUIT: "circuit",
-    RESOURCE_MICROCHIP: "microchip",
-    RESOURCE_TRANSISTOR: "transistor",
-    RESOURCE_SWITCH: "switch",
-    RESOURCE_WIRE: "wire",
-    RESOURCE_SILICON: "silicon",
-    RESOURCE_MACHINE: "machine",
-    RESOURCE_HYDRAULICS: "hydraulics",
-    RESOURCE_FRAME: "frame",
-    RESOURCE_FIXTURES: "fixtures",
-    RESOURCE_TUBE: "tube",
-    RESOURCE_ALLOY: "alloy",
-    RESOURCE_METAL: "metal",
-    RESOURCE_ESSENCE: "essence",
-    RESOURCE_EMANATION: "emanation",
-    RESOURCE_SPIRIT: "spirit",
-    RESOURCE_EXTRACT: "extract",
-    RESOURCE_CONCENTRATE: "concentrate",
-    RESOURCE_CONDENSATE: "condensate",
-    RESOURCE_MIST: "mist",
-    RESOURCE_ORGANISM: "organism",
-    RESOURCE_ORGANOID: "organoid",
-    RESOURCE_MUSCLE: "muscle",
-    RESOURCE_TISSUE: "tissue",
-    RESOURCE_PHLEGM: "phlegm",
-    RESOURCE_CELL: "cell",
-    RESOURCE_BIOMASS: "biomass",
-};
-sandbox.global = sandbox;
-
-sandbox.Room.Terrain = class Terrain {
-    get() { return 0; }
-};
-sandbox.exports = sandbox.module.exports;
-Object.defineProperty(sandbox, "Memory", {
-    configurable: true,
-    get() {
-        // Model the charge for Screeps' first lazy Memory read.
-        usedCpu += 2;
-        Object.defineProperty(sandbox, "Memory", { configurable: true, writable: true, value: Memory });
-        return Memory;
-    },
-});
-smokeContext = vm.createContext(sandbox);
-vm.runInContext(code, sandbox, { filename: "dist/main.js" });
-
-const api = sandbox.module.exports;
 if (typeof api.loop !== "function") throw new Error("main.js 没有导出 loop");
 
 if (otherShard) {
@@ -296,7 +59,7 @@ Memory.taskDispatchThrottle = false; // ordinary cadence now has both jobs due
 Memory.cpuFeatures.visual = true;
 for (let tick = 4; tick <= 51; tick++) {
     optional.length = 0;
-    usedCpu = tick === 18 ? 18 : 5;
+    cpuState.used = tick === 18 ? 18 : 5;
     Game.cpu.bucket = 10001 - tick;
     runTick(tick);
     if (tick === 4) assert.deepEqual(optional, []);
@@ -513,6 +276,8 @@ if (creep.memory.tasks.length !== 1) throw new Error("popTask 失败");
 if (creep.storeEmpty() !== true) throw new Error("storeEmpty 错误");
 if (creep.getPartCnt("work") !== 0) throw new Error("getPartCnt 错误");
 if (creep.possibleRangeDamage(1) !== 0) throw new Error("possibleRangeDamage 空体应为 0");
+if (typeof creep.registerStationBuild !== "function") throw new Error("registerStationBuild 原型方法缺失");
+creep.registerStationBuild();
 
 // managers：init 不应抛错，并挂好全局
 Memory.creeps = {}; Memory.powerCreeps = {}; Memory.flags = {}; Memory.rooms = {};
@@ -569,25 +334,20 @@ if (typeof sandbox.global.StationHive.isEnergyAbundant() !== "boolean") throw ne
 if (typeof sandbox.global.StationObserver.obOverRooms !== "function") throw new Error("StationObserver 缺失");
 if (typeof sandbox.global.StationObserver.inNovice !== "function") throw new Error("inNovice 缺失");
 
-void 0;
 if (typeof sandbox.global.StationMineral.canMine !== "function") throw new Error("StationMineral.canMine 缺失");
 if (sandbox.global.StationMineral.energyTooLowToMine(undefined) !== true) throw new Error("energyTooLowToMine(undefined) 应为 true");
 if (sandbox.global.StationMineral.energyTooLowToMine({}) !== false) throw new Error("无 storage 的房间不应被判定能量不足");
 
-void 0;
 if (typeof sandbox.global.StationCarry.generatorFillPowerSpawnTask !== "function") throw new Error("StationCarry 缺失");
 if (sandbox.global.STORE_OUT !== 2) throw new Error("STORE_* 常量错误");
 
-void 0;
 if (typeof sandbox.global.StationFactory.exec !== "function") throw new Error("StationFactory 缺失");
 if (!sandbox.global.HIGH_LEVEL_COMMODITIES || typeof sandbox.global.HIGH_LEVEL_COMMODITIES !== "object") throw new Error("HIGH_LEVEL_COMMODITIES 缺失");
 
-void 0;
 if (typeof sandbox.global.StationLab.exec !== "function") throw new Error("StationLab 缺失");
 if (!Array.isArray(sandbox.global.LAB_REACTIONS_KEYS) || !sandbox.global.LAB_REACTIONS_KEYS.length) throw new Error("LAB_REACTIONS_KEYS 缺失");
 if (!sandbox.global.BOOST_RES || typeof sandbox.global.BOOST_RES !== "object") throw new Error("BOOST_RES 缺失");
 
-void 0;
 if (typeof sandbox.global.StationSources.update !== "function") throw new Error("StationSources.update 缺失");
 if (sandbox.global.StationSources.stationName !== "stationSources") throw new Error("StationSources.stationName 错误");
 if (typeof sandbox.global.StationDefense.checkSafeMode !== "function") throw new Error("StationDefense 缺失");
@@ -595,13 +355,11 @@ if (sandbox.global.StationDefense.repairWallEnergyFloor !== 100000) throw new Er
 if (sandbox.global.StationDefense.inSafeZone({ name: "W1N1" }, { x: 1, y: 1 }) !== false) throw new Error("inSafeZone 非特殊房应为 false");
 if (typeof sandbox.global.StationDefense.safeZoneTick !== "function") throw new Error("safeZoneTick 缺失");
 
-void 0;
 if (typeof sandbox.global.StationUpgrade.spawnUpgrader !== "function") throw new Error("StationUpgrade 缺失");
 if (typeof sandbox.global.StationUpgrade.trySpawnUpgrader !== "function") throw new Error("trySpawnUpgrader 缺失");
 if (typeof sandbox.Creep.prototype.upgradeKeeper !== "function") throw new Error("upgradeKeeper 缺失");
 if (sandbox.global.StationUpgrade.upgraderCoverageCount({ creeps: () => [] }) !== 0) throw new Error("upgraderCoverageCount 错误");
 
-void 0;
 if (typeof sandbox.global.StrategyScouter.exec !== "function") throw new Error("StrategyScouter 缺失");
 if (typeof sandbox.global.BetterMove.getAvoidRoomsMap !== "function") throw new Error("BetterMove 缺失");
 if (typeof sandbox.global.BetterMove.deletePathInRoom !== "function") throw new Error("BetterMove.deletePathInRoom 缺失");

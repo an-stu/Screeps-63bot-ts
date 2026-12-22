@@ -6,9 +6,9 @@
  *   node scripts/pserver-metrics.cjs                # 采样一次
  *   node scripts/pserver-metrics.cjs --watch 30     # 每 30 秒采样一次，共 5 次
  *
- * 凭据来源（不进仓库）：环境变量 PServer_EMAIL / PServer_PASSWORD，或
- * screeps.sample.json 的 pserver 段；主机默认 http://127.0.0.1:21025
- * （通过 `ssh vlab` 的 LocalForward 21025 打通）。
+ * 凭据来源（不进仓库）：环境变量 PSERVER_EMAIL / PSERVER_PASSWORD，或本地
+ * gitignored 的 screeps.json 的 pserver 段（缺省回退 screeps.sample.json 模板）；
+ * 主机默认 http://127.0.0.1:21025（通过 `ssh -N vlab` 的 LocalForward 21025 打通）。
  */
 const fs = require("node:fs");
 const path = require("node:path");
@@ -26,9 +26,15 @@ function loadConfig() {
             port: Number(process.env.PSERVER_PORT || 21025),
         };
     }
-    const sample = JSON.parse(fs.readFileSync(path.join(root, "screeps.sample.json"), "utf8"));
-    const p = sample.pserver || {};
-    return { email: p.email, password: p.password, host: "127.0.0.1", port: 21025 };
+    const localPath = path.join(root, "screeps.json");
+    const cfgFile = fs.existsSync(localPath) ? localPath : path.join(root, "screeps.sample.json");
+    const p = (JSON.parse(fs.readFileSync(cfgFile, "utf8")).pserver) || {};
+    return {
+        email: p.email,
+        password: p.password,
+        host: p.hostname || "127.0.0.1",
+        port: Number(p.port || 21025),
+    };
 }
 
 function request(cfg, method, pathName, body, token) {

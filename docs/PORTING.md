@@ -741,3 +741,37 @@ version 0.78.580-ts   CPU 2.5~8.9   lastError: none   missingTaskHandlers: {}
 - 与 JS 基准同源、审查中记录但未擅自改逻辑的疑点（如需修应同步改 JS）：`roomPosition.walkable` 悬空判断、
   `creep.solveArea` 过滤索引、`creep.autoHeal` 空目标、`powerCreep.OpLab` 失败不弹栈、`warCache.avoidHostile`
   条件恒真等。
+
+## 独立复查与运行时门禁加固（2026-12-22 晚）
+
+- 对 JS `b96cbbf`（v0.78.811）与 TS `c1c8af0` 独立复查（JS 仓 225 个测试文件全过；TS `tsc`/`lint`/`npm test` 全过）：
+  - `mount.ts` 81 个 import 与 `main_mount.js` 对应 require 顺序逐一一致（`闲聊语料自定义` 懒加载除外）；99 个非 `.d.ts` 源文件全部从 `src/main.ts` 可达；`srcConst` 49 个引用键全部已登记（简写属性）；`sourcesPro`/`Object.assign` 0 键覆盖冲突。
+  - 运行时挂载对比（共享 mock 沙箱，按游戏 CommonJS 函数壳加载 JS `main_mount`+`main` 与 TS `dist/main.js`）：发现旧 `audit-api.cjs` 的 `mentionsName` 兜底把 `Creep.prototype.registerStationBuild` 的任务名字符串误判为方法已挂载——实际 `station_work.js` 顶层的该原型空桩漏移植（`execRegFun` 因 `typeof !== 'function'` 静默跳过）。已在 `src/stations/work.ts` 补回同名空桩、`prototypes.d.ts` 补声明、`smoke.cjs` 加断言。
+  - 上一轮清理删掉的其余 19 个 `pro` 键经全仓静态/字符串/动态下标检索核实均为 JS 活跃代码无引用的死代码（如 `WarAttackRoom.execSpawnWorkB4`/`execSpawnRA1` 全仓仅剩注释调用）；`HelperVisual.rnd` 改调 `Utils.rnd`（同一 LCG 公式），2500 组种子×tick 差分输出一致。
+  - `WarCache` 的 7 个内部缓存字段从 `pro._*` 收回 `warCache.ts` 模块局部常量（对应 JS 模块局部变量，不再挂到 `global.WarCache`）。
+- 门禁加固（不放宽 `tsconfig.json`/`.eslintrc.js`/`rollup.config.js`，三者零改动）：
+  - 新增 `scripts/mock-sandbox.cjs`（共享 mock 沙箱与 CommonJS 加载器，`smoke.cjs`/`audit-api.cjs`/`diff-core.cjs` 共用，消除 mock 重复；`smoke.cjs` 顺带删除 7 行 `void 0;`）。
+  - `audit-api.cjs` 改为运行时实测比对 global、原型与 `Array.prototype` 方法、`pro`/`missionFunc` 等 API 对象键与函数类型（删掉单词兜底和无用 `execSync`，统一加载官方常量表）；现比对 535/535 原型与 `Array` 方法、143 个 JS 运行时 global 零缺失、1556 个 API 对象键（20 项 JS 死代码显式豁免并写明原因）；顺带删掉 `upgrade.ts` 多余的 `pro.MAX_GCL = MAX_GCL` 暴露（全仓无读取点），使 TS 相对 JS 的额外 `pro` 键为 0，并过两组删方法负对照（均 exit 1）。
+  - 新增 `scripts/diff-core.cjs` 与 `scripts/fixtures/screeps-constants.json`（官方引擎 `constants.js` 纯数据）：shard3/shard2 各 866 组确定性用例（体型、伤害治疗、Invader 反制 `choose` 矩阵、路线编码、市场价格/利润链、资源运输成本、防御参数、原型与工具函数）两轮均 866/866 有效返回且 0 差异；其中小 HP `choose` 用例每轮产出 60 个非空方案，并设 `nonNullSmallPlans >= 20` 下限自检（防止“两边恒 null”空泛通过）。已接入 `npm run audit`（另提供 `npm run diff`），负对照覆盖数值偏差、函数抛错，以及“两边 `choose` 同时强制返回 null 被下限自检抓出”。
+- 上传与配置修复（保留 `push-*`/`watch-*`/`test-integration`/mocha 等部署与测试配置）：
+  - 根因：`rollup-plugin-screeps@1.0.1` 的 `writeBundle` 不返回/不 await `auth`/`code.set` Promise，Rollup 进程退出导致 `npm run push-pserver` 曾出现退出码 0 但服务器代码完全未变；且它把 `main.js.map` 改名 `.map.js` 后按 `.js` 收集目录，真触发上传会多传一个 `main.js.map` 模块。
+  - 修复：一次性 `push-*` 改为 `npm run build && node scripts/upload.cjs <dest>`（新增原生 HTTP `scripts/upload.cjs`，只传 `{ main: dist/main.js }`，SHA-256 回读校验一致才退出 0）；实测 `push-pserver` 后 vlab `an_w` `ts` 包与本地 `dist/main.js` 字节完全一致（单模块 `main`）。负对照全部通过：连接拒绝、401 鉴权失败、占位 token、HTTP 200 但 `ok:0` 业务错误、回读内容与本地不一致均 exit 1；本地 mock HTTP 测试验证分支不存在时走 `clone-branch` 创建后正常上传（`cloned=1`）。`watch-*` 保留原配置；`rollup.config.js` 未改。
+  - `scripts/pserver-metrics.cjs` 默认凭据改为优先读本地 gitignored 的 `screeps.json`（其次 `screeps.sample.json`），已实测可用。
+  - **凭据泄露处置**：`screeps.sample.json` 的 `main.token`/`sim.token` 在公开仓库提交 `af95c31`（2026-12-05）被写入一个 UUID token，当时经官服只读 `GET /api/auth/me` 实测为账号 `an_w` 的有效官服 token；`pserver.password` 存有 vlab 本地密码。本次已将 HEAD 的 `screeps.sample.json` 全部改回占位符（`pserver.branch` 同步改为 `ts`，避免按模板执行 `push-pserver` 覆盖 vlab `main` 分支）。随后复查 `/api/auth/me` 返回 `unauthorized`，**确认该泄露 token 已被轮换作废**（git 历史 `af95c31` 中仅剩无效旧字符串，不再具备官服写权限；如需进一步擦除历史文本须用户确认后另行改写历史）。另外 vlab `screeps` 服务仅监听 VM 的 `127.0.0.1:21025`，其密码外部不可直连。
+
+### vlab 私服实跑验收（最终包，2026-12-22 晚）
+
+- 对象与隔离：全部测试只在 vlab 私服（`127.0.0.1:21025`）上进行，官服代码/分支零写入，私服服务未重启。`an_w` 运行最终 TS `0.78.811-ts`（分支 `ts`，单模块 `main`，SHA-256 `521854ba70121b57…` 与本地 `dist/main.js` 字节一致）；`an_js` 原先 `main` 分支还是旧 `0.78.806`，本次已备份旧包到本机 `/tmp/an_js-main-backup-before-0811.json` 后上传为 JS `b96cbbf`（`0.78.811`，85 模块，`main` 分支）。世界中另有其他会话/实验的 4 个 `active: true` Bot（`MichaelBot`/`EmmaBot`/`AliceBot`/`JackBot`，房在 W1/W9 角落），全程未动它们。
+- 干净同起点对齐方法（踩坑后修正）：runner 的 `user-vm.js` 常驻 isolate，`Memory` 解析缓存 `_parsed` 跨 tick 保留，**只在 `env` 里改 `memory:<uid>` 会被 VM 内旧 Memory 在 tick 末回写覆盖**。正确做法：`system.pauseSimulation()`（确认 `gameTime` 连续两次读取不再变化）→ 备份双方 Memory/对象/旗标到 VM `/tmp/backup-two-user-pre-align*…json`（并另存一份到本机 `/tmp`）→ 把 `W7N3` 对象克隆到 `W7N2`（新 24-hex `_id`，递归重映射对象引用、房名、user id；controller 保留 `W7N2` 原 `_id`）并写入重映射后的同一份 `Memory`（`cpuFeatures` 统一显式对象、删除 `codeHealth`/`cpuTelemetry`）→ 对齐 `rooms.invaderGoal`/`nextForceUpdateTime` 与 bucket → 清理双方待执行 intents 和 console 队列 → **同时把两边 `activeWorld` 的 `users.code.timestamp` 更新为新值**（触发 `codeTimestamp > vms.codeTimestamp` 销毁并重建 isolate）→ `finally` 中 `system.resumeSimulation()`。恢复后两边 `cpuTelemetry.startTick` 同为对齐 tick、`codeTime` 同步推进、`creeps` 与角色/任务分布一致。
+- RCL7 干净起点基线窗口（最终包，`1859389→1860382` 约 993 tick，62 个采样、按相同 `codeTime` 配对 51 组）：
+  - creep 数一致 **51/51（100%）**，角色分布一致 **51/51（100%）**；窗口末两边均为 `creeps=4`、角色 `{harvestEnergyKeeper:2, carrier:2}`、末位任务 `{harvestEnergyKeeper:2, idle:2}`（窗口中段末位任务分布一致率 58.8%，源于 LIFO 栈内瞬态任务进出时刻差，角色与总量始终一致）。
+  - 房间模块内存结构一致：`stationSources` 2、`stationLab` 10 键、`stationFactory` 存在、`stationMineral`（L，坐标 24,29 相同）、`stationCarry`/`stationUpgrade`/`structMap`/`workTileRoads` 规模一致。
+  - `cpuTelemetry` 窗口均值：**TS 5.4415 vs JS 5.6043** CPU/tick（首轮同起点窗口 `5.3728 vs 5.3241` 也接近）。两边 `bucket` 10000，全程 `errorCount=0`、`lastError=null`、`missingTaskHandlers={}`。
+- 外矿模块实跑窗口（`1860424→1861620` 约 1196 tick，77 个采样）：
+  - 用 `RoomPosition.createFlag` 在正东相邻无归属 2 矿无巢穴房分别插 `har_W8N3`（`W8N3`）和 `har_W8N2`（`W8N2`），均返回旗名并出现在 `Game.flags`。
+  - 两边都在目标房登记出 `stationSources` 且 **77/77 采样保持 2 个矿点**；两边都实际派出/执行了 `outerInvaderScout`、`reserver`、`harvestEnergyOuterKeeper`、`reserveOuterHar` 外矿任务；TS 侧窗口内还额外跑出 `outerHarvestEnergyCarrier`/`harvestEnergyOuterCarry`（目标房为两个不同自然房、路线与距离不完全相同，故外矿窗口不做逐 creep 严格相等断言，只验证端到端激活与零错误）。窗口 CPU 均值 TS 5.4583 vs JS 5.1276，双方 `errorCount=0`、`missingTaskHandlers={}`。
+  - 测试后已撤掉 `har_` 旗并清理目标房 Memory：复查双方 `Game.flags` 中 `har_` 旗残留均为 0，后续 `errorCount` 仍为 0。撤旗后短时窗口内 `roomsMem` 又出现外矿房键，是残留外矿 creep 仍在房内时 `ManagerRooms` 的正常房间内存重建（随后双方继续正常回收/运行，终态 `creeps` 均 9、`codeTime` 同步到 1861680）。
+- 私服真实游戏 VM 内 console 探针（HTTP `POST /api/user/console`；私服表达式有长度上限，超过报 `expression size is too large`，故每条本地先 `new vm.Script` 语法编译检查并限制 `<850` 字符）：
+  - `dash()` 与 `dash(room)` 返回 `["dashboard rendered","dashboard rendered: ROOM"]` 完全一致；`StationWork`/`StationCarry`/`StationSources`/`StationMineral` 体型输出完全一致；塔伤曲线、`crossRoomGetRangeTo`/`getDirectPos`/`nearPos`、`Utils.hashCode`/`rnd` 完全一致，`typeof Creep.prototype.registerStationBuild` 在游戏 VM 内实测为 `"function"`。
+  - `OuterInvaderPlan.choose` 6 组非空方案（`single-ranged-kiter`×3、`general-ranged-unboosted`×3，含 body、rounds、`chaseRanged`）在两边逐字节一致。
+  - 所有 `Memory.__ab*` 探针键已在两侧清理为 0；复查线上 `an_w` 包哈希仍与本地 `dist/main.js` 完全一致，双方 `errorCount=0`、`missingTaskHandlers={}`。

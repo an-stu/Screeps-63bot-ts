@@ -125,6 +125,7 @@ interface RoomPosition {
 
 /** creep 任务栈、通用动作与战斗估算（src/prototypes/creep.ts）。 */
 interface Creep {
+    registerStationBuild(): void;
     addTask(tasks: any | any[]): this;
     popTask(): this;
     execLastTask(): this;

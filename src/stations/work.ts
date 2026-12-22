@@ -5,6 +5,11 @@
  * strategy_lowLevel/strategy_highLevel 里。
  */
 
+/** 与 JS station_work 一致保留的历史空任务桩：buildConst 任务以 regFun 名调用。 */
+(Creep.prototype as any).registerStationBuild = function (this: any): void {
+    // 原版函数体也已注释为空实现，保留原型方法避免任务 regFun 找不到入口。
+};
+
 const pro = {
     /** 低配 worker 体型：按 [WORK,CARRY,MOVE,MOVE] 堆叠；双缺且 caseEnergyLess 时按当前可用能量算。 */
     getLowLevelWorkerBodyConfig(room: Room, caseEnergyLess = true): BodyPartConstant[] {

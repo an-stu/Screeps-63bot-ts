@@ -1,16 +1,17 @@
 {
   "name": "screeps-63bot-ts",
   "version": "3.0.0",
+  "private": true,
   "description": "Screeps-63bot 的 TypeScript 版本",
-  "main": "index.js",
-  "//": "If you add or change the names of destinations in screeps.json, make sure you update these scripts to reflect the changes",
+  "main": "dist/main.js",
+  "//": "部署目标在本地 gitignored 的 screeps.json 里配置，模板见 screeps.sample.json；新增/改名目标时同步修改此处脚本",
   "scripts": {
     "lint": "eslint \"src/**/*.ts\"",
     "build": "node scripts/gen-wasm-asset.cjs && rollup -c --environment DEST:local",
-    "push-main": "rollup -c --environment DEST:main",
-    "push-pserver": "rollup -c --environment DEST:pserver",
-    "push-season": "rollup -c --environment DEST:season",
-    "push-sim": "rollup -c --environment DEST:sim",
+    "push-main": "npm run build && node scripts/upload.cjs main",
+    "push-pserver": "npm run build && node scripts/upload.cjs pserver",
+    "push-season": "npm run build && node scripts/upload.cjs season",
+    "push-sim": "npm run build && node scripts/upload.cjs sim",
     "typecheck": "tsc --noEmit",
     "test": "npm run typecheck && npm run test-unit",
     "test-unit": "npm run build && npm run smoke",
@@ -22,18 +23,19 @@
     "smoke": "node scripts/smoke.cjs && node scripts/smoke.cjs shard2",
     "gen:wasm": "node scripts/gen-wasm-asset.cjs",
     "gen:chat": "node scripts/gen-chat-corpus.cjs",
-    "audit": "node scripts/audit-coverage.cjs && node scripts/audit-api.cjs"
+    "diff": "node scripts/diff-core.cjs",
+    "audit": "node scripts/audit-coverage.cjs && node scripts/audit-api.cjs && node scripts/diff-core.cjs"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/screepers/screeps-typescript-starter.git"
+    "url": "git+https://github.com/an-stu/Screeps-63bot-ts.git"
   },
   "author": "",
   "license": "Unlicense",
   "bugs": {
-    "url": "https://github.com/screepers/screeps-typescript-starter/issues"
+    "url": "https://github.com/an-stu/Screeps-63bot-ts/issues"
   },
-  "homepage": "https://github.com/screepers/screeps-typescript-starter#readme",
+  "homepage": "https://github.com/an-stu/Screeps-63bot-ts#readme",
   "devDependencies": {
     "@rollup/plugin-commonjs": "^20.0.0",
     "@rollup/plugin-node-resolve": "^13.0.4",

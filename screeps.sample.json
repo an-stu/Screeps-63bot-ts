@@ -1,14 +1,14 @@
 {
   "main": {
-    "token": "8c7ee1a2-adb1-4596-8b90-6506a44fde4d",
+    "token": "YOUR_TOKEN",
     "protocol": "https",
     "hostname": "screeps.com",
     "port": 443,
     "path": "/",
-    "branch": "main"
+    "branch": "ts"
   },
   "sim": {
-    "token": "8c7ee1a2-adb1-4596-8b90-6506a44fde4d",
+    "token": "YOUR_TOKEN",
     "protocol": "https",
     "hostname": "screeps.com",
     "port": 443,
@@ -21,15 +21,15 @@
     "hostname": "screeps.com",
     "port": 443,
     "path": "/season",
-    "branch": "main"
+    "branch": "ts"
   },
   "pserver": {
     "email": "an_w",
-    "password": "e243eb6833a57884334f",
+    "password": "YOUR_PASSWORD",
     "protocol": "http",
     "hostname": "127.0.0.1",
     "port": 21025,
     "path": "/",
-    "branch": "main"
+    "branch": "ts"
   }
 }

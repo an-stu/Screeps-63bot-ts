@@ -25,17 +25,17 @@ const pro: any = {
 
     /** 取房内塔伤图（房可见则按塔的实际状态刷新，不可见则用记忆里的塔列表）。 */
     getTowerDamageRoomArray(roomName: string): any {
-        if (pro._towerArr[roomName] && pro._towerArr[roomName + "_time"] === Game.time) {
-            return pro._towerArr[roomName];
+        if (towerArrCache[roomName] && towerArrCache[roomName + "_time"] === Game.time) {
+            return towerArrCache[roomName];
         } else if (Game.rooms[roomName]) {
-            pro._towerArr[roomName + "_time"] = Game.time;
+            towerArrCache[roomName + "_time"] = Game.time;
             const towers = Game.rooms[roomName].getStructures().filter((e: any) => e.structureType === STRUCTURE_TOWER);
             if (towers.length === 0) {
                 // 塔全灭后清掉记忆与缓存：否则旧 list 永不清洗，房间失明后寻路继续按
                 // 「满编塔」回避，直到 TTL 或新塔出现才恢复。
                 if (Memory.rooms[roomName]) delete Memory.rooms[roomName].tower;
-                delete pro._towerArr[roomName];
-                return pro._emptyRoomArray;
+                delete towerArrCache[roomName];
+                return emptyRoomArray;
             }
             const processed = towers.map((e: any) => {
                 const effect = WarDamageCal.towerMultiplier(e);
@@ -48,23 +48,23 @@ const pro: any = {
                 const ids = processed.map((e: any) => e.id + e.work + e.effect);
                 const oldIds = Memory.rooms[roomName].tower.list.map((e: any) => e.id + e.work + e.effect);
                 if (ids.length !== oldIds.length || oldIds.some((o: any) => !ids.includes(o))) {
-                    pro._towerArr[roomName] = pro.createTowerDamageMap(processed);
+                    towerArrCache[roomName] = pro.createTowerDamageMap(processed);
                 }
             }
             Memory.rooms[roomName].tower = {};
             Memory.rooms[roomName].tower.list = processed;
-            if (!pro._towerArr[roomName]) pro._towerArr[roomName] = pro.createTowerDamageMap(processed);
-            return pro._towerArr[roomName];
+            if (!towerArrCache[roomName]) towerArrCache[roomName] = pro.createTowerDamageMap(processed);
+            return towerArrCache[roomName];
         } else {
             Memory.rooms[roomName] = Memory.rooms[roomName] || {};
             if (Memory.rooms[roomName].tower && Memory.rooms[roomName].tower.list) {
                 // 房间不可见：用记忆里的塔列表重建（一次即可，之后走缓存）
-                if (!pro._towerArr[roomName]) {
-                    pro._towerArr[roomName] = pro.createTowerDamageMap(Memory.rooms[roomName].tower.list);
+                if (!towerArrCache[roomName]) {
+                    towerArrCache[roomName] = pro.createTowerDamageMap(Memory.rooms[roomName].tower.list);
                 }
-                return pro._towerArr[roomName];
+                return towerArrCache[roomName];
             }
-            return pro._emptyRoomArray; // 什么信息都没有默认返回空的
+            return emptyRoomArray; // 什么信息都没有默认返回空的
         }
     },
 
@@ -74,12 +74,12 @@ const pro: any = {
      */
     getPermitArea(roomName: string, isFourTeam?: boolean): any {
         const key = roomName + isFourTeam;
-        const cached = pro._permitArr[key];
-        if (cached && ((pro._permitArr[key + "_time"] + 17 > Game.time && Game.rooms[roomName]
-            && Game.rooms[roomName].find(FIND_RUINS).length) || pro._permitArr[key + "_time"] + 173 > Game.time)) {
+        const cached = permitArrCache[key];
+        if (cached && ((permitArrCache[key + "_time"] + 17 > Game.time && Game.rooms[roomName]
+            && Game.rooms[roomName].find(FIND_RUINS).length) || permitArrCache[key + "_time"] + 173 > Game.time)) {
             return cached;
         } else if (Game.rooms[roomName]) {
-            pro._permitArr[key + "_time"] = Game.time;
+            permitArrCache[key + "_time"] = Game.time;
             const arr = new RoomArray().init();
             const visited = new RoomArray();
             const queMin = new PriorityQueue(true);
@@ -128,20 +128,20 @@ const pro: any = {
                 if (!val) arr.set(x, y, -1);
             });
 
-            pro._permitArr[key] = arr;
-            return pro._permitArr[key];
+            permitArrCache[key] = arr;
+            return permitArrCache[key];
         }
-        return pro._permitArr[key] || pro._emptyRoomArray;
+        return permitArrCache[key] || emptyRoomArray;
     },
 
     /** rampart 距离场：从厚 rampart 出发做 BFS，得到每格到最近墙的距离。 */
     getRampartArea(roomName: string): any {
-        const cached = pro._rampartArr[roomName];
-        if (cached && ((pro._rampartArr[roomName + "_time"] + 17 > Game.time && Game.rooms[roomName]
-            && Game.rooms[roomName].find(FIND_RUINS).length) || pro._rampartArr[roomName + "_time"] + 173 > Game.time)) {
+        const cached = rampartArrCache[roomName];
+        if (cached && ((rampartArrCache[roomName + "_time"] + 17 > Game.time && Game.rooms[roomName]
+            && Game.rooms[roomName].find(FIND_RUINS).length) || rampartArrCache[roomName + "_time"] + 173 > Game.time)) {
             return cached;
         } else if (Game.rooms[roomName]) {
-            pro._rampartArr[roomName + "_time"] = Game.time;
+            rampartArrCache[roomName + "_time"] = Game.time;
             const arr = new RoomArray().init();
             const visited = new RoomArray();
             const queMin = new PriorityQueue(true);
@@ -174,21 +174,21 @@ const pro: any = {
                 if (!val) arr.set(x, y, -1);
             });
 
-            pro._rampartArr[roomName] = arr;
-            return pro._rampartArr[roomName];
+            rampartArrCache[roomName] = arr;
+            return rampartArrCache[roomName];
         }
-        return pro._rampartArr[roomName] || pro._emptyRoomArray;
+        return rampartArrCache[roomName] || emptyRoomArray;
     },
 
     /** 房内全部建筑（按 tick 缓存，只保留战斗需要的字段）。 */
     getRoomStructures(roomName: string): any[] {
         const room = Game.rooms[roomName];
-        if (room && pro._structsTime[roomName] !== Game.time) {
-            pro._structsTime[roomName] = Game.time;
-            pro._structs[roomName] = room.getStructures().map((e: any) =>
+        if (room && structsTimeCache[roomName] !== Game.time) {
+            structsTimeCache[roomName] = Game.time;
+            structsCache[roomName] = room.getStructures().map((e: any) =>
                 ({ pos: e.pos, my: e.my, owner: e.owner, structureType: e.structureType, hits: e.hits }));
         }
-        return pro._structs[roomName] || [];
+        return structsCache[roomName] || [];
     },
 
     /**
@@ -264,29 +264,29 @@ const pro: any = {
                 if (!e.my) {
                     const { melee: atk, ranged: ra } = WarDamageCal.power(e);
                     if (atk + ra > 0 && !inited) {
-                        pro._tmpRoomArray.init();
+                        tmpRoomArray.init();
                         inited = true;
                     }
                     if (atk > 0) {
-                        pro._tmpRoomArray.forNear((x: number, y: number, val: any) => {
-                            pro._tmpRoomArray.set(x, y, val + atk);
+                        tmpRoomArray.forNear((x: number, y: number, val: any) => {
+                            tmpRoomArray.set(x, y, val + atk);
                         }, e.pos.x, e.pos.y, 1 + damageRangePlus);
                     }
                     if (ra > 0) {
-                        pro._tmpRoomArray.forNear((x: number, y: number, val: any) => {
-                            pro._tmpRoomArray.set(x, y, val + ra);
+                        tmpRoomArray.forNear((x: number, y: number, val: any) => {
+                            tmpRoomArray.set(x, y, val + ra);
                         }, e.pos.x, e.pos.y, 4 + damageRangePlus);
                     }
                     if (ra > 0) {
-                        pro._tmpRoomArray.forNear((x: number, y: number, val: any) => {
-                            pro._tmpRoomArray.set(x, y, val + 1.8 * ra);
+                        tmpRoomArray.forNear((x: number, y: number, val: any) => {
+                            tmpRoomArray.set(x, y, val + 1.8 * ra);
                         }, e.pos.x, e.pos.y, 1 + damageRangePlus);
                     }
                 }
             });
         }
         if (inited) {
-            pro._tmpRoomArray.forEach((x: number, y: number, val: any) => {
+            tmpRoomArray.forEach((x: number, y: number, val: any) => {
                 const damage = (towerDamage ? towerDamage.get(x, y) : 0) + val;
                 if (damage > damageLimit && cm.get(x, y) < 254) cm.set(x, y, 254);
             });
@@ -295,7 +295,7 @@ const pro: any = {
         if (avoidObjects) {
             avoidObjects.forEach((e: any) => {
                 if (e.pos.roomName === roomName) {
-                    pro._tmpRoomArray.forNear((x: number, y: number) => {
+                    tmpRoomArray.forNear((x: number, y: number) => {
                         if (cm.get(x, y) < 254) cm.set(x, y, 254);
                     }, e.pos.x, e.pos.y, e.range);
                 }
@@ -316,14 +316,14 @@ const pro: any = {
     },
 };
 
-// 模块级缓存容器与共享只读实例（不能修改）
-pro._towerArr = {} as any;
-pro._permitArr = {} as any;
-pro._rampartArr = {} as any;
-pro._structs = {} as any;
-pro._structsTime = {} as any;
-pro._emptyRoomArray = new RoomArray().init();
-pro._tmpRoomArray = new RoomArray();
+// 模块级缓存容器与共享空实例（只在本文件内使用，不挂到 global.WarCache；共享实例不可修改）
+const towerArrCache: { [key: string]: any } = {};
+const permitArrCache: { [key: string]: any } = {};
+const rampartArrCache: { [key: string]: any } = {};
+const structsCache: { [key: string]: any[] } = {};
+const structsTimeCache: { [key: string]: number } = {};
+const emptyRoomArray = new RoomArray().init();
+const tmpRoomArray = new RoomArray();
 
 global.WarCache = pro;
 
