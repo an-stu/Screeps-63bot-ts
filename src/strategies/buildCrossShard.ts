@@ -146,7 +146,7 @@ const pro: any = {
      * 合法返回配置对象，否则返回 false。
      */
     start(roomName: string, options?: any): any {
-        if (!validRoomName(roomName)) return false;
+        if (!validRoomName(roomName) || Memory.rooms?.[roomName]?.stopCrossShardAid) return false;
         options = options || {};
         if (options.originShard !== undefined && !validShardName(options.originShard)) return false;
         if (options.spawnRoom !== undefined && !validRoomName(options.spawnRoom)) return false;
@@ -218,7 +218,7 @@ const pro: any = {
         const builds = ensureBuildMap();
         Object.keys(builds).forEach((roomName: string) => {
             const cfg = builds[roomName];
-            if (!cfg || cfg.roomName !== roomName) return;
+            if (!cfg || cfg.roomName !== roomName || Memory.rooms?.[roomName]?.stopCrossShardAid) return;
             pro.execRoom(cfg);
         });
         pro.recoverBootstrapConfigs(builds);
@@ -235,7 +235,7 @@ const pro: any = {
     recoverBootstrapConfigs(builds: any): void {
         Object.keys(Game.rooms || {}).forEach((roomName: string) => {
             const room = Game.rooms[roomName] as any;
-            if (!room || !room.my || !room.controller) return;
+            if (!room || !room.my || !room.controller || room.memory?.stopCrossShardAid) return;
             const spawnless = !room.find(FIND_MY_SPAWNS).length;
             if (!spawnless) {
                 if ((room.controller.level || 0) >= 3) return;
@@ -263,13 +263,47 @@ const pro: any = {
         }
         if (Game.shard.name !== cfg.originShard) return false;
         const report = cfg.remote; const age = now() - report?.observedAt;
-        if (!(age >= 0 && age <= 150000) || report.aidReady !== true
+        if (!(age >= 0 && age <= 150000) || report.routeBlocked || report.flagConflict || report.aidReady !== true
             || !Number.isInteger(report.aidWave) || !Array.isArray(report.members)) return false;
         const posted = report.members.filter((m: any) => m[4] === report.aidWave && m[3] === true && m[2] > 60);
         const count = report.aidSize;
         return (count === 2 || count === 4) && posted.length === count
             && new Set(posted.map((m: any) => m[1])).size === count
             && Array.from({ length: count }, (_: any, i: number) => i).every((i: number) => posted.some((m: any) => m[0] === i));
+    },
+
+    // 常驻驻守模式下绝不授权单人上路：即使目标房在 worker 孵出后、
+    // 抵达虫洞前完成了重建也一样。
+    needsPairEscort(cfg: any): any {
+        return cfg?.singleSquad && cfg.originShard === Game.shard.name
+            && (cfg.remote?.formation === "A1H1" || cfg.formation === "A1H1");
+    },
+
+    escortSource(cfg: any): any {
+        const r = cfg?.remote;
+        return cfg?.active && cfg.singleSquad && cfg.originShard === Game.shard.name && r?.escort && !r.safeMode
+            && r.open && !r.flagConflict && r.formation === "A1H1" && cfg.formation === "A1H1"
+            && now() - r.observedAt >= 0 && now() - r.observedAt <= 150000;
+    },
+
+    // 护送放行比 aidReady 更窄：只适用于名单内按顺序的指定 worker，
+    // 且两名守卫都已落地、走同一虫洞。
+    reliefPortal(creep: any, portal: any): boolean {
+        const name = creep.memory.crossShardBuildRoom || creep.memory.roomName;
+        const cfg = Memory.crossShardGarrisons?.[name];
+        const release = cfg?.portalCrew;
+        if (!pro.needsPairEscort(cfg) && !cfg?.remote?.escort && !release?.manifest?.workers.includes(creep.name))
+            return pro.reliefReady(name);
+        if (!cfg?.remote?.escort) return false;
+        const names = release?.manifest?.workers;
+        const slot = names?.indexOf(creep.name) ?? -1;
+        const p = cfg.path?.path?.[0];
+        const age = now() - release?.observedAt;
+        return !!(pro.escortSource(cfg) && release?.wave === cfg.wave && release.accepting
+            && age >= 0 && age <= 45000 && slot >= 0 && !names.slice(0, slot).some((n: any) => Game.creeps[n])
+            && release.names.every((n: any) => !Game.creeps[n]) && portal.pos.roomName === p?.roomName
+            && portal.pos.x === p.x && portal.pos.y === p.y && portal.destination.shard === cfg.targetShard
+            && portal.destination.room === cfg.landingRoute?.[0]);
     },
 
     isRelief(creep: any): boolean {
@@ -282,16 +316,76 @@ const pro: any = {
             || m.tasks?.some((t: any) => t.waitForKeeperPost || t.requireKeeperPost));
     },
 
-    // Runs before alarm-driven movement and before the top task, including
-    // waypoints on existing builders. Inside the room, keep safe work enabled.
+    // 先于告警移动与栈顶任务（包括已有援建爬的路点任务）执行；
+    // 在目标房内时仍允许安全施工。
     holdRelief(creep: any): boolean {
         if (!pro.isRelief(creep)) return false;
         const name = creep.memory.crossShardBuildRoom || creep.memory.roomName;
         const cfg = Memory.crossShardGarrisons?.[name];
-        if (Game.shard.name === cfg?.targetShard && creep.pos.roomName === name) return false;
-        // A maintenance worker may approach the source portal but never
-        // enter it before the destination confirms an intact, safe post.
+        if (Game.shard.name === cfg?.targetShard && creep.pos.roomName === name) {
+            const p = creep.pos;
+            return !!(cfg.escort?.workers.includes(creep.name) && cfg.escort.guards.every((n: any) => Game.creeps[n])
+                && Game.time - cfg.escort.start <= 300 && Math.min(p.x, p.y, 49 - p.x, 49 - p.y) < 2);
+        }
+        if (Game.shard.name === cfg?.targetShard && cfg.escort?.workers.includes(creep.name)
+            && Game.time - cfg.escort.start <= 300 && cfg.escort.guards.every((n: any) => Game.creeps[n])) return true;
+        // 在按缓存驻守报告判断前先看实际过境房：援建爬进入营地房后要沿同一
+        // 出口退回，不能按常规暂停过境的逻辑继续往内走。
+        if (Game.shard.name === cfg?.targetShard && cfg.singleSquad && cfg.active) {
+            const route = cfg.landingRoute;
+            const index = route?.indexOf(creep.pos.roomName) ?? -1;
+            if (index >= 0 && index < route.length - 1) {
+                const here = Game.rooms[route[index]];
+                const next = Game.rooms[route[index + 1]];
+                if (armedHostiles(here)?.length) {
+                    const prev = route[index - 1];
+                    if (prev && (!Game.rooms[prev] || armedHostiles(Game.rooms[prev])?.length === 0)) {
+                        const dir = Game.map.findExit(here.name, prev);
+                        const exit = dir > 0 && creep.pos.findClosestByRange(dir);
+                        if (exit && creep.pos.getRangeTo(exit) === 0) creep.move(dir);
+                        else if (exit) creep.moveTo(exit, { range: 0, maxRooms: 1, reusePath: 0 });
+                    }
+                    return true;
+                }
+                if (index + 1 < route.length - 1 && (!next || armedHostiles(next)?.length !== 0)) {
+                    if (creep.pos.isBorder?.()) {
+                        const inside = creep.pos.nearPos(1).find((p: any) => !p.isBorder() && p.walkable(true));
+                        if (inside) creep.move(creep.pos.getDirectionTo(inside));
+                    }
+                    return true;
+                }
+            }
+        }
+        // 维护 worker 可以靠近源侧虫洞，但在目标房确认驻守完好安全前绝不进入。
         const hop = creep.lastTask?.();
+        if (pro.needsPairEscort(cfg) && !cfg.remote?.escort) {
+            const r = cfg.remote;
+            // 明确的新鲜全清报告且无剩余操作时，只取消源侧 worker；
+            // 临时关闭与过期报告继续等待。
+            if (r?.aidComplete && r.escort === false && r.formation === "A1H1" && r.open && !r.safeMode
+                && !r.preserve && !r.rebuild && !r.aidPending && pro.reliefReady(name)
+                && Game.rooms[cfg.spawnRoom]?.controller?.my) {
+                creep.memory.roomName = cfg.spawnRoom;
+                creep.memory.role = "worker";
+                delete creep.memory.crossShardBuildRoom;
+                delete creep.memory.crossShardBuildSlotId;
+                creep.memory.tasks = [{ taskName: "recycleCreep" }];
+                return false;
+            }
+            return true;
+        }
+        if (cfg?.remote?.escort && Game.shard.name === cfg.originShard) {
+            const p = cfg.path?.path?.[0];
+            const way = hop?.path?.[0];
+            if (!pro.escortSource(cfg) || !p || hop?.taskName !== "moveCrossShardByPath" || hop.path?.length !== 1
+                || way.roomName !== p.roomName || way.x !== p.x || way.y !== p.y) return true;
+            if (creep.pos.roomName === p.roomName && creep.pos.getRangeTo(p.x, p.y) <= 5) {
+                const order = cfg.portalCrew?.manifest?.workers;
+                const slot = order?.indexOf(creep.name) ?? -1;
+                if (slot < 0 || !cfg.portalCrew.accepting || order.slice(0, slot).some((n: any) => Game.creeps[n])) return true;
+            }
+            return false;
+        }
         if (Game.shard.name === cfg?.originShard && cfg.remote?.open && !cfg.remote.flagConflict
             && !cfg.remote.routeBlocked && now() - cfg.remote.observedAt >= 0 && now() - cfg.remote.observedAt <= 150000
             && hop?.taskName === "moveCrossShardByPath" && hop.path?.length === 1
@@ -311,10 +405,47 @@ const pro: any = {
         return false;
     },
 
+    // 恢复房的可选下限：保持一只载货 worker 值班直到回到高水位；
+    // 只有逼近下限时才多叫 worker。
+    reserveDue(room: any): boolean {
+        const buffer = room.memory?.downgradeReserveTicks;
+        const ctrl = room.controller;
+        if (!(buffer > 0) || !room.my || !ctrl?.ticksToDowngrade) return false;
+        const full = controllerDowngradeLimit(ctrl.level);
+        if (!full) return false;
+        const margin = ctrl.ticksToDowngrade - full * DOWNGRADE_UPGRADE_RATIO;
+        if (margin >= Math.min(buffer * 2, full / 4 - 100)) delete room.memory.restoringDowngrade;
+        else if (margin <= buffer) room.memory.restoringDowngrade = true;
+        return room.memory.restoringDowngrade === true;
+    },
+
+    reserveUpgrade(creep: any): boolean {
+        const room = creep.room;
+        const ctrl = room.controller;
+        if (!pro.reserveDue(room) || ctrl.upgradeBlocked || !creep.store[RESOURCE_ENERGY] || (creep.getActiveBodyparts && !creep.getActiveBodyparts(WORK))) return false;
+        const margin = ctrl.ticksToDowngrade - controllerDowngradeLimit(ctrl.level) * DOWNGRADE_UPGRADE_RATIO;
+        if (margin > 250) {
+            if (room._reservePickerTick !== Game.time) {
+                room._reservePickerTick = Game.time;
+                const candidates = room.find(FIND_MY_CREEPS).filter((c: any) => !c.spawning && c.memory?.roomName === room.name
+                    && ["worker", "crossShardBuilder"].includes(c.memory.role) && c.store[RESOURCE_ENERGY]
+                    && (!c.getActiveBodyparts || c.getActiveBodyparts(WORK) > 0)
+                    && c.ticksToLive > c.pos.getRangeTo(ctrl) + 3);
+                candidates.sort((a: any, b: any) => a.pos.getRangeTo(ctrl) - b.pos.getRangeTo(ctrl)
+                    || b.store[RESOURCE_ENERGY] - a.store[RESOURCE_ENERGY]);
+                room._reservePicker = candidates[0]?.name || creep.name;
+            }
+            if (room._reservePicker !== creep.name) return false;
+        }
+        if (creep.upgradeController(ctrl) === ERR_NOT_IN_RANGE)
+            creep.moveTo(ctrl, { range: 3, maxRooms: 1, reusePath: 5 });
+        return true;
+    },
+
     /** 目标房本地采运施工是否已能独立运转（灾后援建转本地接管的门槛）。 */
     localEconomyReady(room: any): boolean {
         if (room.energyCapacityAvailable < 800 || room.energyAvailable < 200 || !room.creeps
-            || controllerUpgradeDue(room.controller, room.controller.level) || armedHostiles(room)?.length) return false;
+            || pro.reserveDue(room) || controllerUpgradeDue(room.controller, room.controller.level) || armedHostiles(room)?.length) return false;
         const local = (role: string, part: any): boolean =>
             room.creeps(role).some((c: any) => !c.spawning && c.pos.roomName === room.name
                 && c.ticksToLive > 150 && c.getActiveBodyparts(part) > 0 && c.getActiveBodyparts(MOVE) > 0);
@@ -465,7 +596,10 @@ const pro: any = {
                 cfg.pending.splice(index, 1);
             }
         }
-        const workers = pro.countLocalBuilders(cfg.roomName, BUILDER_REPLACEMENT_LEAD_TICKS);
+        // 在下一波守卫出发前先请求替补 worker，即使 spawn 串行也能及时走到虫洞。
+        const convoy = guard?.singleSquad && guard.audit?.formation === "A1H1" && !preserve;
+        const lead = convoy ? Math.max(BUILDER_REPLACEMENT_LEAD_TICKS, 650) : BUILDER_REPLACEMENT_LEAD_TICKS;
+        const workers = pro.countLocalBuilders(cfg.roomName, lead);
         const want = preserve ? 1 : normalizeBuilderCount(cfg.builders, DEFAULT_BUILDER_COUNT);
         if (workers + cfg.pending.length >= want) {
             pro.recordOperation(cfg, "BUILDERS_IN_FLIGHT", {
@@ -597,14 +731,15 @@ const pro: any = {
             return pro.sendExpiredReceipt(data);
         }
         const guard = Memory.crossShardGarrisons?.[data.targetRoomName];
-        // Stage one maintenance worker at home while combat is in progress.
-        // holdRelief and the portal check still require an actual safe post.
+        // 战斗进行中先在主房备一只维护 worker；维护路线过洞前同样要求安全驻守。
         const preserve = Number.isInteger(data.tasks[0]?.preserveUntil) && guard?.remote?.preserve === true
             && guard.active && guard.originShard === Game.shard.name && guard.targetShard === data.targetShard
-            && guard.remote.open && !guard.remote.flagConflict
-            && now() - guard.remote.observedAt >= 0 && now() - guard.remote.observedAt <= 150000;
+            && guard.remote.open && now() - guard.remote.observedAt >= 0 && now() - guard.remote.observedAt <= 150000;
         if (Number.isInteger(data.tasks[0]?.preserveUntil) && !preserve) return false;
         const report = guard?.remote;
+        // 排队请求可能比行动活得久：正常备料排在下一对之前，
+        // 但过期的请求不能再孵爬。
+        if (pro.needsPairEscort(guard) && (guard.remote?.aidComplete || !pro.escortSource(guard))) return false;
         // 四人驻守全部出 spawn 后，源片才允许提前孵化灾后援建。
         const stage = data.tasks[0]?.rebuild && guard?.active && guard.singleSquad
             && guard.originShard === Game.shard.name && guard.targetShard === data.targetShard
@@ -615,7 +750,14 @@ const pro: any = {
                 return (c?.ticksToLive ?? 0) > 500 && t?.taskName === "crossShardGarrison" && t.gateColumn
                     && t.roomName === data.targetRoomName && t.wave === guard.wave && t.slot === slot;
             });
-        if (!preserve && !stage && (guard?.singleSquad || guard?.keeper || guard?.remote?.aidWave || data.tasks.some((t: any) => t.requireKeeperPost))
+        const escort = pro.escortSource(guard) && guard.targetShard === data.targetShard
+            && guard.wave && [0, 1].every((slot: number) => {
+                const c = Game.creeps[guard.roster?.[slot]?.name];
+                const t = c?.memory?.tasks?.find((t: any) => t.taskName === "crossShardGarrison");
+                return t?.roomName === data.targetRoomName && t.wave === guard.wave && t.slot === slot
+                    && t.formation === "A1H1" && !t.portalReleased;
+            });
+        if (!preserve && !stage && !escort && (guard?.singleSquad || guard?.keeper || guard?.remote?.aidWave || data.tasks.some((t: any) => t.requireKeeperPost))
             && (guard?.targetShard !== data.targetShard || !pro.reliefReady(data.targetRoomName))) return false;
         const room: any = Game.rooms[data.spawnRoom];
         if (!room || room.name !== data.spawnRoom || !room.my || !room.find(FIND_MY_SPAWNS).length) return false;
@@ -964,6 +1106,7 @@ Creep.prototype.buildCrossShardRoom = function (this: any): void {
         this.goTo(new RoomPosition(25, 25, roomName));
         return;
     }
+    if (room.memory?.downgradeReserveTicks && pro.reserveUpgrade(this)) return;
     const spawns = room.find(FIND_MY_SPAWNS);
     const level = room.controller ? (room.controller.level || 0) : 0;
     const requireKeeperPost = Memory.crossShardBuilds?.[roomName]?.requireKeeperPost === true;
@@ -993,7 +1136,17 @@ Creep.prototype.buildCrossShardRoom = function (this: any): void {
     if (!buildSite) {
         buildSite = spawns.length
             ? sites.slice().sort((left: any, right: any) => buildPriority(left) - buildPriority(right) || byRange(left, right))[0]
-            : spawnSite;
+            : sites.find((s: any) => s.structureType === "tower") || spawnSite;
+        // 一颗在途核弹可能覆盖所有计划中的 spawn 地块：没有安全 spawn 工地时，
+        // 先建其它安全设施。
+        if (!buildSite && !spawns.length && rawSites.some((s: any) => s.structureType === STRUCTURE_SPAWN)) {
+            const order = [STRUCTURE_EXTENSION, STRUCTURE_TERMINAL, STRUCTURE_STORAGE];
+            for (const type of order) {
+                buildSite = sites.filter((s: any) => s.structureType === type).sort((a: any, b: any) =>
+                    b.progress - a.progress || byRange(a, b))[0];
+                if (buildSite) break;
+            }
+        }
     }
     const controller = room.controller;
     const controllerUrgent = controllerUpgradeDue(controller, level);
@@ -1021,6 +1174,29 @@ Creep.prototype.buildCrossShardRoom = function (this: any): void {
         return;
     }
     if (energy > 0) {
+        // 新塔在普通 hive 物流建立前需要先备射击用能。
+        if (!spawns.length || !room.storage) {
+            const tower = room.tower?.find((t: any) => t.my !== false && t.isActive?.() !== false
+                && !(room.used?.[t.id] > 0) && (room.memory?.towerRefillAt != null && global.StationTower?.needsRefill
+                    ? StationTower.needsRefill(room, t) : (t.store?.[RESOURCE_ENERGY] || 0) < (room.memory?.disableTowerRepair === true
+                    ? (t.store?.getCapacity?.(RESOURCE_ENERGY) || 1000) : 300)) && !t._reliefDelivery);
+            if (tower) {
+                tower._reliefDelivery = true;
+                if (this.transfer(tower, RESOURCE_ENERGY) === ERR_NOT_IN_RANGE) builderStep(this, tower, 1, task);
+                return;
+            }
+        }
+        // 一只快递爬先恢复本地 spawn 产能；其余援建爬继续建 extension，
+        // 不全都去填同一个 spawn。
+        if (requireKeeperPost && spawns.length && !room.storage && room.energyAvailable < 300
+            && !room._bootstrapDelivery && !room.creeps?.("worker", false)?.some((c: any) => c.spawning || c.ticksToLive > 75)) {
+            const spawn = spawns.find((s: any) => s.store?.getFreeCapacity(RESOURCE_ENERGY) > 0);
+            if (spawn) {
+                room._bootstrapDelivery = true;
+                if (this.transfer(spawn, RESOURCE_ENERGY) === ERR_NOT_IN_RANGE) builderStep(this, spawn, 1, task);
+                return;
+            }
+        }
         if (recovery) {
             delete task.sourceId;
             if (this.build(recovery) === ERR_NOT_IN_RANGE) builderStep(this, recovery, 3, task);

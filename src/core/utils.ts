@@ -59,7 +59,7 @@ const UtilsApi = {
     },
 
     /**
-     * 只有贴着能量源（曼哈顿距离 1）的 container 才是 keeper 工作位，
+     * 只有与能量源相邻（周围一格，切比雪夫距离 1）的 container 才是 keeper 工作位，
      * 不是蓝图里所有 container。返回 tile 编号集合（y*50+x）。
      */
     sourceContainerTiles(containers: any[], sources: any[]): Set<number> {
@@ -139,6 +139,25 @@ const UtilsApi = {
         return (seed * 9301 + 49297) % 233280;
     },
 
+    /**
+     * Terminal Node 连通性（2026-12-16 游戏更新）：非相邻房的 terminal.send /
+     * Game.market.deal 需要一条活跃节点链，断了引擎返回 ERR_NO_PATH。
+     * 连通性整 tick 固定，按房间对缓存；没有该 API 的旧引擎/私服视为全连通。
+     */
+    terminalLinked(roomName1: any, roomName2: any): boolean {
+        if (typeof Game === "undefined" || !Game.map
+            || typeof (Game.map as any).hasTerminalConnection !== "function") return true;
+        if (!roomName1 || !roomName2) return false;
+        const gameAny = Game as any;
+        if (!gameAny._terminalLinkedCache || gameAny._terminalLinkedCache.tick !== Game.time)
+            gameAny._terminalLinkedCache = { tick: Game.time, pairs: {} };
+        const pairs = gameAny._terminalLinkedCache.pairs;
+        const key = roomName1 < roomName2 ? roomName1 + ">" + roomName2 : roomName2 + ">" + roomName1;
+        let linked = pairs[key];
+        if (linked === undefined) linked = pairs[key] = (Game.map as any).hasTerminalConnection(roomName1, roomName2);
+        return linked;
+    },
+
     /** 取 [start,end) 的随机整数；只传一个参数时视为 [0,start)。 */
     randomInt(start: number, end?: number): number {
         if (end === undefined) {
@@ -164,6 +183,3 @@ global.Utils = UtilsApi;
 global.clog = clog;
 global.log = log;
 global.randomId = randomId;
-
-export { UtilsApi };
-export type { XY };

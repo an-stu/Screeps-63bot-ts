@@ -10,9 +10,9 @@ import { sourceMethods7 } from "./sources_pro7";
 /**
  * 外矿站（原 modules/station_sources.js，global.StationSources）。
  *
- * 这个模块是外矿/主房矿点体系的核心（7294 行），按「常量 → 采集任务 → 外矿
- * 调度 → update/exec」分多轮移植。本段先落全部调参常量（注释原样保留，它们是
- * 现场调参依据），后续分片追加 Creep 任务与 pro 主流程，全部完成前不挂载。
+ * 本文件：外矿/主房矿点调参常量、Creep.prototype 采集与外矿任务方法、srcConst
+ * 常量表与全局挂载；原 pro 对象的方法按 sources_pro1~7 分文件实现，经共享对象
+ * sourcesPro 挂到 global.StationSources。
  */
 
 
@@ -26,6 +26,8 @@ import { sourceMethods7 } from "./sources_pro7";
  */
 const OUTER_DEFENSE_REPLACE_TTL = 250;
 const OUTER_DEFENSE_TARGET_CNT = 2;
+/** 中九房守军最低满编容量：22A/3H/25M 实际造价 3760，按 4200 预算门槛（RCL7 容量 5600 起）。 */
+const OUTER_KEEPER_DEFENSE_CAPACITY = 4200;
 /**
  * 防守爬生成耗时（tick）：50 部件 × 3。
  * 接替兵的提前量至少要覆盖它 + 行军时间，见 outerDefenseReplaceLead。
@@ -47,7 +49,9 @@ const OUTER_DEFENSE_REPLACE_OVERLAP = 100;
 /** 拿不到路线缓存时的行军时间保守估计（tick） */
 const OUTER_DEFENSE_TRAVEL_FALLBACK = 150;
 /** keeper 撤离触发距离：敌对爬进入该半径且无防守爬接战就撤（Overmind flee 语义） */
-const OUTER_KEEPER_FLEE_RANGE = 6;
+const OUTER_KEEPER_FLEE_RANGE = 4;
+/** 已进入撤离状态后的脱离距离：Keeper 射程 3，留足余量并不因边界抖动立刻回矿。 */
+const OUTER_KEEPER_FLEE_LATCH_RANGE = 6;
 /**
  * 外矿撤退政策（用户 2026-11-26 / 2026-11-29）：
  *  · 任何 Invader 在场 ⇒ 所有采运爬撤到矿区房外等待，defenser 留场清理；
@@ -84,12 +88,13 @@ const OUTER_DEFENDER_IDLE_RECYCLE = 300;
  * 结果**外矿路线会特意从主房 keeper 的岗位上穿过去** —— 实测 W33N55 的路线压在
  * (3,24) 上，而主房 keeper 正是站在那儿挖 (4,25) 的。两者互相挤占，影响正常挖矿。
  *
- * 取 40：比空地、沼泽和已修道路都高，鼓励远程路线绕开；仍是软代价，
- * 必要时能穿过，绝不封死自己的必经起点。
+ * 容器工作格取 40（OUTER_ROAD_SOURCE_CONTAINER_COST）：比空地、沼泽和已修道路都高，
+ * 鼓励远程路线绕开；仍是软代价，必要时能穿过，绝不封死自己的必经起点。
  *
  * ⚠️ 只保护容器格本身（2026-11-18 用户定案）：原来的「矿点 3×3 整圈」会让路线
  * 无谓绕路（E41S29 的 road 全被抬到 8）。keeper 的工位是容器格，其余邻格不必让。
  */
+/** 动态 upgrader 站位轻惩罚，不覆盖容器格上的高代价（见 outerRoadRoomCallback）。 */
 const OUTER_ROAD_WORK_TILE_COST = 8;
 const OUTER_ROAD_SOURCE_CONTAINER_COST = 40;
 /**
@@ -202,13 +207,6 @@ const HOME_MINING_PAUSE_ENERGY = 200000;
 const OUTER_DEFENSE_LAIR_CYCLE = 300;
 const OUTER_DEFENSE_MIN_DWELL = 60;
 const OUTER_DEFENSE_MAX_DWELL = 240;
-/**
- * 道路未完工时，至少保持几只带 WORK 的 carrier 在铺路。
- *
- * 别调太高：外矿路线是单格宽的单行道，去程（keeper）和回程（carrier）共用，
- * 爬一多就互相堵死（W33N55 实测 13 只挤在 12×7 的范围里，19 tick 只挪 1~3 格）。
- * 2 只是「修路能并行 + 不至于把路堵死」的折中，路修完后这里自然不再补。
- */
 /** 每轮每个矿点最多立多少个外矿道路工地（避免一个 tick 里 createConstructionSite 刷爆 CPU） */
 const OUTER_ROAD_SITE_BATCH = 20;
 /** 两次铺路间隔（tick）。铺路是幂等的，只是别每 tick 都全路线扫一遍 */
@@ -361,19 +359,6 @@ const OUTER_REBIND_COOLDOWN = 400;
 const SOURCE_REGEN_TICKS = 300;
 
 
-/**
- * 主流程在片段 1/2 与后续分段里；这里只放主文件自己负责的成员与临时占位，
- * 片段加载后会被真实实现覆盖。
- */
-Object.assign(pro, {
-    stationName: "stationSources",
-    /** 外矿路线（片段 2 提供真实实现，占位仅防早期调用崩）。 */
-    getOuterRoadPath(data: any): any {
-        void data;
-        return undefined;
-    },
-});
-
 /** 登记采集爬（只在实际内容变化时写回 Memory，避免每 tick 序列化抖动）。 */
 Creep.prototype.registerStationSources = function (this: any): void {
     const head = this.headTask();
@@ -464,12 +449,7 @@ Creep.prototype.concatStationSources = function (this: any): void {
 
 /**
  * 外矿能量 keeper：去程沿缓存路行军，到岗后站容器上挖矿。
- *
- * 撤离采用 Overmind 式（miner.flee + dropEnergy 的等价实现）：keeper 的命比
- * 一包能量值钱 —— 敌对爬逼近 OUTER_KEEPER_FLEE_RANGE 且本房防守爬没有在
- * OUTER_DEFENSE_GUARD_RADIUS 内接战时，朝主房方向撤并丢掉身上能量减重。
- * 撤离方向 4 tick 复用一次：per-tick 的 flee PathFinder 实测把交战期 CPU 拉到
- * 13.72/tick，keeper 十几只同时算会直接打爆 tick。
+ * 撤离由 execLastTask 在任务派发前统一执行（outerHostileSafetyFlee）。
  */
 Creep.prototype.harvestEnergyOuterKeeper = function (this: any): void {
     const task = this.headTask();
@@ -485,30 +465,21 @@ Creep.prototype.harvestEnergyOuterKeeper = function (this: any): void {
             && !pro.outerTransitHold(this, task.roomName)) this.goTo(task);
         return;
     }
-    const hunter = this.pos.findInRange(FIND_HOSTILE_CREEPS, OUTER_KEEPER_FLEE_RANGE)
-        .find(pro.outerHostileIsThreat);
-    if (hunter && !pro.defenseAllies(this.room).some((c: any) =>
-        c.memory.role === "outerHarvestDefenser" && c.pos.getRangeTo(hunter.pos) <= OUTER_DEFENSE_GUARD_RADIUS)) {
-        let fs = this.memory.fleeStep;
-        if (!fs || Game.time - fs.t >= 4 || (this.pos.x === fs.x && this.pos.y === fs.y)) {
-            const step = PathFinder.search(this.pos, { pos: hunter.pos, range: OUTER_KEEPER_FLEE_RANGE + 4 },
-                { flee: true, maxRooms: 1 }).path[0];
-            if (step) {
-                fs = this.memory.fleeStep = { x: step.x, y: step.y, t: Game.time };
-            } else {
-                delete this.memory.fleeStep;
-                fs = null;
-            }
-        }
-        if (this.store[RESOURCE_ENERGY] > 0 && fs) this.drop(RESOURCE_ENERGY);
-        if (fs) pro.defenseStep(this, new RoomPosition(fs.x, fs.y, this.room.name), 0);
-        return;
-    }
-
+    // 撤离由 execLastTask 在任务派发前统一执行（outerHostileSafetyFlee），
+    // 这样 goToNearPop/goToPop 赶路途中被 Keeper 盯上也会立刻掉头，而不是
+    // 埋头走到矿点再送命。
     const source: any = Game.getObjectById(task.id);
     const station = Memory.rooms[task.roomName]?.[pro.stationName]?.[task.id];
     if (!station) return; // 可见矿房的站点刚初始化时，等待登记再工作。
     const container: any = Game.getObjectById(station.container);
+    // 中九矿工带 1 HEAL：被出窝 Keeper 咬伤后先回血（同时朝工位走），
+    // 满血再采；否则残血/掉 WORK 会一路带到自然老死。
+    if (this.hits < this.hitsMax && this.getActiveBodyparts(HEAL) > 0) {
+        this.heal(this);
+        if (container && !container.pos.isEqualTo(this)) this.moveTo(container, { range: 0, reusePath: 15 });
+        else if (source && !source.pos.isNearTo(this)) this.moveTo(source, { range: 1, reusePath: 15 });
+        return;
+    }
     if (container && !container.pos.isEqualTo(this)) {
         // Do not issue an exact-tile task when the outgoing keeper still
         // occupies the container. The successor can approach the source
@@ -537,12 +508,15 @@ Creep.prototype.harvestEnergyOuterKeeper = function (this: any): void {
     // 的产量直接掉在地上按 0.5%/tick 衰减。实测 W26N59 (29,5)：容器 2000/2000
     // 期间，源 (29,4) 仍以 10.3/tick 下降，同格地面堆 2,728→2,840 上涨 ——
     // 这段产量是纯损失。判据只看「这一 tick 的溢出有没有地方去」：自己身上有余量、
-    // 或脚下容器还有余量，任一成立就照常挖。外矿不判 link：外矿房没有
-    // stationUpgrade 记忆，link 永不转出，把「link 没满」算成 sink 等于恒真。
+    // 或脚下容器还有余量，任一成立就照常挖（能量被接住，不是浪费）。外矿不判 link：
+    // 外矿房没有 stationUpgrade 记忆，link 永不转出，把「link 没满」算成 sink 等于恒真。
     const harvestSinkFree = this.store.getFreeCapacity(RESOURCE_ENERGY) > 0
         || !!(container && container.store.getFreeCapacity(RESOURCE_ENERGY) > 0);
-    if (source && harvestSinkFree
-        && (source.energy + 100) / source.energyCapacity > (source.ticksToRegeneration || 300) / 300 && source.energy) {
+    // Reservation can double capacity mid-cycle without adding energy.
+    // A miner constructing its own container needs that energy immediately.
+    const site = !container && pro.ensureOuterKeeperContainerSite(this, source);
+    if (source && harvestSinkFree && source.energy
+        && (site || (source.energy + 100) / source.energyCapacity > (source.ticksToRegeneration || 300) / 300)) {
         this.harvest(source);
     }
     // 站在容器上挖矿：store 满后的溢出能量自动进入脚下容器，无需 transfer；
@@ -556,11 +530,9 @@ Creep.prototype.harvestEnergyOuterKeeper = function (this: any): void {
             this.transfer(container, RESOURCE_ENERGY);
         }
     }
-    if (!container) pro.ensureOuterKeeperContainerSite(this, source);
     if (this.store.getFreeCapacity(RESOURCE_ENERGY) < this.getPartCnt(WORK) * 2) {
-        const constructionSite = this.room.constructionSite
-            ? this.room.constructionSite.filter((e: any) => e.pos.isNearTo(this)).head() : undefined;
-        if (constructionSite) this.build(constructionSite);
+        const target = site || this.room.constructionSite?.find((e: any) => e.pos.isNearTo(this));
+        if (target) this.build(target);
     }
 
     if (container && (global.taskDispatchThrottle === false || this.ticksToLive % 7 < 2)) {
@@ -1183,6 +1155,7 @@ Creep.prototype.outerDefense = function (this: any): void {
     const task = this.headTask();
     const raid = global.OuterInvaderDefense;
     if (task?.outerInvaderOrder && raid) return raid.run(this, task);
+    if (task && task.keeperInvaderRa) return pro.outerDefenseKeeperInvaderRa(this, task);
     const retreat = task && pro.outerRetreatCheck(task.roomName);
     const atMine = task && this.room.name === task.roomName;
     if (task && raid && (retreat || task.rangedKiter || task.invaderDuoSpawn)) {
@@ -1202,7 +1175,13 @@ Creep.prototype.outerDefense = function (this: any): void {
         if (pro.healOuterAfterInvader(this)) return;
         delete this.memory.outerHealAfterInvader;
     }
-    if (retreat && (retreat.count >= 2 || task.invaderDuoKey)) {
+    // Overmind SourceReaperOverlord 策略：中九房遇 1~2 只 Invader 时，
+    // 不整房拉回近战收割者，留房直接击杀（矿工/搬运照旧避险）；
+    // ≥3 只或非 Invader 强队才走常规撤退/专项流程。
+    const keeperRoomInvaderFight = retreat && retreat.invadersOnly && retreat.count <= 2
+        && pro.isKeeperRoom(undefined, task.roomName)
+        && this.getActiveBodyparts(ATTACK) >= 15;
+    if (retreat && !keeperRoomInvaderFight && (retreat.count >= 2 || task.invaderDuoKey)) {
         if (task.invaderDuoKey && task.invaderDuoAbandoned === task.invaderDuoKey) {
             return pro.outerRetreatMove(this, false);
         }
@@ -1265,14 +1244,23 @@ Creep.prototype.outerDefense = function (this: any): void {
     //  1) 守卫半径内的窝区敌人（keeper 出窝）；
     //  2) 友军遇袭：敌人贴近任何己方爬（OUTER_DEFENSE_HELP_RADIUS）。
     // 威胁判定全房统一，但按分组纪律过滤（见下）。
-    let hostileCreeps = pro.defenseHostiles(this.room).filter((e: any) => {
-        // 带攻击部件的 Invader 全房可打；只剩 heal-only Invader 视为安全，不追奶妈。
-        if (!pro.outerHostileIsThreat(e)) return false;
-        if (e.owner && e.owner.username === "Invader") return true;
-        return allLairsCached(this).some((l: any) => e.pos.getRangeTo(l.pos) <= OUTER_DEFENSE_GUARD_RADIUS)
-            || alliesCached(this).some((c: any) => c.pos.getRangeTo(e.pos) <= OUTER_DEFENSE_HELP_RADIUS);
-    });
-    if (hostileCreeps.length) {
+    const defenseThreats = pro.defenseHostiles(this.room).filter((e: any) => pro.outerHostileIsThreat(e));
+    // 中九房只有 Source Keeper（没有 Invader 突袭）：全房 Keeper 视为同一场战斗，
+    // 不按窝区半径裁剪，也不走普通外矿的 Invader 分组纪律；两只守军成对集火。
+    const keeperOnly = defenseThreats.length > 0
+        && defenseThreats.every((e: any) => e.owner && e.owner.username === "Source Keeper");
+    const activeLairs = keeperOnly ? pro.defenseLairsForWork(this.room) : allLairsCached(this);
+    let hostileCreeps = keeperOnly
+        ? defenseThreats.filter((e: any) => activeLairs.some((l: any) => e.pos.getRangeTo(l.pos) <= OUTER_DEFENSE_GUARD_RADIUS)
+            || alliesCached(this).some((c: any) => c.pos.getRangeTo(e.pos) <= OUTER_DEFENSE_HELP_RADIUS))
+        : defenseThreats.filter((e: any) => {
+            // 带攻击部件的 Invader 全房可打；只剩 heal-only Invader 视为安全，
+            // 不追着奶妈打（用户 2026-11-29）。
+            if (e.owner && e.owner.username === "Invader") return true;
+            return allLairsCached(this).some((l: any) => e.pos.getRangeTo(l.pos) <= OUTER_DEFENSE_GUARD_RADIUS)
+                || alliesCached(this).some((c: any) => c.pos.getRangeTo(e.pos) <= OUTER_DEFENSE_HELP_RADIUS);
+        });
+    if (hostileCreeps.length && !keeperOnly) {
         // 分组纪律：窝区威胁归它所在组的防守爬；别组只有「比本组最近者还近 ≥20 格」
         // 才许接手，否则两组会互相跑去对方那半边。本组没人时直接放行。
         const myGroup = this.memory.defenseGroup;
@@ -1298,6 +1286,8 @@ Creep.prototype.outerDefense = function (this: any): void {
             return alliesCached(this).every((c: any) => c === this || c.memory.role !== "outerHarvestDefenser"
                 || (c.memory.targetId && c.memory.targetId !== h.id
                     && c.pos.getRangeTo(h.pos) > OUTER_DEFENSE_ENGAGE_SPREAD)
+                // 有人重伤退守/回血时，他锁定的 Keeper 不再归他专享，健康守军可接手收尾
+                || c.memory.keeperHealing || c.hits < c.hitsMax * 0.7
                 || c.pos.getRangeTo(h.pos) >= d);
         });
     }
@@ -1308,7 +1298,11 @@ Creep.prototype.outerDefense = function (this: any): void {
         const wounded = hostileCreeps.filter((h: any) => this.pos.getRangeTo(h.pos) <= OUTER_DEFENSE_ENGAGE_SPREAD
             && h.hits < h.hitsMax);
         let pick: any;
-        if (wounded.length) {
+        if (keeperOnly) {
+            // 同一目标：血量最低优先、id 定序，全部守军集火同一只 Keeper。
+            pick = hostileCreeps.slice().sort((a: any, b: any) => (a.hits - b.hits)
+                || String(a.id).localeCompare(String(b.id)))[0];
+        } else if (wounded.length) {
             wounded.sort((a: any, b: any) => (b.hitsMax - b.hits) - (a.hitsMax - a.hits)
                 || this.pos.getRangeTo(a.pos) - this.pos.getRangeTo(b.pos));
             pick = wounded.head();
@@ -1335,7 +1329,10 @@ Creep.prototype.outerDefense = function (this: any): void {
     // 治疗每 tick 都要做，不能放进「没有敌人」的分支里（旧写法只要有目标就 return，
     // 而那个目标经常是打不动的 invaderCore ⇒ 治疗分支永远执行不到，矿工被磨死）。
     // 先救 3 格内掉血比例最高的己方爬（贴身用 heal 效率更高），没有伤员才自愈。
-    const hurt = this.pos.findInRange(FIND_MY_CREEPS, 3, { filter: (e: any) => e.hits < e.hitsMax });
+    // 排除自己（e !== this）：否则守军打完 Keeper 自己掉血后会被当成「伤员」，
+    // 触发下面 `if (healingAlly || hurt.length) return;` 原地罚站 60~80t 回满血，
+    // 错过提前赶往最低冷却 keeperLair 蹲守（shard2 E56S26 t=78867408 实测）。
+    const hurt = this.pos.findInRange(FIND_MY_CREEPS, 3, { filter: (e: any) => e !== this && e.hits < e.hitsMax });
     let healingAlly = false;
     if (!meleeStrike) {
         if (hurt.length) {
@@ -1362,7 +1359,15 @@ Creep.prototype.outerDefense = function (this: any): void {
             //   · keeper 贴身 10A×30+10RA×10 = 400/发；range 4 = 10、≥5 = 0。
             // 对拼账用自己实际部件算：总伤害 ≥ 输出+自愈 就赢不了 → 退 4 格自愈等队友。
             const keeper = !!(em.owner && em.owner.username === "Source Keeper");
-            const ours = 30 * this.getPartCnt(ATTACK) + 12 * this.getPartCnt(HEAL);
+            const partCnt = (c: any, part: any): number => typeof c.getPartCnt === "function" ? c.getPartCnt(part)
+                : typeof c.getActiveBodyparts === "function" ? c.getActiveBodyparts(part)
+                : (c.body || []).filter((p: any) => p && p.type === part && p.hits !== 0).length;
+            let ours = 30 * partCnt(this, ATTACK) + 10 * partCnt(this, RANGED_ATTACK) + 12 * partCnt(this, HEAL);
+            for (const mate of pro.defenseAllies(this.room)) {
+                if (!mate || mate === this || mate.memory?.role !== "outerHarvestDefenser") continue;
+                if (!mate.pos || !this.pos || mate.pos.getRangeTo(this.pos) > 8) continue;
+                ours += 30 * partCnt(mate, ATTACK) + 10 * partCnt(mate, RANGED_ATTACK) + 12 * partCnt(mate, HEAL);
+            }
             let incoming = 0;
             pro.defenseHostiles(this.room).forEach((c: any) => {
                 // 半径 5：这场里「很快能加入」的敌人都算（keeper 平地 0.35 格/tick）。
@@ -1371,16 +1376,36 @@ Creep.prototype.outerDefense = function (this: any): void {
                 incoming += 30 * c.getActiveBodyparts(ATTACK) + 10 * c.getActiveBodyparts(RANGED_ATTACK);
             });
             const winnable = incoming < ours;
-            const badlyHurt = this.hits < this.hitsMax / 2;
-            // 收尾例外：目标再两 tick 就能打死（≤2×我们的输出）→ 照打。
-            // 否则会出现「两只 keeper 一起守着 → 两只防守爬都退到 4 格干等」的死局。
-            const finishing = em.hits <= 30 * this.getPartCnt(ATTACK) * 2;
-            if (keeper && !finishing && (badlyHurt || !winnable)) {
-                // 判据用 getRangeTo < 4：inRangeTo(em,4) 在贴身时也为真（range 1 ≤ 4），
-                // 原来那句等于「永远不后退」—— 重伤防守爬其实一直挨 400/发。
-                if (meleeStrike && this.hits < this.hitsMax && this.getActiveBodyparts(HEAL) > 0) this.heal(this);
-                if (this.pos.getRangeTo(em.pos) < 4) pro.defenseStep(this, em, 4);
-                return;
+            // Overmind SourceReaper 接战纪律（sourceKeeperReeper.ts:122）：
+            //   - 接战前（range >= 4）：只要不满血就原地/退后自愈到满血（hits == hitsMax）；
+            //   - 已经投入战斗（range <= 3）且本场 winnable：直接贴脸收掉（不在 70% 血量中途逃跑，
+            //     否则前几版每只 Keeper 都被拖到 40~60 tick 才死）；
+            //   - 仅当算下来打不过（多只 Keeper）或极低血（<35%）且未进入收尾时才撤退回血。
+            // finishing 计入 attackBackPower（对阵近战 Keeper 实际每秒伤害翻倍）。
+            const meleeDps = 30 * partCnt(this, ATTACK) * (keeper ? 2 : 1);
+            const finishing = em.hits <= meleeDps * 2;
+            if (keeper) {
+                const rangeToEm = this.pos.getRangeTo(em.pos);
+                let healing = !!this.memory.keeperHealing;
+                if (!winnable) healing = true;
+                else if (!healing && rangeToEm >= 4 && this.hits < this.hitsMax) healing = true;
+                else if (!healing && em.hits >= 4500 && this.hits < 4800) healing = true;
+                else if (healing && winnable && this.hits >= this.hitsMax) healing = false;
+                if (!finishing && !healing && this.hits < this.hitsMax * 0.35) healing = true;
+                if (healing) this.memory.keeperHealing = Game.time;
+                else delete this.memory.keeperHealing;
+                if (!finishing && healing) {
+                    if (meleeStrike && this.hits < this.hitsMax
+                        && this.getActiveBodyparts(HEAL) > 0) this.heal(this);
+                    // 远离目标必须用 flee 步：moveTo(em,{range:4}) 在已贴身时不后退。
+                    if (rangeToEm < 6) {
+                        const step = pro.outerKeeperFleeStep(this, em);
+                        if (step) { this.memory.fleeStep = { x: step.x, y: step.y, t: Game.time }; pro.defenseStep(this, step, 0); }
+                    } else if (rangeToEm > 6) {
+                        pro.defenseStep(this, em, 6);
+                    }
+                    return;
+                }
             }
             // 账算得赢（或对手会追人退不掉）→ 贴脸对拼，输出最大化。
             const ret = this.attack(em);
@@ -1391,10 +1416,33 @@ Creep.prototype.outerDefense = function (this: any): void {
             return;
         }
         const ret = this.rangedAttack(em);
-        if (ret !== OK && ret !== ERR_NO_BODYPART) pro.defenseStep(this, em, 3);
+        const keeperFight = keeperOnly && em.owner && em.owner.username === "Source Keeper";
+        if (keeperFight) {
+            // Keeper 近战 300+远程100，贴脸就死。射程 3 打完立即后撤到 4 格，
+            // 4 格外的回血 tick (120) 足以盖过下一发远程 (100/只)；
+            // 距离 <3 时更要先把距离拉回 3+，不能原地站桩。
+            const dist = this.pos.getRangeTo(em.pos);
+            if (dist < 3 || (dist === 3 && ret === OK)) {
+                const away = pro.outerKeeperFleeStep(this, em);
+                if (away) pro.defenseStep(this, away, 0);
+            } else if (ret !== OK && ret !== ERR_NO_BODYPART) {
+                pro.defenseStep(this, em, 3);
+            }
+        } else if (ret !== OK && ret !== ERR_NO_BODYPART) {
+            pro.defenseStep(this, em, 3);
+        }
         // Overmind hydralisk 语义：血 <90% 就风筝后撤一格（保持 3~4 格对射）；
-        // 单 keeper 时贴近近战队友当奶妈。
-        if (this.hits < this.hitsMax * 0.9) {
+        // 单 keeper 时贴近近战队友当奶妈（rangedHeal 接战中的队友）。
+        // Keeper-only 房间：远程体型 15RA/10H 对 1~2 只 Keeper；90% 就撤会
+        // 原地抖永远打不出输出，因此 1~2 只时低于 40% 才撤，3 只贴到 4 格内
+        // 则 90% 提前撤。
+        // 3 只以上 Keeper 同时贴到 4 格内：300/发 vs 120 自疗，13t 内会打光 MOVE 缓冲，
+        // 必须 90% 血就提前后撤（此时 MOVE 还够 0.5 速甩开 0.25 速的 Keeper）。
+        const nearKeeperCnt = keeperFight ? pro.defenseHostiles(this.room).filter((h: any) =>
+            h && h.owner && h.owner.username === "Source Keeper" && pro.outerHostileIsThreat(h)
+            && this.pos.getRangeTo(h.pos) <= 4).length : 0;
+        const keeperFleeRatio = keeperFight ? (nearKeeperCnt >= 3 ? 0.9 : 0.4) : 0.9;
+        if (this.hits < this.hitsMax * keeperFleeRatio) {
             // 风筝后撤：PathFinder 绝不能每 tick 跑（实测交战期单项 13.72 CPU/tick，
             // 热点就是每 tick 重算 flee 搜索）。只缓存选到的单步，到达或 4 tick 后再算。
             let fs = this.memory.fleeStep;
@@ -1408,7 +1456,7 @@ Creep.prototype.outerDefense = function (this: any): void {
                 }
             }
             if (fs) this.moveTo(new RoomPosition(fs.x, fs.y, this.room.name));
-        } else if (pro.defenseHostiles(this.room).filter((h: any) => pro.outerHostileIsThreat(h)).length === 1) {
+        } else if (!keeperFight && pro.defenseHostiles(this.room).filter((h: any) => pro.outerHostileIsThreat(h)).length === 1) {
             const reaper = pro.defenseAllies(this.room).filter((c: any) =>
                 c.memory.role === "outerHarvestDefenser" && c !== this && c.memory.targetId)[0];
             if (reaper && reaper.hits < reaper.hitsMax && this.pos.getRangeTo(reaper) <= 3) {
@@ -1440,6 +1488,7 @@ Creep.prototype.outerDefense = function (this: any): void {
             const slot = mates.indexOf(this.name);
             if (slot >= 0) standRange = 1 + (slot % 3);
         }
+        if (this.hits < this.hitsMax && this.getActiveBodyparts(HEAL) > 0) this.heal(this);
         if (wp && !this.pos.inRangeTo(wp.pos, standRange)) {
             this.moveTo(wp.pos, { range: standRange });
         }
@@ -1828,8 +1877,14 @@ Creep.prototype.harvestEnergyOuterCarry = function (this: any): void {
     const boundStation = task && rm && rm[pro.stationName] && rm[pro.stationName][task.id];
     const lowForReturn = !!(this.ticksToLive && boundStation
         && this.ticksToLive < pro.outerCarryReturnTicks(boundStation) + OUTER_CARRIER_LOAD_RETURN_MARGIN);
+    // Decide before rebinding, parking or approaching the dock. A carrier
+    // filled away from its container must be able to leave immediately.
+    const keeperMine = boundStation && this.room.name === task.roomName && rm.outerLairCount > 0;
+    const returning = keeperMine && this.store[RESOURCE_ENERGY] > 0
+        && (lowForReturn || this.store.getFreeCapacity(RESOURCE_ENERGY) === 0);
+    if (keeperMine && !returning && !lowForReturn && pro.outerCarryKeeperLoot(this)) return;
     let sm: any;
-    if (rm && rm[pro.stationName] && rm[pro.stationName][this.headTask().id]) {
+    if (boundStation && !returning) {
         // 动态平衡（用户 2026-11-08）：车与源静态绑死时会出现「一个容器顶满压着
         // keeper 停采、另一个空仓养着闲车」的错位。改绑条件必须是**双向**的：
         // 自己空、邻居有货，或邻居顶格（≥1900 且比本侧多 200）。只在矿区房里、
@@ -1889,6 +1944,12 @@ Creep.prototype.harvestEnergyOuterCarry = function (this: any): void {
         } else {
             sm = rm[pro.stationName][this.headTask().id];
             const container: any = Game.getObjectById(sm[STRUCTURE_CONTAINER]);
+            if (!container && this.storeEmpty() && !lowForReturn) {
+                // A reopened mine can lose its container while carriers are
+                // already en route. Get off the exit and wait off the road.
+                const site = pro.outerSourceContainerSite(this.room, Game.getObjectById(task.id));
+                if (site && pro.outerCarryHoldOffRoad(this, sm, site)) return;
+            }
             if (container) {
                 // 干涸矿点：空车不许守在卸货口/矿区路线上（实测两只空车每 tick
                 // 对穿，把 keeper 钉在三格之外 ⇒ 「容器空 ⇒ 没人采 ⇒ 更空」自锁）。
@@ -1898,6 +1959,20 @@ Creep.prototype.harvestEnergyOuterCarry = function (this: any): void {
                     && pro.outerCarryHoldOffRoad(this, sm, container)) {
                     this.memory.holdWait = (this.memory.holdWait || 0) + 1;
                     return;
+                }
+                // 容器能量不足以喂饱优先级更高的同源搬运爬时，退到路线外待命格让路，
+                // 避免两只搬运爬在干/低容器旁来回换位（且不占路、不挡矿工进出）。
+                if (pro.outerCarryYieldToLoader(this, container, task)
+                    && pro.outerCarryHoldOffRoad(this, sm, container)) {
+                    this.memory.holdWait = (this.memory.holdWait || 0) + 1;
+                    if (this.store[RESOURCE_ENERGY] > 0) {
+                        this.memory.carryWait = (this.memory.carryWait || 0) + 1;
+                        const keeperAlive = sm && sm.creeps && Game.getObjectById(sm.creeps[0]);
+                        const limit = (keeperAlive || container.store[RESOURCE_ENERGY] > 0) ? OUTER_CARRY_FILL_WAIT : OUTER_CARRY_DRY_WAIT;
+                        if (this.memory.carryWait < limit) return;
+                    } else {
+                        return;
+                    }
                 }
                 if (this.memory.holdPos) delete this.memory.holdPos;
                 if (this.memory.holdWait) this.memory.holdWait = 0;
@@ -1916,7 +1991,8 @@ Creep.prototype.harvestEnergyOuterCarry = function (this: any): void {
                         // 优先捡掉落（keeper 溢出会落在**容器那一格**），必须按范围找：
                         // 容器格被 keeper 占着，搬运爬只能站在旁边，脚下 lookFor 看不到。
                         // 引擎 pickup 判定是 |dx|<=1 && |dy|<=1，站旁边就能捡。
-                        const drop = pro.outerCarryNearbyDrop(this);
+                        // Keeper salvage already has one assigned vehicle per tile.
+                        const drop = keeperMine ? null : pro.outerCarryNearbyDrop(this);
                         if (drop) this.pickup(drop);
                         if (this.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && container.store[RESOURCE_ENERGY] > 0) {
                             const code = this.withdraw(container, RESOURCE_ENERGY);
@@ -1939,7 +2015,7 @@ Creep.prototype.harvestEnergyOuterCarry = function (this: any): void {
 
     // 只查脚下这一格（每 tick，单格 lookFor 便宜），不做 8 格扫描；踩到掉落/尸体
     // 那一格就捡，周围几格留给下一只路过的空车。寿命不够回程时也不捡。
-    if (!lowForReturn && this.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
+    if (!keeperMine && !lowForReturn && this.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
         const dropEnergy = this.pos.lookFor(LOOK_ENERGY).head();
         if (dropEnergy) this.pickup(dropEnergy);
         if (this.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
@@ -1956,7 +2032,7 @@ Creep.prototype.harvestEnergyOuterCarry = function (this: any): void {
         // 攒批回程：矿区还在出货（容器有货或 keeper 活着）就等到装满（FILL_WAIT），
         // 确实干涸则等 DRY_WAIT 后带货走。两个上限只为「绝不楔死」。
         // 只在**已到矿区**后才计等待（出库途中顺路捡能量不该累积 carryWait）。
-        if (task.roomName === this.room.name && this.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
+        if (!returning && task.roomName === this.room.name && this.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
             const cont: any = sm2 && Game.getObjectById(sm2[STRUCTURE_CONTAINER]);
             const dry = !cont || !(cont.store[RESOURCE_ENERGY] > 0);
             this.memory.carryWait = (this.memory.carryWait || 0) + 1;
@@ -1997,12 +2073,12 @@ const LARGE_OUTER_KEEPER_GROUPS = 5;
 // 足以在 PWR_REGEN_SOURCE 等级 5（26.67/tick）下隔 tick 采集仍覆盖再生。
 const LARGE_HOME_KEEPER_GROUPS = 14;
 
-// ==== 片段方法与全局挂载（片段只提供方法表，跨片段调用统一走共享 pro 对象）====
+// ==== pro 方法表挂载与 srcConst 常量表 ====
 Object.assign(pro, sourceMethods1, sourceMethods2, sourceMethods3, sourceMethods4, sourceMethods5, sourceMethods6, sourceMethods7);
 
 global.StationSources = pro;
 
-/** 供片段文件共享的模块级常量（它们不是 Screeps 全局）。 */
+/** 供 sources_pro1~7 共享的模块级常量表（它们不是 Screeps 全局）。 */
 Object.assign(srcConst, {
     HOME_MINING_PAUSE_ENERGY,
     KEEPER_SUCCESSION_MARGIN,
@@ -2036,6 +2112,8 @@ Object.assign(srcConst, {
     OUTER_INVADER_DUO_INTEL_TTL,
     OUTER_INVADER_EXPIRE_MARGIN,
     OUTER_INVADER_LIFE_FALLBACK,
+    OUTER_KEEPER_DEFENSE_CAPACITY,
+    OUTER_KEEPER_FLEE_LATCH_RANGE,
     OUTER_KEEPER_FLEE_RANGE,
     OUTER_REBIND_COOLDOWN,
     OUTER_RETREAT_ROUTE_DANGER,

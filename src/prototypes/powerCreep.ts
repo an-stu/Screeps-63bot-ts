@@ -7,7 +7,7 @@
  *
  * 每个 need* 判断“现在该不该放这个技能”，返回目标对象（或 false）；
  * Op* 负责移动、放技能、按结果弹栈。PC 的能力冷却与 ops 成本差异极大，
- * 这里的注释记录了线上踩过的坑，迁移时保留。
+ * 下面保留的阈值与线上踩坑说明清理时不要删。
  */
 
 // 把 creep 的方法全部挂到 powerCreep 上（代理对象拷贝会抛异常，忽略即可）。
@@ -49,10 +49,14 @@ PowerCreep.prototype.renewMainRoom = function (this: any): void {
     }
 };
 
-/** PC 携带 ops 的上限（超过就存回主房）。 */
-const OPS_MAX_CARRY_CNT = 1900;
-/** PC 携带 ops 的下限（低于就从主房取）。 */
-const OPS_MIN_CARRY_CNT = 200;
+// 随身 ops「够用就行」（用户 2026-12-18：P0 为何不产 ops / 一直拿满 / 多余的存起来）。
+// 原来上限 1900 恰好等于高等 PC 的 store 容量（P0 容量 1900）：manager_creeps 的
+// GENERATE_OPS 只看 freeCap 把 PC 灌到容量满 → freeCap=0 停发；needSaveOps 又写成
+// `> 1900`（永远不可能成立）→ 满格后既不产 ops 也不上缴，成为死锁。
+// 现在：上限 400（最大单次施法 OP_POWER 200 的 2 倍，也满足 needOpPowerSpawn 的
+// store>=400 门槛）；到 400 停止生成，并把超出 200 的部分存回 storage，然后继续产。
+global.OPS_MAX_CARRY_CNT = 400;
+global.OPS_MIN_CARRY_CNT = 200;
 
 /** REGEN_SOURCE 的提前量：冷却小于这个值就开始找 source。 */
 const OP_SOURCE_WAIT_TIME = 50;
@@ -127,6 +131,7 @@ PowerCreep.prototype.needOpStorage = function (this: any, storage: StructureStor
     return shouldOperate ? storage : false;
 };
 
+/** 给 storage 放 OP_STORAGE，放完即弹栈。 */
 PowerCreep.prototype.OpStorage = function (this: any): void {
     const pcPower = this.powers[PWR_OPERATE_STORAGE];
     const storage = this.lastTaskObj();
@@ -144,6 +149,7 @@ PowerCreep.prototype.OpStorage = function (this: any): void {
     }
 };
 
+/** 给 source 放 REGEN_SOURCE；原地卡住 3 tick 记为暂时不可达后弹栈。 */
 PowerCreep.prototype.OpSource = function (this: any): void {
     const pcPower = this.powers[PWR_REGEN_SOURCE];
     const source = this.lastTaskObj();
@@ -208,17 +214,19 @@ PowerCreep.prototype.hasPBInRoom = function (this: PowerCreep, room: Room): bool
     return flags.some((f: Flag) => f.getRoomName(1) === room.name);
 };
 
-// Operate Spawn 只影响新 creeps 的 needTime（孵化开始时已确定），不会缩短
-// 已经在进行的孵化。优先选下一个空闲、未带 OP_SPAWN 效果的位置。
+// Operate Spawn 只影响新 creeps 的孵化时间（开始时确定），不会缩短进行中的孵化。
+/** spawn 是否已带有生效中的 OP_SPAWN 效果。 */
 function spawnPowerActive(spawn: any): boolean {
     return !!(spawn.effects && spawn.effects.some((e: any) => (e.effect ?? e.power) === PWR_OPERATE_SPAWN
         && (e.ticksRemaining == null || e.ticksRemaining > 0)));
 }
 
+/** 当前 ops 地板：基础 200，容量悬崖房再加上一次 OP_STORAGE 的 ops。 */
 function spawnOpsFloor(pc: any): number {
     return 200 + (pc.storageOnCapacityCliff() ? POWER_INFO[PWR_OPERATE_STORAGE].ops : 0);
 }
 
+/** 出兵房是否有排队中的跨片驻军（spawn 全忙时仍值得放 OP_SPAWN）。 */
 function garrisonQueue(room: any): boolean {
     return Object.values(Memory.crossShardGarrisons || {}).some((cfg: any) => {
         if (!cfg?.active || !cfg.dispatchEnabled || cfg.spawnRoom !== room.name
@@ -229,6 +237,7 @@ function garrisonQueue(room: any): boolean {
     });
 }
 
+/** 选下一个空闲且未带 OP_SPAWN 效果的 spawn；仅在全忙、驻军排队或有 PB 任务时返回。 */
 function nextSpawn(pc: any, room: any): any {
     const spawns = room?.spawn;
     if (!room?.my || !spawns?.length || room.controller?.isPowerEnabled === false) return false;
@@ -251,6 +260,7 @@ PowerCreep.prototype.needOpSpawn = function (this: any): StructureSpawn | false 
     return nextSpawn(this, this.mainRoom());
 };
 
+/** 给 spawn 放 OP_SPAWN，失败或冷却中直接弹栈。 */
 PowerCreep.prototype.OpSpawn = function (this: any): void {
     const power = this.powers[PWR_OPERATE_SPAWN];
     const spawn = this.lastTaskObj();
@@ -317,6 +327,7 @@ PowerCreep.prototype.needOpTower = function (this: any): StructureTower | false 
     return tower || false;
 };
 
+/** 给 tower 放 OP_TOWER。 */
 PowerCreep.prototype.OpTower = function (this: any): void {
     const pcPower = this.powers[PWR_OPERATE_TOWER];
     const tower = this.lastTaskObj();
@@ -336,7 +347,7 @@ PowerCreep.prototype.OpTower = function (this: any): void {
 PowerCreep.prototype.needSaveOps = function (this: any): boolean | undefined {
     const mainRoom = this.mainRoom();
     if (mainRoom.storage && (mainRoom.storage.store[RESOURCE_OPS] < 100000 || mainRoom.storage.store.getFreeCapacity(RESOURCE_OPS) > 100000)) {
-        return this.store[RESOURCE_OPS] > OPS_MAX_CARRY_CNT;
+        return (this.store[RESOURCE_OPS] || 0) >= OPS_MAX_CARRY_CNT;
     }
     return undefined;
 };
@@ -429,6 +440,7 @@ PowerCreep.prototype.needOpPowerSpawn = function (this: any): any {
     return false;
 };
 
+/** 给 powerSpawn 放 OP_POWER（冷却结束后由下一 tick 弹栈）。 */
 PowerCreep.prototype.OpPowerSpawn = function (this: any): void {
     const pcPower = this.powers[PWR_OPERATE_POWER];
     const powerSpawn = this.lastTaskObj();
@@ -442,6 +454,7 @@ PowerCreep.prototype.OpPowerSpawn = function (this: any): void {
     this.usePower(PWR_OPERATE_POWER, powerSpawn);
 };
 
+/** 给 factory 放 OP_FACTORY，非成功且非射程错误一律弹栈。 */
 PowerCreep.prototype.OpFactory = function (this: any): void {
     const pcPower = this.powers[PWR_OPERATE_FACTORY];
     const factory = this.lastTaskObj();
@@ -484,6 +497,7 @@ PowerCreep.prototype.needOpExt = function (this: any): any {
     return false;
 };
 
+/** 给 extension 放 OP_EXTENSION（能量缺口达标才放，放完弹栈）。 */
 PowerCreep.prototype.OpExt = function (this: any): void {
     const container = this.lastTaskObj();
     if (!container) {
@@ -523,6 +537,7 @@ PowerCreep.prototype.needOpLab = function (this: any): any {
     return false;
 };
 
+/** 给 lab 放 OP_LAB（放完靠下一 tick 冷却 > 0 弹栈）。 */
 PowerCreep.prototype.OpLab = function (this: any): void {
     const pcPower = this.powers[PWR_OPERATE_LAB];
     const lab = this.lastTaskObj();
@@ -556,6 +571,7 @@ PowerCreep.prototype.needOpMineral = function (this: any): any {
     return false;
 };
 
+/** 给 mineral 放 OP_MINERAL。 */
 PowerCreep.prototype.OpMineral = function (this: any): void {
     const pcPower = this.powers[PWR_REGEN_MINERAL];
     const mineral = this.lastTaskObj();

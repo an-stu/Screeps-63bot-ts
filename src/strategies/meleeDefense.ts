@@ -17,6 +17,7 @@ for (const part of Object.keys(PARTS)) {
 }
 const BODY_COST = Object.keys(PARTS).reduce((sum, part) =>
     sum + PARTS[part][0] * ((BODYPART_COST as any)[part]), 0);
+/** 暴露在威胁下的格子额外寻路代价（引导哨兵优先走掩体）。 */
 const EXPOSED_STEP_COST = 12;
 const body = (): BodyPartConstant[] => (Array(PARTS.tough[0]).fill(TOUGH) as BodyPartConstant[])
     .concat(Array(PARTS.attack[0]).fill(ATTACK), Array(PARTS.move[0]).fill(MOVE));
@@ -119,20 +120,32 @@ function shieldTiles(room: any, plan: any): Set<number> {
         .map((s: any) => keyOf(s.pos)));
 }
 
+/** 判定 WORK 爬是否拆墙爬：WORK≥5、带 ZH 强化，或命中本 tick 拆墙事件（排除 Invader/SK）。 */
+function isDismantlerCreep(enemy: any, eventDismantlers: any): boolean {
+    if (!enemy || enemy.spawning) return false;
+    const owner = enemy.owner?.username;
+    if (owner === "Invader" || owner === "Source Keeper") return false;
+    const workParts = enemy.getActiveBodyparts?.(WORK) || 0;
+    if (!workParts) return false;
+    if (workParts >= 5) return true;
+    if (enemy.body?.some((p: any) => p.type === WORK && p.hits > 0 && p.boost && p.boost.includes("ZH"))) return true;
+    return !!eventDismantlers?.has(enemy.id);
+}
+
 function armedHostiles(room: any): any[] {
     let dismantlers: Set<any> | undefined;
     return room.getHostileCreeps().flatMap((enemy: any) => {
         if (enemy.spawning || enemy.pos?.roomName !== room.name) return [];
         let reach = enemy.getActiveBodyparts(RANGED_ATTACK) > 0 ? 3
             : enemy.getActiveBodyparts(ATTACK) > 0 ? 1 : 0;
-        // WORK alone does not distinguish a dismantler from a visiting worker.
-        if (!reach && enemy.getActiveBodyparts(WORK) > 0
-            && typeof EVENT_ATTACK_TYPE_DISMANTLE !== "undefined") {
-            dismantlers ??= new Set<any>((room.getEventLog?.() || [])
-                .filter((e: any) => e.event === EVENT_ATTACK && e.data?.damage > 0
-                    && e.data.attackType === EVENT_ATTACK_TYPE_DISMANTLE)
-                .map((e: any) => e.objectId));
-            if (dismantlers.has(enemy.id)) reach = 1;
+        if (!reach && enemy.getActiveBodyparts(WORK) > 0) {
+            if (typeof EVENT_ATTACK_TYPE_DISMANTLE !== "undefined") {
+                dismantlers ??= new Set<any>((room.getEventLog?.() || [])
+                    .filter((e: any) => e.event === EVENT_ATTACK && e.data?.damage > 0
+                        && e.data.attackType === EVENT_ATTACK_TYPE_DISMANTLE)
+                    .map((e: any) => e.objectId));
+            }
+            if (isDismantlerCreep(enemy, dismantlers)) reach = 1;
         }
         return reach ? [{ pos: enemy.pos, reach }] : [];
     });
@@ -231,16 +244,35 @@ function reachable(creep: any, sector: any, cover: Map<number, any>): any[] {
 
 function intercept(options: any[], hostiles: any[]): any {
     let best: any;
+    let shadow: any;
     for (const enemy of hostiles) {
         const priority = enemy.getActiveBodyparts(WORK) > 0 ? 3
             : enemy.getActiveBodyparts(ATTACK) > 0 ? 2 : enemy.getActiveBodyparts(RANGED_ATTACK) > 0 ? 1 : 0;
         if (!priority) continue;
-        const contact = options.find((option: any) => range(option.pos, enemy.pos) <= 1);
+        const contact = options
+            .filter((option: any) => range(option.pos, enemy.pos) <= 1)
+            .sort((a: any, b: any) => a.steps - b.steps
+                || ((a.pos.x - enemy.pos.x) ** 2 + (a.pos.y - enemy.pos.y) ** 2)
+                 - ((b.pos.x - enemy.pos.x) ** 2 + (b.pos.y - enemy.pos.y) ** 2))[0];
         if (contact && (!best || priority > best.priority || priority === best.priority
-            && (contact.steps < best.steps || contact.steps === best.steps && enemy.hits < best.hits)))
+            && (contact.steps < best.steps || contact.steps === best.steps && enemy.hits < best.hits))) {
             best = { priority, steps: contact.steps, hits: enemy.hits, step: contact.step };
+            continue;
+        }
+        // Pre-position on the closest covered tile toward an imminent WORK dismantler
+        // (range <= 2, 1 tick from hugging the wall) so the sentry arrives in time
+        // without letting outside ATTACK hostiles bait it off post.
+        if (priority === 3) {
+            const nearest = options
+                .slice()
+                .sort((a: any, b: any) => range(a.pos, enemy.pos) - range(b.pos, enemy.pos) || a.steps - b.steps)[0];
+            if (nearest && nearest.step && range(nearest.pos, enemy.pos) <= 2
+                && (!shadow || range(nearest.pos, enemy.pos) < shadow.dist)) {
+                shadow = { priority, dist: range(nearest.pos, enemy.pos), step: nearest.step };
+            }
+        }
     }
-    return best?.step;
+    return best?.step || shadow?.step;
 }
 
 function bestPost(sector: any, cover: Map<number, any>): any {
@@ -453,8 +485,12 @@ const api = {
             b.getActiveBodyparts(WORK) - a.getActiveBodyparts(WORK) || a.hits - b.hits)[0];
         if (target) { creep.attack(target); return; }
         if (creep.fatigue > 0 || (!hostiles.length && range(creep.pos, post) === 0)) return;
-        if (creep._gateSupport) return;
         const options = reachable(creep, sector, cover);
+        if (creep._gateSupport) {
+            const step = hostiles.length ? intercept(options, hostiles) : undefined;
+            if (step) creep.move(creep.pos.getDirectionTo(step));
+            return;
+        }
         const step = hostiles.length ? intercept(options, hostiles)
             : options.find((option: any) => keyOf(option.pos) === keyOf(post))?.step;
         if (step) creep.move(creep.pos.getDirectionTo(step));

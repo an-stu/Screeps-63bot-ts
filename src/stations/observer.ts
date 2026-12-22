@@ -109,7 +109,7 @@ const pro = {
                 for (const nn of nextNames) {
                     tmpList.push(nn);
                     visited[nn] = true;
-                    if (Game.rooms[nn] && Game.rooms[nn] && Game.rooms[nn].my
+                    if (Game.rooms[nn] && Game.rooms[nn].my
                         && (Game.rooms[nn].level as number) === 8 && Game.rooms[nn].observer) {
                         w.c = nn;
                         w.cl = Game.time;
@@ -194,6 +194,7 @@ const pro = {
         })).forEach((data: any) => StrategyDeposits.createOrUpdateDepositMission(room.name, data));
         powerBanks.filter((e: any) => !pro.inNovice(room, e)).map((e: any) => ({
             id: e.id, x: e.pos.x, y: e.pos.y, disappearTime: Game.time + e.ticksToDecay, power: e.power,
+            observedHits: e.hits,
         })).forEach((data: any) => StrategyPowerBank.createOrUpdatePowerBankMission(room.name, data));
     },
 
@@ -205,6 +206,36 @@ const pro = {
         if (lastRoomName && Game.rooms[lastRoomName]) {
             pro.observeLastRoom(Game.rooms[lastRoomName]);
             delete stationMemory.lastRoomName;
+        }
+        const watch = room.memory.nodeWatch;
+        if (Array.isArray(watch) && watch.length) {
+            const intel = room.memory.nodeIntel ||= {};
+            for (const name of watch) {
+                const seen = Game.rooms[name];
+                if (!seen) continue;
+                const node = seen.find(FIND_STRUCTURES).find((s: any) => s.structureType === "terminalNode");
+                const ruin = !node && seen.find(FIND_RUINS).find((o: any) => o.structure?.structureType === "terminalNode");
+                const foes = seen.find(FIND_HOSTILE_CREEPS).filter(c => c.owner?.username !== "lp136"
+                    && (c.getActiveBodyparts(ATTACK) || c.getActiveBodyparts(RANGED_ATTACK) || c.getActiveBodyparts(WORK)))
+                    .map(c => ({ x: c.pos.x, y: c.pos.y, d: node ? c.pos.getRangeTo(node) : 25 }));
+                const prior = intel[name];
+                const respawn = ruin ? Game.time + ruin.ticksToDecay
+                    : !node && prior?.respawn >= Game.time - 10 ? prior.respawn : undefined;
+                intel[name] = {
+                    tick: Game.time, owned: !!seen.controller?.owner, node: node?.pos, hits: node?.hits,
+                    loss: !!node && prior?.hits > node.hits, respawn,
+                    priority: watch.length - watch.indexOf(name), foes,
+                };
+            }
+            // Skip rooms already visible via a post. Leave one turn in
+            // four for the existing scout/resource queues.
+            if (Game.time % 4) {
+                const next = watch.filter(n => !Game.rooms[n]).sort((a, b) => (intel[a]?.tick || 0) - (intel[b]?.tick || 0))[0];
+                if (next && room.observer.observeRoom(next) === OK) {
+                    stationMemory.lastRoomName = next;
+                    return;
+                }
+            }
         }
         const priorityQueue = pro.PriorityObserveRoomQueue[room.observer.id];
         const regularQueue = pro.ObserveRoomQueue[room.observer.id];

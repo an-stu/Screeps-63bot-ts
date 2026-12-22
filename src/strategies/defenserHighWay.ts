@@ -50,8 +50,8 @@ Creep.prototype.defenseHighWay = function (this: any): void {
 const pro: any = {
     /**
      * 按房内敌人火力计算过道防守编制（range/tough/heal 部件数）。
-     * 超过 25 部件时依次启用「奶 boost → RA boost → 腿 boost」，仍超 40 就放弃出兵。
-     * 返回 {task, body} 或 undefined。
+     * 未强化需求超过 25 部件时依次启用「奶 → 远程 → 腿」boost（boosted 部件需求按 1/4 折算），
+     * 折算后仍超 40 就放弃出兵。返回 {task, body} 或 undefined。
      */
     getDefenseHighWayData(flagName: string, room: any, spawnRoom: any): any {
         const flag = Game.flags[flagName];
@@ -59,8 +59,8 @@ const pro: any = {
         const hostiles = room.getHostileCreeps();
         const sumDamage = hostiles.map((e: any) => e.possibleDamage(false, 2)).sum(); // ra 的全部伤害
         const sumHeal = hostiles.map((e: any) => e.possibleHealDamage(1, false)).sum(); // 全部奶量
-        // 原来这里是 e.possibleToughBeHitsDamage(sumHeal)，该方法全代码库不存在，
-        // 一有敌人就抛 TypeError；改用 WarDamageCal.possibleBreakDamage。
+        // 此前调用不存在的 e.possibleToughBeHitsDamage(sumHeal) 会抛 TypeError；
+        // 改用 WarDamageCal.possibleBreakDamage 估算每 tick 破防伤害。
         const maxToughDamage = hostiles.map((e: any) => WarDamageCal.possibleBreakDamage(e, sumHeal)).maxBy((e: any) => e);
         let rangeNeedCnt = Math.ceil(maxToughDamage / 10 + 5);
         const toughNeedCnt = Math.ceil(sumDamage * 0.3 / 100);
@@ -116,12 +116,12 @@ const pro: any = {
         }
     },
 
+    /** 遍历本房 `defenserHighWay` 旗，有缓存的 {task, body} 就孵化并进入 1200 tick 冷却。 */
     exec(room: any): void {
         if (!room.storage) return;
         room.flags("defenserHighWay").forEach((flag: any) => {
             if (flag.memory.spawnData) {
-                // 任务存在 spawnData.task 里（checkDefense 写入的 {task, body}），
-                // 原来读 flag.memory.task（从未赋值）⇒ 出生即无任务、站到死。
+                // 孵化任务在 spawnData.task 里（checkDefense 写入 {task, body}）。
                 if (StationHive.trySpawn(room, room.name, flag.memory.spawnData.body, "raL1", flag.memory.spawnData.task)) {
                     delete flag.memory.spawnData;
                     flag.memory.spawnDefenseTime = Game.time + 1200;

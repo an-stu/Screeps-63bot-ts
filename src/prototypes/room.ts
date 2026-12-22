@@ -71,7 +71,7 @@ Room.prototype.getHostileStructures = function (this: any): Structure[] {
     return this._cpuHostileStructureCache;
 };
 
-/** 由 structure-cache 模块先定义；这里保证 Room 上一定存在导出（防 Proxy 干扰）。 */
+/** 全房建筑列表缓存（tower/work 等共享同一次扫描）。 */
 Room.prototype.getStructures = function (this: any): Structure[] {
     if (!Array.isArray(this._cpuStructureCache)) this._cpuStructureCache = this.find(FIND_STRUCTURES);
     return this._cpuStructureCache;

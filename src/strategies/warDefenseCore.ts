@@ -3,7 +3,7 @@
  *
  * `checkNeedDefense` 按 RCL 与敌方 XLHO2 治疗部件数决定是否插 `defense_<room>` 旗
  * （7 级 ≥6 个、8 级 ≥12 个）；`exec` 据此插 `defenseAH` 两人小队旗，
- * 再由 `reserveDefender` 按名预留孵化槽位并负责补员/解散。
+ * 再由 `reserveDefender` 按名预留孵化槽位并负责补员，无威胁 300 tick 后收旗。
  * 移动防御与固定哨塔共用 StationTower 的决策：孵化成功后按槽位名预约，
  * 注册任务再补上 creep id；第二个 spawn 不可用时不得拖住配对。
  */
@@ -61,8 +61,8 @@ function reserveDefender(flag: any, slot: string, makeBody: () => any, register:
 };
 
 /**
- * 防御手主循环：贴身集火 1 格内最虚弱的敌人、跟旗，并在 10 tick 冷却后用
- * 7 格内最近敌人刷新旗位（旗位跟随，300 tick 一次，边界格不落旗）。
+ * 防御手主循环：贴身集火 1 格内血量最低的敌人并跟旗；
+ * 每 300 tick 把旗跟到自身位置，每 10 tick 用 7 格内最近敌人刷新旗位（边界格不落旗）。
  */
 (Creep.prototype as any).defenseAttacker = function (this: any): void {
     const task = this.headTask();
@@ -95,19 +95,6 @@ function reserveDefender(flag: any, slot: string, makeBody: () => any, register:
 };
 
 const pro = {
-    /** 非满 spawn 房的攻击体型：按可用能量堆「4 ATTACK + 1 MOVE」的组，最多 10 组。 */
-    getBoostAttack(room: any): any[] {
-        const totalEnergy = room.getEnergyCapacityAvailable();
-        const body = [ATTACK, ATTACK, ATTACK, ATTACK, MOVE];
-        const bodyEnergy = Utils.getBodyEnergyNeed(body);
-        let num = 0;
-        for (let i = 1; i * bodyEnergy <= totalEnergy; i++) {
-            if (num >= 10) break;
-            num += 1;
-        }
-        return ManagerCreeps.calcBodyPart([[ATTACK, 4 * num], [MOVE, num]]);
-    },
-
     /** 是否满 spawn 房（可用能量 ≥9300），满仓才派强化小队。 */
     isFullSpawn(room: any): boolean {
         return room.getEnergyCapacityAvailable() >= 9300;
@@ -140,7 +127,7 @@ const pro = {
         }
         const flag = Game.flags["defense_" + room.name];
         if ((room.level === 8 && healCnt >= 12) || (room.level === 7 && healCnt >= 6)) {
-            // 本 tick 新建的旗在局部变量里仍是 undefined，故这一 tick 不写 lastCheck（同源）。
+            // 本 tick 新建的旗仍在局部变量里为 undefined，故这一 tick 不写 lastCheck。
             if (!flag) room.randomPosition().createFlag("defense_" + room.name);
             if (flag) flag.memory.lastCheck = Game.time + 2000;
         }

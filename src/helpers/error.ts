@@ -6,7 +6,7 @@
  * errList，由 main 在 tick 末尾统一 throwAllError 落盘 + 限流打印。
  */
 
-/** 错误条目在 errList 里的存储格式（与旧实现一致）。 */
+/** 格式化错误条目（堆栈 + 可选定位信息），格式与旧实现一致。 */
 function formatError(error: any, message?: string): string {
     let data = (error && error.stack) || String(error);
     if (message) data = "\n" + message + "\n" + data;
@@ -83,4 +83,4 @@ const HelperErrorApi = {
 
 global.HelperError = HelperErrorApi;
 
-export { HelperErrorApi };
+export {};

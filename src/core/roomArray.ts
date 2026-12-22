@@ -77,8 +77,8 @@ export class RoomArray<T = any> {
     }
 
     /**
-     * 用房间地形初始化通行度：墙=2、沼泽=1、平地=0。
-     * （0/1 来自地形接口，1 表示墙，2 表示沼泽。）
+     * 用房间地形初始化通行度：墙=0（不可走）、平地=1、沼泽=2。
+     * （Room.Terrain.get：0 平地、1 墙、2 沼泽。）
      */
     public initRoomTerrainWalkAble(roomName: string): void {
         const terrain = new Room.Terrain(roomName);

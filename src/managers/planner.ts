@@ -1,12 +1,11 @@
 /**
- * 自动布局规划器（原 modules/manager_planner.js，global.ManagerPlanner）——第 1 部分。
+ * 自动布局规划器（原 modules/manager_planner.js，global.ManagerPlanner）。
  *
  * 用洪水填充 + 并查集把房间切成“区块”，再为每个区块评估可放置建筑的位置
  * （storage/lab/塔/extension 等），产出 structMap 蓝图。
  *
- * 这是全项目 CPU 最重的模块之一（原注释要求 bucket 与可用 CPU 充足），
- * 所以分三段移植：本文件先落「缓存结构 + init/dismiss + 区块可放置性评估」，
- * 其余算法随后追加，全部完成前不会挂载。
+ * 这是全项目 CPU 最重的模块之一：调用前须保证 bucket 与可用 CPU 充足；
+ * 模块级缓存由 init() 创建、dismiss() 释放。
  */
 
 import { RoomArray } from "../core/roomArray";
@@ -46,11 +45,7 @@ let unionFind: UnionFind | null = new UnionFind(50 * 50);
 let objects: { x: number; y: number }[] = [];
 
 const managerPlanner = {
-    /**
-     * 重置全部缓存。
-     *
-     * 原注释：闭包太多改不动了，靠 init/dismiss 显式释放防内存泄漏。
-     */
+    /** 重置全部模块级缓存（每次规划前调用，避免跨次残留）。 */
     init(): void {
         objects = [];
         visited = new RoomArray();
@@ -102,7 +97,7 @@ const managerPlanner = {
      *
      * 对每个区块先做一次“边缘侵蚀”（去掉单格宽的边），再用 BFS 把可放置格
      * 按到墙的距离排序，输出 innerPutAbleList（离墙 >= 1 的位置）与
-     * AllCacheList（全部位置）。这是性能大头，原实现已多次优化。
+     * AllCacheList（全部位置）。这是性能大头。
      *
      * @param tarRoot 区块根节点（并查集 id）
      * @param putAbleCacheMap 区块 -> 内部可放置列表
@@ -875,4 +870,4 @@ const managerPlanner = {
 
 global.ManagerPlanner = managerPlanner;
 
-export { managerPlanner, objects as plannerObjects };
+export { managerPlanner };

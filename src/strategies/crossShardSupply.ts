@@ -390,7 +390,7 @@ function distribute(terminals: any[], incoming: any): boolean {
     for (const [gatewayName, cargo] of Object.entries(incoming) as [string, any][]) {
         const gateway = terminals.find((room: any) => room.name === gatewayName);
         if (!gateway) { delete incoming[gatewayName]; continue; }
-        for (const [resource, entry] of Object.entries(cargo as any as any) as [string, any][]) {
+        for (const [resource, entry] of Object.entries(cargo as { [key: string]: any })) {
             const rule = POLICY[resource];
             if (!rule || entry.amount < MIN_BATCH || Game.time - entry.tick > 1500) { delete cargo[resource]; continue; }
             const total = terminals.reduce((n: number, room: any) => n + stock(room, resource), 0);

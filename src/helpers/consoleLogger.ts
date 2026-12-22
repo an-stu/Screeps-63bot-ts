@@ -139,4 +139,4 @@ global.Logger = LoggerApi;
 // 接管控制台：游戏里所有 console.log 都走统一格式。
 console.log = (...args: any[]) => emit(inferLevel(args.map(stringify).join(" ")), "General", args);
 
-export { LoggerApi };
+export {};

@@ -32,47 +32,16 @@ function isShard3OptionalCpuPauseActive(): boolean {
     return Game.shard?.name === "shard3" && (MIN_CPU || Game.cpu.bucket < 5000);
 }
 
-function isOptionalMissionReturner(creep: any): boolean {
-    const role = creep.memory && creep.memory.role;
-    return isShard3OptionalCpuPauseActive()
-        && (role === "carrierDeposits" || role === "PBCarrier")
-        && creep.storeUsed() > 0;
+function runningResourceMission(creep: any): boolean {
+    if (Game.shard?.name !== "shard3") return false;
+    const role = creep.memory?.role;
+    return role === "harDeposits" || role === "carrierDeposits" || role === "depositDefender"
+        || role === "depositRangedGuard" || role === "PBer" || role === "PBCarrier";
 }
 
-function shouldPauseOptionalMissionCreep(creep: any): boolean {
-    if (Game.shard?.name !== "shard3") return false;
-    const role = creep.memory && creep.memory.role;
-    const depositRole = role === "harDeposits" || role === "carrierDeposits"
-        || role === "depositDefender" || role === "depositRangedGuard";
-    const powerBankRole = role === "PBer" || role === "PBCarrier";
-    if (!depositRole && !powerBankRole) return false;
-
-    const paused = isShard3OptionalCpuPauseActive();
-    const returning = paused && isOptionalMissionReturner(creep);
-    if (powerBankRole) {
-        if (paused && !returning) return true;
-        const task = creep.lastTask?.();
-        if (task?.taskName === "doNothing" && task.waitForOptionalCpu === true) creep.popTask();
-        return false;
-    }
-    if (depositRole) {
-        if (!paused || !returning) {
-            if (creep.memory._shard3OptionalDepositReturn) delete creep.memory._shard3OptionalDepositReturn;
-            return paused;
-        }
-        // A carrier already on its delivery stack must not pop that stack
-        // a second time on another low-bucket transition.
-        if (creep.memory._shard3OptionalDepositReturn || creep.lastTask?.()?.taskName !== "carryDeposit")
-            return false;
-        if (global.StrategyDeposits?.sendDepositCreepHome) {
-            HelperError.catchError(() => {
-                StrategyDeposits.sendDepositCreepHome(creep);
-                creep.memory._shard3OptionalDepositReturn = true;
-            }, "depositCpuReturn");
-            return true; // sendDepositCreepHome has already executed this tick.
-        }
-    }
-    return false;
+function resumeResourceMission(creep: any): void {
+    const task = creep.lastTask?.();
+    if (task?.taskName === "doNothing" && task.waitForOptionalCpu === true) creep.popTask();
 }
 
 function shouldRunShard3AutoBuy(): boolean {
@@ -269,12 +238,12 @@ const pro: any = {
         }
         // RaL teams 属于进攻行为，必须受 combat 开关约束（紧急停战不该继续排队出兵）
         if (global.TeamRaL1 && isCpuFeatureEnabled("combat")
-            && ManagerFlags.hasAnyPrefix(["raL1", "raL2", "raL3", "raL4", "raL5"])) {
+            && ManagerFlags.hasAnyPrefix(["raL1", "raL2", "raL3", "raL4", "raL5", "raL7"])) {
             HelperError.catchError(() => TeamRaL1.exec());
         }
         // 跨片 RaL 旗在目标片，只在源片排队孵化：combat 关了但 crossShard 开着仍要活着
         if (global.TeamRaL1 && !isCpuFeatureEnabled("combat") && isCpuFeatureEnabled("crossShard")
-            && ManagerFlags.hasAnyPrefix(["raL1", "raL2", "raL3", "raL4", "raL5"])) {
+            && ManagerFlags.hasAnyPrefix(["raL1", "raL2", "raL3", "raL4", "raL5", "raL7"])) {
             HelperError.catchError(() => TeamRaL1.execCrossShard());
         }
         if (global.WarDefenseCore && isCpuFeatureEnabled("combat") && ManagerFlags.hasAnyPrefix(["defense", "defenseAH", "defenseRA"])) {
@@ -322,6 +291,7 @@ const pro: any = {
         } else {
             HelperError.runEach(objects.rooms, (room: any) => ManagerRooms.exec(room));
         }
+        if (global.ResourceDispatch) HelperError.catchError(() => ResourceDispatch.admitSightings(), "resourceAdmission");
         if (cpuProfile) {
             cpuProfile.rooms = Game.cpu.getUsed() - phaseStart;
             phaseStart = Game.cpu.getUsed();
@@ -381,14 +351,15 @@ const pro: any = {
         // MIN_CPU 下按 ROLE_PRIORITY 过滤：只停被显式标成负数的角色。
         // 原写法 `ROLE_PRIORITY[role] > 0` 对未列出的角色是 undefined > 0 === false，
         // 会把 reserver / keeper / mineral carrier 等一起静默冻死（无任何日志）。
-        // 基本规则是未列出的角色照常运行。shard3 另停 PB 和 deposit，
-        // 已经装货的车允许回程。
+        // 基本规则是未列出的角色照常运行。
+        // shard3 限制新开工，已出勤的资源爬继续执行原任务。
         // 保命移动：策略意图之后、普通任务之前，不受任何角色/CPU 节流。
         evacuateNukeRooms(objects);
         const activeCreeps = objects.creeps.filter((e: any) => {
             if (e._nukeEvacHandled === Game.time) return false;
-            if (shouldPauseOptionalMissionCreep(e)) return false;
-            if (MIN_CPU && !ROLE_PRIORITY_ALLOWED(e.memory.role) && !isOptionalMissionReturner(e)) {
+            const mission = runningResourceMission(e);
+            if (mission) resumeResourceMission(e);
+            if (MIN_CPU && !ROLE_PRIORITY_ALLOWED(e.memory.role) && !mission) {
                 // Do not count repairs or retreat intents that the CPU filter would discard.
                 const siege = e.room?._siege;
                 if (!siege || (!siege.repairs?.jobs.has(e) && siege.safe(e.pos))) return false;
@@ -426,8 +397,14 @@ const pro: any = {
         if (!MIN_CPU && global.StrategyMarket && isCpuFeatureEnabled("market") && HelperCpuUsed.shouldRun(10)
             && canRunColdOptional(8)) {
             const batch = Math.floor(Game.time / 10) % 4;
-            for (let index = batch; index < objects.rooms.length; index += 4) {
-                HelperError.catchError(() => StrategyMarket.exec(objects.rooms[index]), objects.rooms[index].name);
+            const fast = Game.shard.name === "shard2";
+            for (let index = fast ? 0 : batch; index < objects.rooms.length; index += fast ? 1 : 4) {
+                const room = objects.rooms[index];
+                const salesOnly = index % 4 !== batch;
+                if (salesOnly && (!room.terminal || room.terminal.cooldown || room.terminal._send
+                    || !Object.keys(room.terminal.store).some((k: string) => room.terminal.store[k] > 0
+                        && (COMMODITIES as any)[k]?.level >= 3))) continue;
+                HelperError.catchError(() => StrategyMarket.exec(room, salesOnly), room.name);
             }
         }
         if (!MIN_CPU && global.StrategyMarket && isCpuFeatureEnabled("market")
@@ -524,10 +501,35 @@ function mainLoop(): void {
         if (!MIN_CPU && shouldRunPowerCreeps()) {
             HelperError.runEach(objects.powerCreeps, (e: any) => e._nukeEvacHandled === Game.time || e.spawning || (e.ticksToLive && e.execLastTask()));
         }
-        // 桶见底（bucket<=40）极限分支刻意保留严格白名单：只保战斗与核心搬运。
+        if (global.StrategyFactoryPowerCreep) HelperError.catchError(() => StrategyFactoryPowerCreep.exec());
+        // The emergency loop skips ordinary room dispatch. Existing resource
+        // missions still need registration, replacements and collection.
+        if (Game.shard.name === "shard3") {
+            HelperError.runEach(objects.creeps.filter(runningResourceMission), (c: any) => c.execRegFun());
+            const pb = global.StrategyPowerBank && isCpuFeatureEnabled("powerBank");
+            if (pb && ManagerFlags.hasPrefix("spawnTeam")) HelperError.catchError(() => StrategyPowerBank.execSpawnTeams());
+            const jobs: [string, any][] = [
+                ["powerBank", pb && StrategyPowerBank],
+                ["deposit", isCpuFeatureEnabled("deposits") && global.StrategyDeposits],
+            ];
+            for (const [kind, strategy] of jobs) {
+                if (!strategy || !ManagerFlags.hasPrefix(kind)) continue;
+                const homes = new Set<string>(ManagerFlags.getFlagsByPrefix(kind).map((f: any) => f.getRoomName()));
+                for (const name of homes) {
+                    if ((Game.rooms as any)[name]?.my) {
+                        HelperError.catchError(() => strategy.exec((Game.rooms as any)[name]), kind);
+                    }
+                }
+            }
+        }
+        // Core roles run first. Field operations still move and deliver cargo.
         HelperError.runEach(objects.creeps.filter((e: any) => ROLE_PRIORITY[e.memory.role] > 0),
-            (e: any) => e._nukeEvacHandled === Game.time || e.spawning
-                || shouldPauseOptionalMissionCreep(e) || e.execLastTask());
+            (e: any) => e._nukeEvacHandled === Game.time || e.spawning || e.execLastTask());
+        HelperError.runEach(objects.creeps.filter((e: any) => runningResourceMission(e) && !(ROLE_PRIORITY[e.memory.role] > 0)), (e: any) => {
+            if (e._nukeEvacHandled === Game.time || e.spawning) return;
+            resumeResourceMission(e);
+            e.execLastTask();
+        });
     }
     const afterWorkStart = game._coreCpuProfile ? Game.cpu.getUsed() : 0;
     pro.afterWork();

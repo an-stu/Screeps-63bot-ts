@@ -40,9 +40,9 @@
             }
         }
     } else {
-        if (attacker) this.$moveTo(attacker.pos);
+        this.$moveTo(attacker.pos);
         let healed = false;
-        if (attacker && attacker.hits < attacker.hitsMax) {
+        if (attacker.hits < attacker.hitsMax) {
             if (this.heal(attacker) === ERR_NOT_IN_RANGE) {
                 this.moveTo(attacker);
             }
@@ -67,9 +67,9 @@
 };
 
 /**
- * 攻手主循环：跨房时先到 25,25 落脚等奶妈跟上，同房则交给内部 `atk` 清场。
+ * 攻手主循环：跨房时掉血先在当前房 25,25 等奶妈跟上，满血直接推进，其余情况照常清场。
  * 目标优先级：手动 atkl2Target > 3 tick 目标缓存 > 房内敌爬（2..48）> 入侵核心 > 敌对/中立建筑。
- * 血量低于上限 4400 时往最近出口撤。
+ * 血量比上限少 4400 以上时往最近出口撤。
  */
 (Creep.prototype as any).attack2 = function (this: any): void {
     const flag = Game.flags[this.headTask().id];
@@ -168,36 +168,26 @@
 global.atkl2Target = undefined;
 
 const pro: any = {
-    /** RCL6 攻手体型：8 TOUGH + 14 ATTACK + 22 MOVE。 */
-    attackBody_l6: ManagerCreeps.calcBodyPart({ [TOUGH]: 8, [ATTACK]: 14, [MOVE]: 22 }),
-    /** RCL6 奶妈体型：3 TOUGH + 10 MOVE + 7 HEAL。 */
-    healBody_l6: ManagerCreeps.calcBodyPart({ [TOUGH]: 3, [MOVE]: 10, [HEAL]: 7 }),
-    /** RCL8 攻手体型：25 MOVE + 25 ATTACK。 */
-    attackBody_l8: ManagerCreeps.calcBodyPart({ [MOVE]: 25, [ATTACK]: 25 }),
-    /** RCL8 奶妈体型：25 MOVE + 25 HEAL。 */
-    healBody_l8: ManagerCreeps.calcBodyPart({ [MOVE]: 25, [HEAL]: 25 }),
-
-    /** 强化攻手体型：40 ATTACK + 10 MOVE（当前实际使用）。 */
+    /** 强化攻手体型：40 ATTACK + 10 MOVE。 */
     attackBody_boost: ManagerCreeps.calcBodyPart({ [ATTACK]: 40, [MOVE]: 10 }),
     /** 强化攻手资源：30*40 attack + 30*10 fatigue。 */
     attackBoostRes: { [BOOST_RES.attack[2]]: 30 * 40, [BOOST_RES.fatigue[2]]: 30 * 10 },
-    /** 强化奶妈体型：40 HEAL + 10 MOVE（当前实际使用）。 */
+    /** 强化奶妈体型：40 HEAL + 10 MOVE。 */
     healBody_boost: ManagerCreeps.calcBodyPart({ [HEAL]: 40, [MOVE]: 10 }),
     /** 强化奶妈资源：30*40 heal + 30*10 fatigue。 */
     healBoostRes: { [BOOST_RES.heal[2]]: 30 * 40, [BOOST_RES.fatigue[2]]: 30 * 10 },
 
-    /** 攻手体型（spawnRoom 参数保留，统一走强化版）。 */
+    /** 攻手体型（保留 spawnRoom 参数，统一走强化版）。 */
     getAttackBody(_spawnRoom: any): any {
         return pro.attackBody_boost;
     },
-    /** 奶妈体型（spawnRoom 参数保留，统一走强化版）。 */
+    /** 奶妈体型（保留 spawnRoom 参数，统一走强化版）。 */
     getHealBody(_spawnRoom: any): any {
         return pro.healBody_boost;
     },
     /**
      * 补员：先清掉已阵亡的名字（孵化中也算存活），10 tick 内只派一次，缺谁补谁。
-     * 旧版生成条件写成 `spawnRoom.length<=8`（Room 无 length，W33N53.length 实测 undefined）恒为 false，
-     * l2 一次兵都没出过；现在直接出兵，派出后立即占位、避免 150 tick 孵化期内重复排队。
+     * 派出后立即把返回的爬名写进旗记忆占位，避免 150 tick 孵化期内重复排队。
      */
     execSpawn(flag: any): void {
         const aliveOrSpawning = (n: string): boolean => {

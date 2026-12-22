@@ -1,8 +1,8 @@
 /**
  * 引擎对象原型扩展的类型声明。
  *
- * 这些方法由 src/prototypes/*.ts 在运行时挂到 Screeps 引擎对象上，
- * 集中声明在这里，避免各模块重复 declare。
+ * 这些方法由 src/prototypes/*.ts 以及各 station/strategy 模块在运行时挂到
+ * Screeps 引擎对象上，集中声明在这里供类型检查与查阅。
  */
 
 /** Store 扩展（src/prototypes/store.ts），合并到 StoreBase。 */
@@ -92,6 +92,8 @@ interface Room {
     _carryFactory?: boolean;
     spawnFailure?: boolean;
     _roadContainerWorkTiles?: Set<number>;
+    /** 本 tick 主房已有道路格集合（sources_pro2 捷径判定用）。 */
+    _outerShortcutRoadTiles?: Set<string>;
     getHostileCreeps(): Creep[];
     getHostileStructures(): Structure[];
     hashCode(): number;
@@ -128,7 +130,7 @@ interface Creep {
     execLastTask(): this;
     mainRoom(): Room;
     lastTaskObj(): any;
-    goTo(target?: any, opts?: any): void;
+    goTo(target?: any): void;
 
     sayHeadTask(): void;
     sayLastTask(): void;
@@ -206,9 +208,8 @@ interface Creep {
     tradeCarryFull(): void;
     tradeResourceCrossShard(): void;
 
-    /** raL1 视野哨（src/strategies/raL1Watch.ts）。 */
+    /** 已退役 raL1 视野哨角色的遗留任务清理（src/prototypes/creep.ts）。 */
     raL1Watch(): any;
-    registerRaL1Watch(): void;
 
     /** 近战主防（src/strategies/meleeDefense.ts / meleeDefenseLegacy.ts）。 */
     holdMeleeSentry(): void;
@@ -252,6 +253,44 @@ interface Creep {
     registerCrossShardGarrison(): void;
     crossShardGarrison(): void;
     crossShardGarrisonScout(): void;
+
+    /** 两人小队（src/strategies/atkL2.ts）。 */
+    registerAtk2(): void;
+    registerHeal2(): void;
+    heal2(): void;
+    attack2(): void;
+
+    /** 清扫建造（src/strategies/cleanBuild.ts）。 */
+    registerCleanBuild(): void;
+    cleanBuild(): void;
+    collectStructEnergy(): void;
+    renewWithEnergy(): void;
+    upgradeWithEnergy(): void;
+
+    /** NPC 车队（src/strategies/npcConvoy.ts）。 */
+    npcConvoyIntercept(): void;
+    npcConvoySalvage(): void;
+    npcConvoySalvageLocal(): void;
+
+    /** 资源平衡（src/strategies/resourceBalance.ts）。 */
+    registerBalanceTerminalResource(): void;
+    balanceTerminalResource(): any;
+    roomStorageEmpty(): void;
+
+    /** 能量银行（src/strategies/powerBank.ts）。 */
+    registerAttackerPB(): void;
+    registerHealerPB(): void;
+    registerCarrierPB(): void;
+    AttackerPB(): any;
+    HealerPB(): any;
+    PBAttackBorder(): void;
+    carrierPB(): any;
+
+    /** 防守队（src/strategies/warDefenseCore.ts）。 */
+    registerDefenseAttacker(): void;
+    registerDefenseHealer(): void;
+    defenseAttacker(): void;
+    defenseHealer(): void;
 
     /** 战争小队基础（src/strategies/warTeamCore.ts）。 */
     doNothing(): void;
@@ -375,7 +414,7 @@ interface PowerCreep {
     execLastTask(): void;
     mainRoom(): Room;
     lastTaskObj(): any;
-    goTo(target: any): void;
+    goTo(target?: any): void;
 
     spawnPowerCreep(powerSpawn: StructurePowerSpawn, role: string, roomName: string): number;
     needRenewInRoom(): boolean;

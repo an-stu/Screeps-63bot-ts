@@ -282,7 +282,7 @@ function runTick(tick) {
 for (let tick = 1; tick <= 3; tick++) runTick(tick);
 assert.equal(carrierTicks, 3, "cold budget must not pause active carriers");
 assert.ok(Memory.creeps.alive);
-assert.equal(Memory.creeps.gone, undefined, "dead creep memory should be removed");
+assert.ok(Memory.creeps.gone, "dead creep memory cleanup is staggered to every 5 ticks");
 assert.equal(sandbox.TalkCustom, undefined, "disabled automatic chat must leave the corpus unloaded");
 const firstBoot = Memory.codeHealth.coldBoot;
 assert.deepEqual([firstBoot.beforeMain, firstBoot.memory, firstBoot.mount, firstBoot.firstTickCpu], [1, 2, 0, 3]);
@@ -300,7 +300,10 @@ for (let tick = 4; tick <= 51; tick++) {
     Game.cpu.bucket = 10001 - tick;
     runTick(tick);
     if (tick === 4) assert.deepEqual(optional, []);
-    if (tick === 5) assert.deepEqual(optional, ["visual"]);
+    if (tick === 5) {
+        assert.deepEqual(optional, ["visual"]);
+        assert.equal(Memory.creeps.gone, undefined, "dead creep memory should be removed every 5 ticks");
+    }
     if (tick === 17) assert.deepEqual(optional, ["roads"], "only one background job per cold tick");
     if (tick === 18) assert.deepEqual(optional, [], "reserve the last 2 CPU during the cold window");
     if (tick === 51) assert.deepEqual(optional, ["roads", "visual"], "normal cadence resumes");
@@ -450,6 +453,7 @@ if (fakeStore.isEmpty()) throw new Error("Store.isEmpty 错误");
 if (fakeStore.getAllResTypeCount() !== 105) throw new Error("Store.getAllResTypeCount 错误");
 if (fakeStore.getLabReactionCnt() !== 5) throw new Error("Store.getLabReactionCnt 错误");
 const terminal = new sandbox.StructureTerminal();
+terminal.pos = { roomName: "W1N1" };
 if (terminal.send("energy", 10, "W2N2") !== 0) throw new Error("terminal.send 首次应成功");
 if (terminal.send("energy", 10, "W2N2") !== -6) throw new Error("terminal.send 二次应 ERR_TIRED");
 

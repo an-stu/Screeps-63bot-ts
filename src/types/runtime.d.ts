@@ -1,11 +1,11 @@
 /**
- * Screeps 运行时提供的、但 @types/screeps 未声明的全局对象。
+ * Screeps 运行时提供的、但 @types/screeps 未声明的全局对象与全局变量。
  *
  * 说明：tsconfig 只加载 `screeps` 类型（不含 DOM / Node），
- * 这里补上控制台、模块加载等运行时能力，避免误用浏览器或 Node API。
+ * 这里补上控制台、模块加载、WebAssembly 等运行时能力，避免误用浏览器或 Node API。
  */
 
-/** Screeps 的全局对象，模块之间通过它共享状态（旧代码的主要通信方式）。 */
+/** Screeps 的全局对象，模块之间通过它共享状态。 */
 declare var global: any;
 
 /** 游戏内 console。`logUnsafe` 是部分私服/工具链提供的扩展。 */
@@ -35,8 +35,16 @@ declare var randomId: () => string;
 declare const RESOURCE_CPU_UNLOCK: string;
 
 /**
- * 由 prototype_room.ts 挂到 Room.prototype 上的便捷字段
- * （官方 API 没有 room.my，旧代码大量使用）。
+ * Terminal Nodes（2026-12-16 游戏更新）：同 shard 两房之间是否存在活跃节点链。
+ * 旧引擎/私服没有该 API，调用前要用 typeof 守卫并按全连通处理。
+ */
+interface GameMap {
+    hasTerminalConnection?(room1: string, room2: string): boolean;
+}
+
+/**
+ * Room.prototype 上的扩展字段与便捷 API（由 src/core/structureCache.ts、
+ * src/prototypes/room.ts、src/stations/lab.ts 等挂载；官方 API 没有 room.my）。
  */
 interface Room {
     /** 本 tick 待满足的强化需求（strategies/raL6、station_lab 共用）。 */
@@ -49,7 +57,7 @@ interface Room {
     mass_stores?: any[];
     getStructures(): any[];
     update(type?: string): void;
-    /** @types/screeps 3.x 未收录的后期 API。 */
+    /** @types/screeps 3.x 未收录的后期 API（factory 由 structureCache 提供）。 */
     factory?: StructureFactory;
     labs?: StructureLab[];
 }
@@ -70,13 +78,19 @@ declare namespace WebAssembly {
 }
 
 /**
- * 各业务模块挂到 global 上的命名空间。
- *
- * 第一轮移植时先声明为 any，随着对应模块被翻译成 TypeScript，
- * 会逐步替换成真实类型（见 docs/PORTING.md 的进度表）。
+ * 各业务模块挂到 global 上的命名空间、全局常量与工具函数。
+ * 这里的名字与 src 中各模块的 `global.xxx = ...` 赋值一一对应。
  */
 declare var Logger: any;
 declare var Utils: any;
+declare var UtilsTask: any;
+declare var HelperError: any;
+declare var HelperCpuUsed: any;
+declare var HelperRoomResource: any;
+declare var HelperVisual: any;
+declare var HelperTelemetrySegment: any;
+declare var ConsoleDashboard: any;
+
 declare var minPlaneCnt: number;
 declare var LAB_REACTIONS: { [product: string]: string[] };
 declare var LAB_REACTIONS_KEYS: string[];
@@ -95,18 +109,14 @@ declare var ROLE_PRIORITY_ALLOWED: (role: string) => boolean;
 declare var SPECIAL_ROOM: Set<string>;
 declare var RES_PRIORITY_LIST: string[];
 declare var RES_PRIORITY_MAP: { [resource: string]: number };
-declare var UtilsTask: any;
-declare var HelperError: any;
-declare var HelperCpuUsed: any;
-declare var HelperRoomResource: any;
-declare var HelperVisual: any;
+declare var OPS_MAX_CARRY_CNT: number;
+declare var OPS_MIN_CARRY_CNT: number;
 declare var missionFunc: { [name: string]: (data: any) => boolean };
 declare var missionCallBack: { [name: string]: (data: any) => any };
 declare var sendRes: (fromRoomName: string, toRoomName: string, resType: any, amount: number) => number;
 declare var structuresShape: { [structure: string]: string };
 declare var structuresColor: { [structure: string]: string };
-declare var HelperTelemetrySegment: any;
-declare var ConsoleDashboard: any;
+
 declare var PriorityQueue: typeof import("../core/priorityQueue").PriorityQueue;
 declare var NewNode: typeof import("../core/priorityQueue").NewNode;
 declare var ReclaimNode: typeof import("../core/priorityQueue").ReclaimNode;
@@ -114,13 +124,16 @@ declare var UnionFind: typeof import("../core/algorithm").UnionFind;
 declare var bipartiteGraphMatching: typeof import("../core/algorithm").bipartiteGraphMatching;
 declare var BetterMove: any;
 declare var RoomArray: any;
+
 declare var ManagerRooms: any;
 declare var ManagerCreeps: any;
 declare var ManagerFlags: any;
+declare var ResourceDispatch: any;
 declare var ManagerPlanner: any;
 declare var ManagerAutoPlanner: any;
 declare var ManagerMissions: any;
 declare var ManagerCrossShard: any;
+
 declare var StationDefense: any;
 declare var StationSiege: any;
 declare var StationSources: any;
@@ -133,6 +146,7 @@ declare var StationTower: any;
 declare var StationLab: any;
 declare var StationFactory: any;
 declare var StationObserver: any;
+
 declare var WarDamageCal: any;
 declare var WarCache: any;
 declare var WarTeamCore: any;
@@ -143,6 +157,13 @@ declare var WarDefenseCore: any;
 declare var WarPowerCreepOperator: any;
 declare var TeamRaL1: any;
 declare var teamL2: any;
+declare var SpawnTeam: any;
+declare var ManageTeam: any;
+declare var CrossShardGarrison: any;
+declare var MeleeDefense: any;
+declare var MeleeDefenseLegacy: any;
+declare var warMap: any;
+
 declare var StrategyNpcConvoy: any;
 declare var StrategyLowLevel: any;
 declare var StrategyHighLevel: any;
@@ -170,38 +191,14 @@ declare var StrategyGCLRoom: any;
 declare var StrategyAtkl2: any;
 declare var StrategyDefenserHighWay: any;
 declare var RaLCombat: any;
-declare var warMap: any;
-declare var SpawnTeam: any;
-declare var ManageTeam: any;
-declare var WarTeamCore: any;
-declare var WarTeamFlag: any;
-declare var WarPowerCreepOperator: any;
-declare var WarCache: any;
-declare var WarDamageCal: any;
 declare var RaL6Keeper: any;
-declare var StrategyOuterHarvest: any;
-declare var StrategyMinSizeRoom: any;
-declare var StrategyBlockRoom: any;
-declare var StrategyPillage: any;
-declare var StrategyCleanBuild: any;
-declare var StrategyDefenserHighWay: any;
-declare var StrategyAtkl2: any;
-declare var StrategyScouter: any;
-declare var StrategyFactoryPowerCreep: any;
-declare var WarDefenseCore: any;
+declare var RaL1Siege: any;
 declare var raL1Target: string | undefined;
 declare var atkl2Target: string | undefined;
-declare var RaL6Keeper: any;
-declare var RaL1Watch: any;
-declare var RaL1Siege: any;
-declare var SpawnTeam: any;
-declare var ManageTeam: any;
-declare var CrossShardGarrison: any;
-declare var MeleeDefense: any;
-declare var MeleeDefenseLegacy: any;
-declare var Talk: any;
+
 declare var TalkAll: any;
 declare var TalkCustom: any;
+
 declare var isSaveCpu: boolean;
 declare var taskDispatchThrottle: boolean;
 declare var MIN_CPU: boolean;

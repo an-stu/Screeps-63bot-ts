@@ -1,5 +1,5 @@
 /**
- * raL1 拆迁模式（原 modules/strategy_raL1Siege.js，283 行，global.RaL1Siege）。
+ * raL1 拆迁模式（原 modules/strategy_raL1Siege.js，global.RaL1Siege）。
  *
  * 用户 2026-12-03：目标房被 reserve/claim 后建筑能拆的都拆，但先算好塔和敌对爬的伤害，
  * 不要站桩被打死。
@@ -19,9 +19,9 @@
  * 导出的全局名：global.RaL1Siege（唯一）。本模块不定义 Creep.prototype 方法。
  */
 
-/** container/road 的优先级（源码字面量 5，也是未列出建筑的缺省优先级）。 */
+/** container/road 的优先级（5，也是未列出建筑的缺省优先级）。 */
 const PRIORITY_CONTAINER = 5;
-/** 墙/rampart 的优先级（源码字面量 6，低于此值的建筑都优先于墙）。 */
+/** 墙/rampart 的优先级（6，低于此值的建筑都优先于墙）。 */
 const PRIORITY_WALL = 6;
 
 /** 拆建筑的目标优先级表：数字越小越优先。 */
@@ -49,7 +49,7 @@ const SAFE_MARGIN = 800;
 const MIN_ENGAGE_HP = 2000;
 /** 墙/rampart 拆完后必须给寿命留的余量（tick）。 */
 const WALL_RESERVE = 400;
-/** 塔参战所需的最低能量（与源码的 10 一致）。 */
+/** 塔参战所需的最低能量。 */
 const TOWER_MIN_ENERGY = 10;
 /** 远程攻击的射程（也是敌对爬的远程射程）。 */
 const CREEP_ATTACK_RANGE = 3;
@@ -65,9 +65,9 @@ const ROOM_CENTER = 25;
 const EDGE_MIN = 1;
 /** 房间内可行走格的上界。 */
 const EDGE_MAX = 48;
-/** 不安全候选位的评分惩罚（源码 1e6）。 */
+/** 不安全候选位的评分惩罚。 */
 const SCORE_UNSAFE = 1e6;
-/** 净掉血在评分里的权重（源码 100）。 */
+/** 净掉血在评分里的权重。 */
 const SCORE_NET_WEIGHT = 100;
 
 /** 两点切比雪夫距离（Screeps 的「射程」定义）。 */

@@ -124,7 +124,8 @@ const pro: any = {
 
     /**
      * 在我方房间随机位置新建 `spawnTeam_*` 旗并写入孵化请求。
-     * @param memory {spawnList:[SpawnUnit], roomName:String}
+     * @param memory {{ spawnList: any[], roomName: string }} 孵化队列配置
+     * @returns 是否成功创建
      */
     createSpawnFlag(memory: any): boolean {
         const targetRoomName = memory.roomName;

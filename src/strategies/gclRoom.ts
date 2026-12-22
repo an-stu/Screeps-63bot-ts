@@ -249,7 +249,7 @@ Creep.prototype.GCLCarrier = function (this: any): void {
 };
 
 const pro: any = {
-    /** 按旗名的方向算 lab/spawn/tower/storage/terminal 坐标，并按 3 tick 节流立工地。 */
+    /** 按旗名的方向算 lab/spawn/tower/storage/terminal 坐标；每 61 tick（exec 每 3 tick 跑一次，合 183 tick）检查并补工地。 */
     createStructs(flag: any): void {
         let rotate = flag.getNameSplit()[3];
         if (rotate === "top") rotate = 1;
@@ -292,8 +292,8 @@ const pro: any = {
 
     /**
      * 该房需要几只升级爬（按 storage 能量折算，RCL8 不需要）。
-     * `room._upgraderCntNeed` 是 per-tick 缓存：room 对象每 tick 重建，首次调用必然不存在，
-     * 所以判据必须是 `=== undefined` 才计算（旧写法 `!== undefined` 恒跳过，导致一只都生不出来）。
+     * `room._upgraderCntNeed` 是 per-tick 缓存：room 对象每 tick 重建，首次调用必为
+     * `undefined`，所以判据必须是 `=== undefined` 才计算。
      */
     getUpgraderCntNeed(flag: any, room: any): number {
         if (room._upgraderCntNeed === undefined) {
@@ -434,8 +434,9 @@ const pro: any = {
         const boostRes = GCL_BOOST_RES.filter((e: string) => StationCarry.roomMassStoreCnt(room, e) < 32000);
         let sentTime = 0;
 
-        const targetRooms = ManagerRooms.getNormalRoom().filter((e: any) => e.name !== room.name && e.terminal)
-            .map((e: any) => [e, Game.map.getRoomLinearDistance(e.name, room.name, true)])
+        const targetRooms = ManagerRooms.getNormalRoom().filter((e: any) => e.name !== room.name && e.terminal
+            && (typeof Utils === "undefined" || !Utils.terminalLinked || Utils.terminalLinked(room.name, e.name)))
+            .map((e: any) => [e, Game.map.getRoomLinearDistance(e.name, room.name)])
             .sort((a: any, b: any) => a[1] - b[1]).map((e: any) => e[0]);
 
         // 先把本房 terminal 里不该留的资源全推给供能房
@@ -457,7 +458,7 @@ const pro: any = {
         sentTime = 0;
         const myRoomEnergyCnt = StationCarry.roomMassStoreCnt(room, RESOURCE_ENERGY);
         if (room.terminal.store[RESOURCE_ENERGY] < 150000) {
-            targetRooms.filter((e: any) => Game.map.getRoomLinearDistance(e.name, room.name, true) <= 12 && !e.terminal._send)
+            targetRooms.filter((e: any) => Game.map.getRoomLinearDistance(e.name, room.name) <= 12 && !e.terminal._send)
                 .map((fromRoom2: any) => {
                     if (sentTime > TERMINAL_SEND_BUDGET) return;
                     const energyCnt = StationCarry.roomMassStoreCnt(fromRoom2, RESOURCE_ENERGY);

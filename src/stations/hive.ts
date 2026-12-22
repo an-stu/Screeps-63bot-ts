@@ -74,7 +74,6 @@ Creep.prototype.fillHive = function (this: any): void {
 
 const pro = {
     stationName: "stationHive",
-    _time: 0,
 
     /** 生成 fillHive 任务并登记预约量。 */
     generatorFillHiveTask(room: any, creep: any): any {
@@ -103,7 +102,13 @@ const pro = {
         const gameAny = Game as any;
         if (gameAny._ecoAbundance && gameAny._ecoAbundance.t === Game.time) return gameAny._ecoAbundance.on;
         const rooms: Room[] = (gameAny._coreObjects ? gameAny._coreObjects.rooms : Object.values(Game.rooms))
-            .filter((r: any) => r.controller && r.controller.my);
+            // 2026-12-17：重建中的房（safeRecovery，能量必然被工程抽到 0）和还没起
+            // Terminal 的低级房（RCL<6，规模本来就小）不该拉低全片的「能量充裕」判定。
+            // 现场：shard2 W31N51 重建（0 能量）+ E51S9 RCL4（33k、无 terminal）
+            // 让 min < 40k、abundant 长期恒 false ⇒ autoBuy 每 100 tick 停掉全部
+            // 非能量买单，商品/矿物采购与高级合成链路一起停摆。
+            .filter((r: any) => r.controller && r.controller.my
+                && r.terminal && r.terminal.my && !(r.memory && r.memory.safeRecovery));
         let total = 0;
         let min = Infinity;
         let n = 0;
@@ -170,7 +175,7 @@ const pro = {
         };
         let room: any;
         const getDistinct = function (roomName1: string, roomName2: string): any {
-            let dist: any = Game.map.getRoomLinearDistance(roomName1, roomName2, false);
+            let dist: any = Game.map.getRoomLinearDistance(roomName1, roomName2);
             if (dist < minRoomDistinct) dist = Game.map.findRoute(roomName1, roomName2, ops);
             return dist;
         };
@@ -219,6 +224,10 @@ const pro = {
             Logger.log("Hive", "room not yours cannot spawn in " + targetRoomName);
             return;
         }
+        // Check the actual spawning room even for queued and legacy team orders.
+        if (room.memory?.pausePowerBank && (role === "PBer" || role === "PBCarrier"
+            || tasks?.some((t: any) => t.taskName === "AttackerPB" || t.taskName === "HealerPB"))) return null;
+        if (room.memory?.pauseDeposit && ["harDeposits", "carrierDeposits", "depositDefender", "depositRangedGuard"].includes(role)) return null;
         // 特殊防守房警戒期只允许 carrier/worker/防守爬（用户 2026-12-03）。
         if (global.StationDefense && StationDefense.spawnAllowedDuringAlert
             && !StationDefense.spawnAllowedDuringAlert(room, role)) return null;

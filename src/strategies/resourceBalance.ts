@@ -23,6 +23,18 @@ function evacRank(res: string): number {
     if (/_bar$/.test(res)) return 3;
     return 1;
 }
+// 启用了本地主防（meleeDefense）的要塞房高额囤料目标（主防 T3 优先囤足多轮战损，兼顾治疗、远程与修墙/建造 LH 系列）
+const EMERGENCY_DEFENSE_BOOSTS: { [res: string]: number } = {
+    XUH2O: 18000, // 主防攻击（16× 37A meleeSentry）
+    XGHO2: 6000,  // 主防减伤
+    XZHO2: 9000,  // 主防移速
+    XLHO2: 12000, // 治疗 T3
+    XKHO2: 6000,  // 远程 T3
+    XLH2O: 12000, // 修墙/建造 T3（W31N51 实测原先为 0）
+    LH2O: 6000,   // 修墙/建造 T2（W31N51 实测原先为 0）
+    LH: 12000,    // 修墙/建造 T1（shard2 全局 320k+ 充裕）
+};
+const EMERGENCY_DEFENSE_BOOST_KEEP = 900; // 发送方至少保留自身 1× 缓冲余量
 
 /** storage 剩余容量低于该值（1 万）即视为爆仓，开始向外泄压。 */
 const STORAGE_MIN_CAP_CNT = 10000;
@@ -32,6 +44,16 @@ const NOT_FULL_SEND_RES_SET: Set<string> = [RESOURCE_ENERGY as string, "U", "L",
 
 /** 运费预算：发送端 terminal 至少保留这么多能量（运费 + 留给市场 deal 的底火）。 */
 const FREIGHT_ENERGY_FLOOR = 2000;
+// ==== 能量调度政策（用户 2026-12-17）====
+// 能量过多时先增加消耗（RCL8 多修墙见 StationDefense.getRepairWorkerLimit，
+// 非满级多 upgrade 见 StationUpgrade.spawnUpgrader）；满级且墙满（没有了修墙
+// 缺口）的富余能量 → terminal.send 给需要能量的房间（离得近 + 比市场便宜才发）
+// 或直接卖给出价最高的买单。所有比价都用能量历史均价 P 折算。
+const ENERGY_UPGRADE_TARGET = 200000;      // 非满级升级房的能量目标（storage+terminal）
+const ENERGY_SURPLUS_KEEP = 150000;        // 满级且墙满房的留存线，超出部分可外送/出售
+const ENERGY_TRANSFER_MAX_FRAC = 0.5;      // 送能量运费占比上限（再远直接放弃 send）
+const ENERGY_SELL_NET_FLOOR = 0.5;         // 卖富余能量：净价 ≥ 参考价 × 此值 才成交
+const ENERGY_SURPLUS_MIN_SEND = 5000;      // 富余外送/出售的最小批量
 
 /** terminal 目标存量里的化合物名单（T1~T3 强化资源），统一按 3000 持有。 */
 const RES_BALANCE_COMPOUNDS = ["O", "L", "H", "X", "K", "Z", "U", "OH", "GH2O", "LH2O", "GH", "LH", "ZHO2",
@@ -64,7 +86,7 @@ const RES_BALANCE_ROOM: { [resType: string]: number } = (function (): { [resType
     obj[RESOURCE_METAL] = 3000;
     obj[RESOURCE_MIST] = 3000;
 
-    // bar
+    // 压缩 bar
     obj[RESOURCE_UTRIUM_BAR] = 3000;
     obj[RESOURCE_LEMERGIUM_BAR] = 3000;
     obj[RESOURCE_ZYNTHIUM_BAR] = 3000;
@@ -96,6 +118,7 @@ const RES_HOLD_ROOM: { [resType: string]: number } = (function (): { [resType: s
  * 搬不动的从缓存里删掉。会 `return this.popTask()`，故返回类型为 any。
  */
 (Creep.prototype as any).balanceTerminalResource = function (this: any): any {
+    if (exitFlag(this.room)) return this.popTask();
     const needBalance = pro.resRoomBalanceCache[this.room.name];
     const resTypes: string[] = _.keys(needBalance) // 从小到大排序
         .sort((a: any, b: any) => (this.room.terminal.store[a] || 0) - (this.room.terminal.store[b] || 0));
@@ -117,6 +140,34 @@ const RES_HOLD_ROOM: { [resType: string]: number } = (function (): { [resType: s
             return;
         }
     }
+    // 终端快满（<30k 空位）或专属排空 carrier（只要 terminal 能量 >50k 或空位 <100k）
+    // 且 storage 仍有空余时，优先把 terminal 多余能量（>50k）或超额储备（如 XUH2O >3000）
+    // 排入 storage，尽可能把 storage 塞满并腾出市场直购/收货空间。
+    const isDrain = this.memory?.drainTerminal === true;
+    const drainCap = isDrain ? 100000 : 30000;
+    const needDrainNow = (this.room.terminal.store.getFreeCapacity?.() ?? Infinity) < drainCap
+        || (isDrain && tE > 50000);
+    if (this.ticksToLive > 30 && this.store.getResTypeList().length === 0
+        && this.room.storage && needDrainNow
+        && (this.room.storage.store.getFreeCapacity?.() ?? 0) >= 1000) {
+        const drainE = tE - 50000;
+        const drainRes = drainE > 0 ? RESOURCE_ENERGY
+            : resTypes.find((k: string) => (this.room.terminal.store[k] || 0) > (RES_BALANCE_ROOM[k] || RES_HOLD_ROOM[k]));
+        const drainExcess = drainRes === RESOURCE_ENERGY ? drainE
+            : (drainRes ? (this.room.terminal.store[drainRes] || 0) - (RES_BALANCE_ROOM[drainRes] || RES_HOLD_ROOM[drainRes]) : 0);
+        if (drainRes && drainExcess > 0) {
+            const amount = Math.min(drainExcess, this.store.getFreeCapacity(drainRes),
+                this.room.storage.store.getFreeCapacity(drainRes));
+            if (amount > 0) {
+                this.addTask([
+                    UtilsTask.task(this.room.storage, "fillRes", undefined, { resType: drainRes, resCount: amount }),
+                    UtilsTask.task(this.room.terminal, "carryRes", undefined, { resType: drainRes, resCount: amount }),
+                ]);
+                this.execLastTask();
+                return;
+            }
+        }
+    }
     while (resTypes.head()) {
         const resType = resTypes.head();
         const resCnt = RES_BALANCE_ROOM[resType] || RES_HOLD_ROOM[resType];
@@ -124,7 +175,7 @@ const RES_HOLD_ROOM: { [resType: string]: number } = (function (): { [resType: s
             || (terminal.store[resType] || 0) > resCnt && storage.store.getFreeCapacity(resType) > 0) break;
         delete needBalance[resTypes.shift() as string];
     }
-    if (this._balanceTerminalResource > 5) return this.popTask();
+    if (!this.memory?.drainTerminal && this._balanceTerminalResource > 5) return this.popTask();
     this._balanceTerminalResource = (this._balanceTerminalResource || 0) + 1;
     const resType = resTypes.head();
     if (resType && this.ticksToLive > 30 && this.store.getResTypeList().length === 0) {
@@ -197,7 +248,209 @@ const RES_HOLD_ROOM: { [resType: string]: number } = (function (): { [resType: s
     this.execLastTask();
 };
 
+// evacuate_<房名> 旗只对同名房有效，单靠旗不会 unclaim；
+// 完成还需要连续两次干净扫描和之后的确认。
+function exitFlag(room: any): any {
+    const f = Game.flags?.["evacuate_" + room.name];
+    return f?.pos.roomName === room.name && room.controller?.my ? f : undefined;
+}
+
+function exitTargets(room: any): any[] {
+    return Object.values(Game.rooms).filter((r: any) => r !== room && r.controller?.my && r.terminal?.my
+        && !exitFlag(r) && r.terminal.isActive() && !r.getHostileCreeps().length
+        && (Game.map as any).hasTerminalConnection(room.name, r.name))
+        .sort((a: any, b: any) => Game.map.getRoomLinearDistance(room.name, a.name) - Game.map.getRoomLinearDistance(room.name, b.name));
+}
+
+function exitAmount(from: string, to: string, available: number, energy: number, sale: boolean): number {
+    let lo = 0;
+    let hi = Math.floor(available);
+    while (lo < hi) {
+        const n = Math.ceil((hi + lo) / 2);
+        if (Game.market.calcTransactionCost(n, from, to) + (sale ? n : 0) <= energy) lo = n;
+        else hi = n - 1;
+    }
+    return lo;
+}
+
+function exitSale(room: any, m: any, energy: number): any {
+    const history: number[] = Game.market.getHistory(RESOURCE_ENERGY).slice(-7).map((x: any) => x.avgPrice)
+        .filter((p: number) => p > 0).sort((a: number, b: number) => a - b);
+    const ref = history[Math.floor(history.length / 2)];
+    if (!ref) return;
+    let best: any;
+    for (const o of Game.market.getAllOrders({ type: ORDER_BUY, resourceType: RESOURCE_ENERGY })) {
+        if (!o.roomName || !o.amount || Game.market.orders[o.id] || Game.rooms[o.roomName]?.controller?.my
+            || o.price < ref * 0.8 || !(Game.map as any).hasTerminalConnection(room.name, o.roomName)) continue;
+        const amount = exitAmount(room.name, o.roomName, Math.min(50000, o.amount), energy, true);
+        if (!amount) continue;
+        const fee = Game.market.calcTransactionCost(amount, room.name, o.roomName);
+        const net = amount * o.price / (amount + fee);
+        if (net >= ref * 0.4 && (!best || net > best.net)) best = { id: o.id, roomName: o.roomName, amount, net, fee, price: o.price };
+    }
+    if (!best) return;
+    if (energy - best.amount - best.fee === 1 && best.amount > 1) {
+        best.amount--;
+        best.fee = Game.market.calcTransactionCost(best.amount, room.name, best.roomName);
+        best.net = best.amount * best.price / (best.amount + best.fee);
+    }
+    m.code = Game.market.deal(best.id, best.amount, room.name);
+    if (m.code === OK) {
+        room.terminal._send = true;
+        m.sale = { ...best, tick: Game.time };
+        m.sold = (m.sold || 0) + best.amount;
+        return true;
+    }
+}
+
+function exitRun(room: any, flag: any): boolean {
+    const m = flag.memory;
+    const term = room.terminal;
+    if (m.phase !== "awaitingConfirmation") delete m.confirmUnclaim;
+    const orders: any[] = Object.values(Game.market.orders).filter((o: any) => o.roomName === room.name);
+    for (const o of orders) if (o.type === ORDER_BUY) Game.market.cancelOrder(o.id);
+    const destinations: any[] = term?.my && term.isActive() ? exitTargets(room) : [];
+    const online = destinations.length > 0;
+    const danger = room.getHostileCreeps().length || global.StationDefense?.nukeEvacActive?.(room);
+    const liquidate = online && !danger;
+
+    const carriers: any[] = room.creeps("carrier").filter((c: any) => !c.spawning && c.room === room && c.ticksToLive > 5);
+    const movable = new Set(["storage", "terminal", "factory", "lab", "container", "link", "powerSpawn", "nuker"]);
+    const sources: any[] = room.find(FIND_STRUCTURES).filter((s: any) => s.store && movable.has(s.structureType)
+        && (s.my || s.structureType === "container"));
+    const units: any[] = room.find(FIND_MY_CREEPS).filter((c: any) => c.store);
+    const remoteCargo: any[] = Object.values(Game.creeps).filter((c: any) => c.memory?.roomName === room.name && c.room !== room && c.store?.getUsedCapacity());
+    m.remoteCargo = remoteCargo.length;
+    const salvage: any[] = room.find(FIND_RUINS).concat(room.find(FIND_TOMBSTONES));
+    const drops: any[] = room.find(FIND_DROPPED_RESOURCES);
+    const cargo: any[] = [];
+    const totals: any = {};
+    const locked: any[] = sources.filter((s: any) => s.structureType === "nuker");
+    m.locked = locked.reduce((a: number, s: any) => a + Object.keys(s.store).reduce((n: number, k: string) => n + s.store[k], 0), 0);
+    const add = (o: any, k: string, n: number): void => {
+        if (!(n > 0)) return;
+        totals[k] = (totals[k] || 0) + n;
+        if (o !== term && !locked.includes(o)) cargo.push({ o, k, n });
+    };
+    for (const o of sources.concat(units, salvage))
+        for (const k of Object.keys(o.store)) add(o, k, o.store[k]);
+    for (const d of drops) add(d, d.resourceType, d.amount);
+    const energy = totals.energy || 0;
+    // 单个单位连最低交易费都不够：保留源继续运行，等下一批来结清余量。
+    const shortFuel = energy < 2 && (energy > 0 || Object.keys(totals).some((k: string) => k !== RESOURCE_ENERGY));
+    const goods: string[] = Object.keys(totals).filter((k: string) => k !== RESOURCE_ENERGY)
+        .sort((a: string, b: string) => evacRank(b) - evacRank(a) || totals[b] - totals[a]);
+    m.energy = energy; m.goods = goods.reduce((sum: number, k: string) => sum + totals[k], 0);
+    m.updated = Game.time; m.connected = online;
+    m.phase = danger ? "defending" : !online ? "waitingConnection" : goods.length ? "exporting" : "selling";
+    if (m.goods || energy || remoteCargo.length || orders.length || !liquidate || room.spawn.some((s: any) => s.spawning)) {
+        delete m.emptySince; delete m.confirmUnclaim;
+    } else {
+        m.emptySince ??= Game.time;
+        m.phase = "verifying";
+        if (Game.time - m.emptySince >= 10) {
+            m.phase = "awaitingConfirmation";
+            // 确认只对本次空房快照有效：之前的确认不能授权下一次撤离或新货物。
+            if (m.confirmUnclaim === room.name + "@" + m.emptySince && !term.cooldown) {
+                m.code = room.controller.unclaim();
+                if (m.code === OK) flag.remove();
+            }
+        }
+        return true;
+    }
+    if (!term || danger) return false;
+    if (shortFuel) { m.phase = "waitingFuel"; return false; }
+    if (m.locked) m.phase = "lockedNuker";
+    if (!online && (!room.storage || room.energyAvailable < room.energyCapacityAvailable * 0.7
+        || room.tower.some((t: any) => t.store.energy <= 400))) return false;
+    const energyInTerminal = term.store.energy || 0;
+    const roomLeft = term.store.getFreeCapacity();
+    const rank = (j: any): number => j.k === RESOURCE_ENERGY ? (energyInTerminal < 20000 ? 10 : 0) : evacRank(j.k);
+    const jobs: any[] = cargo.filter((j: any) => !units.includes(j.o) && (liquidate || (j.o === room.storage && j.k !== RESOURCE_ENERGY)))
+        .sort((a: any, b: any) => rank(b) - rank(a) || b.n - a.n);
+    let space = roomLeft - (liquidate && !goods.length ? 0 : Math.max(0, 30000 - energyInTerminal));
+    // 已经发出的取货指令在跨 tick 期间保留额度。
+    for (const c of carriers) {
+        const tasks: any[] = c.memory.tasks || [];
+        const t = c.memory.tasks?.[tasks.length - 1];
+        if (t?.exitLoad && t.taskName === "carryRes") {
+            const job = jobs.find((j: any) => j.o.id === t.id && j.k === t.resType);
+            if (job) job.n -= t.resCount;
+        }
+    }
+    const handlers: any[] = liquidate ? carriers : carriers.filter((c: any) => c.isFree() && c.storeEmpty()).slice(0, Math.max(0, Math.min(2, carriers.length - 1)));
+    if (liquidate) {
+        for (const c of units) {
+            if (c.spawning || !c.store.getCapacity() || carriers.includes(c) || c.memory.roomName !== room.name) continue;
+            const k = Object.keys(c.store).find((k: string) => c.store[k] > 0);
+            if (k) c.memory.tasks = [UtilsTask.task(term, "fillRes", undefined, { resType: k, fromStorage: false })];
+            else c.memory.tasks = [];
+        }
+    }
+    for (const c of handlers) {
+        const k = Object.keys(c.store).find((k: string) => c.store[k] > 0);
+        if (k) {
+            if (roomLeft > 0) c.memory.tasks = [UtilsTask.task(term, "fillRes", undefined, { resType: k, fromStorage: false })];
+            continue;
+        }
+        if (c.memory.tasks?.some((t: any) => t.exitLoad)) continue;
+        const job = jobs.find((j: any) => j.n > 0 && (j.k === RESOURCE_ENERGY ? roomLeft : space) > 0);
+        if (!job) { if (liquidate) c.memory.tasks = []; continue; }
+        const n = Math.min(job.n, c.store.getFreeCapacity(), job.k === RESOURCE_ENERGY ? roomLeft : space);
+        if (!(n > 0)) continue;
+        const data = { resType: job.k, resCount: n, fromStorage: false, exitLoad: true };
+        c.memory.tasks = [UtilsTask.task(term, "fillRes", undefined, data),
+            UtilsTask.task(job.o, job.o.resourceType ? "pickupRes" : "carryRes", undefined, data)];
+        job.n -= n; space -= n;
+    }
+    if (!liquidate) return false;
+    if (!carriers.some((c: any) => c.ticksToLive > 100) && cargo.length && !room.creeps("carrier", false).some((c: any) => c.spawning)) {
+        const count = Math.min(25, Math.floor(room.energyAvailable / 100));
+        if (count > 0) StationHive.trySpawn(room, room.name, Array.from({ length: count }, () => [CARRY, MOVE]).flat(), "carrier", []);
+    }
+    if (term.cooldown || term._send) return true;
+    for (const k of goods) {
+        if (!term.store[k]) continue;
+        for (const to of destinations) {
+            const amount = exitAmount(room.name, to.name, Math.min(term.store[k], to.terminal.store.getFreeCapacity() - 1000), energyInTerminal, false);
+            if (amount <= 0) continue;
+            m.code = term.send(k, amount, to.name);
+            if (m.code === OK) {
+                term._send = true; m.lastSend = { tick: Game.time, k, amount, to: to.name };
+                m.sent = (m.sent || 0) + amount;
+                return true;
+            }
+        }
+    }
+    if (goods.length) {
+        m.phase = "staging";
+        // terminal 装满了能量时，为外面的货腾出空间。
+        if (roomLeft < 1000 && energyInTerminal > 60000 && Game.time >= (m.nextSale || 0)) {
+            m.nextSale = Game.time + 10;
+            exitSale(room, m, energyInTerminal - 60000);
+        }
+        return true;
+    }
+    if (energyInTerminal && energyInTerminal <= 100 && energy === energyInTerminal) {
+        // 最后一批市场成交可能留下 1 个卖不掉的能量：
+        // 把它全部当运费转去自有 terminal。
+        for (const to of destinations) {
+            if (to.terminal.store.getFreeCapacity() < energyInTerminal) continue;
+            const n = exitAmount(room.name, to.name, energyInTerminal, energyInTerminal, true);
+            if (n && n + Game.market.calcTransactionCost(n, room.name, to.name) === energyInTerminal
+                && term.send(RESOURCE_ENERGY, n, to.name) === OK) { term._send = true; return true; }
+        }
+        m.phase = "energyRemainder";
+    }
+    if (energyInTerminal && Game.time >= (m.nextSale || 0)) {
+        m.nextSale = Game.time + 10;
+        if (!exitSale(room, m, energyInTerminal)) m.phase = "waitingPrice";
+    }
+    return true;
+}
+
 const pro: any = {
+    exitFlag, exitRun,
     /** 每房待内部归位的资源缓存（房名 -> 资源名 -> 1），首次与每 30 tick 重算。 */
     resRoomBalanceCache: {},
 
@@ -245,6 +498,10 @@ const pro: any = {
     freightBudget(fromRoom: any, toRoomName: any, resType: any, amount: any): number {
         const terminal: any = fromRoom.terminal;
         if (!terminal || !(amount > 0)) return 0;
+        // Terminal Nodes（2026-12-16）：断链的房间之间 send 必失败（ERR_NO_PATH），
+        // 直接按 0 处理，让上层继续找下一个可达目标。
+        if (typeof Utils !== "undefined" && Utils.terminalLinked
+            && !Utils.terminalLinked(fromRoom.name, toRoomName)) return 0;
         const key = fromRoom.name + ">" + toRoomName;
         if (pro._txUnitCache === undefined) pro._txUnitCache = {};
         let unit = pro._txUnitCache[key];
@@ -258,53 +515,173 @@ const pro: any = {
         const affordable = Math.floor(budget / Math.max(costPerUnit, 0.001));
         return Math.max(0, Math.min(amount, affordable));
     },
+    /** 终端运费单位成本 calcTransactionCost(100)/100，按房间对缓存（与 freightBudget 共用同一缓存）。 */
+    txUnitCost(fromRoomName: any, toRoomName: any): number {
+        if (pro._txUnitCache === undefined) pro._txUnitCache = {};
+        const key = fromRoomName + ">" + toRoomName;
+        let unit = pro._txUnitCache[key];
+        if (unit === undefined) unit = pro._txUnitCache[key] = Game.market.calcTransactionCost(100, fromRoomName, toRoomName) / 100;
+        return unit;
+    },
+    /** 能量参考价（credits/单位）：历史均价；缺失时用 70 兜底，保证比价口径统一。 */
+    energyValuePrice(): number {
+        const p = global.StrategyMarketPrice && StrategyMarketPrice.getResTypeHistory
+            ? StrategyMarketPrice.getResTypeHistory(RESOURCE_ENERGY) : 0;
+        return p > 0 ? p : 70;
+    },
+    /**
+     * 满级房是否已「墙满」：RCL8 且 Defense 维护表里没有低于目标的 rampart。
+     * 只有这种房没有本地修墙缺口、能量才可以对外售卖/调拨（用户 2026-12-17）。
+     */
+    wallsFull(room: any): boolean {
+        if (!room || room.level !== 8) return false;
+        const defense = global.StationDefense;
+        if (!defense || typeof defense.firstWallNeedingRepair !== "function") return false;
+        if (defense.repairWallAffordable && !defense.repairWallAffordable(room)) return false;
+        if (defense.needRepairWallMap && !defense.needRepairWallMap[room.name]) return false;
+        return !defense.firstWallNeedingRepair(room);
+    },
+    /** 满级且墙满房的能量富余额（storage+terminal 超过 ENERGY_SURPLUS_KEEP 的部分）。 */
+    energySurplus(room: any): number {
+        if (!pro.wallsFull(room)) return 0;
+        return Math.max(0, StationCarry.roomMassStoreCnt(room, RESOURCE_ENERGY) - ENERGY_SURPLUS_KEEP);
+    },
+    /**
+     * 能量的市场「替代价差」（credits/单位）：在 from 卖掉 1 能量（最优买单净价 =
+     * 出价 − 运费×P）与在 to 买进 1 能量（最优卖单成本 = 要价 + 运费×P）的差价。
+     * 直送 1 单位只烧 txUnit×P 的运费能量 —— 低于这个价差直送划算，否则市场更划算。
+     */
+    energyMarketSpread(fromRoomName: any, toRoomName: any): any {
+        const market = global.StrategyMarket;
+        if (!market || typeof market.getAllOrdersCacheList !== "function") return undefined;
+        const P = pro.energyValuePrice();
+        let sellNet = -Infinity;
+        let buyCost = Infinity;
+        for (const o of market.getAllOrdersCacheList(RESOURCE_ENERGY, ORDER_BUY) || []) {
+            if (!(o && o.amount > 0 && o.price > 0) || typeof o.roomName !== "string") continue;
+            if (Game.market.orders && Game.market.orders[o.id]) continue; // 自己的单不可成交
+            const net = o.price - pro.txUnitCost(fromRoomName, o.roomName) * P;
+            if (net > sellNet) sellNet = net;
+        }
+        for (const o of market.getAllOrdersCacheList(RESOURCE_ENERGY, ORDER_SELL) || []) {
+            if (!(o && o.amount > 0 && o.price > 0) || typeof o.roomName !== "string") continue;
+            if (Game.market.orders && Game.market.orders[o.id]) continue;
+            const cost = o.price + pro.txUnitCost(toRoomName, o.roomName) * P;
+            if (cost < buyCost) buyCost = cost;
+        }
+        if (!(sellNet > -Infinity) || !(buyCost < Infinity)) return undefined;
+        return buyCost - sellNet;
+    },
+    /** 送能量比价：距离不过远 + 直送成本 < 市场「卖掉+买入」的差价（无报价可比时放行）。 */
+    energySendWorthIt(fromRoomName: any, toRoomName: any, amount: any): boolean {
+        if (!(amount > 0)) return false;
+        const unit = pro.txUnitCost(fromRoomName, toRoomName);
+        if (unit > ENERGY_TRANSFER_MAX_FRAC) return false;
+        const spread = pro.energyMarketSpread(fromRoomName, toRoomName);
+        if (spread === undefined) return true;
+        return unit * pro.energyValuePrice() < spread;
+    },
+    /**
+     * 满级且墙满房的富余能量 → 直接卖给出价最高的买单（用户 2026-12-17「可以售卖」）。
+     * 净价 = 买单价 − 运费占比×能量参考价（deal 时 terminal 还要另付运费能量）；
+     * 净价 < 参考价×ENERGY_SELL_NET_FLOOR 不卖；本轮已调拨给需要房间（send）也不卖。
+     * 每 40 tick 每房检查一次（与 balance 的 10/20 tick 节拍错开）。
+     */
+    sellSurplusEnergy(room: any): number {
+        if ((Game.time + room.hashCode()) % 40 !== 0) return 0;
+        if (room._energyTransferTick === Game.time) return 0;
+        const surplus = pro.energySurplus(room);
+        if (!(surplus >= ENERGY_SURPLUS_MIN_SEND)) return 0;
+        if (!room.terminal || room.terminal.cooldown || room.terminal._send) return 0;
+        const market = global.StrategyMarket;
+        if (!market || typeof market.getAllOrdersCacheList !== "function") return 0;
+        const P = pro.energyValuePrice();
+        let best: any;
+        let bestNet = 0;
+        for (const o of market.getAllOrdersCacheList(RESOURCE_ENERGY, ORDER_BUY) || []) {
+            if (!(o && o.amount > 0 && o.price > 0) || typeof o.roomName !== "string") continue;
+            if (Game.market.orders && Game.market.orders[o.id]) continue; // 自己的买单
+            const net = o.price - pro.txUnitCost(room.name, o.roomName) * P;
+            if (net > bestNet) { bestNet = net; best = o; }
+        }
+        if (!best || bestNet < P * ENERGY_SELL_NET_FLOOR) return 0;
+        const unit = pro.txUnitCost(room.name, best.roomName);
+        const energy = room.terminal.store[RESOURCE_ENERGY] || 0;
+        // deal 发能量时 terminal 扣 amount + 运费：留 FREIGHT_ENERGY_FLOOR 底火
+        const affordable = Math.floor(Math.max(0, energy - FREIGHT_ENERGY_FLOOR) / (1 + unit));
+        const amount = Math.floor(Math.min(surplus, best.amount, affordable));
+        if (amount < 100) return 0;
+        if (Game.market.deal(best.id, amount, room.name) === OK) {
+            Logger.log("Resource", "sell surplus energy", room.name, "->", best.roomName, amount, Math.round(bestNet));
+            return amount;
+        }
+        return 0;
+    },
 
     /** 按 RES_BALANCE_ROOM 的 2 倍为标准算本房各资源缺口（负值登记进 roomRequire）。 */
     processRoom(room: any): void {
         pro.roomRequireInit(room);
         for (const resType of _.keys(RES_BALANCE_ROOM)) {
             const targetStorageCnt = room.storage ? (room.storage.store[resType] || 0) : 0;
-            if ((room.terminal.store[resType] || 0) + targetStorageCnt < RES_BALANCE_ROOM[resType] * 2) {
-                pro.roomRequireCal(room, resType, -(RES_BALANCE_ROOM[resType] * 2 - ((room.terminal.store[resType] || 0) + targetStorageCnt)));
+            let target = RES_BALANCE_ROOM[resType] * 2;
+            // 用户 2026-12-17：非满级房（还在升级）的能量目标提到 20 万，多囤的能量
+            // 交给 upgrader 消耗（StationUpgrade 同步按能量加密 upgrader 编制）。
+            if (resType === RESOURCE_ENERGY && room.level < 8) target = Math.max(target, ENERGY_UPGRADE_TARGET);
+            if ((room.terminal.store[resType] || 0) + targetStorageCnt < target) {
+                pro.roomRequireCal(room, resType, -(target - ((room.terminal.store[resType] || 0) + targetStorageCnt)));
             }
         }
     },
 
     /** 富集商品：把 power factory 商品从有余量的房调给高等级房（每 10 tick 一次，交易房含 level 6 商品）。 */
     needBalanceWithPowerFactoryRoom(room: any): void {
-        // Factory production is restored in a later profile. Normal terminal
-        // and storage balancing does not depend on its commodity tables.
+        // 工厂生产由后续流程恢复；普通 terminal/storage 平衡不依赖其商品表。
         if (!global.StationFactory || !global.BALANCE_POWER_FACTORY_LIST || !global.BALANCE_POWER_FACTORY_MAP) return;
         if ((Game.time + room.hashCode()) % 10 !== 0) return;
         const level = StrategyFactoryPowerCreep.getPowerFactoryLevel(room);
         const trade = room.flags("trade").length > 0 || room.name === TRADE_ROOM_NAME;
-        if (level && room.terminal && room.storage && !room.terminal.cooldown) {
-            const need: any = BALANCE_POWER_FACTORY_LIST[level].concat(trade ? BALANCE_POWER_FACTORY_LIST[6] : [])
+        if (level && room.factory && room.terminal && room.storage && !room.terminal.cooldown && (!room.factory.level || room.factory.level === level)) {
+            const stock = (r: any, k: string): number => (r.terminal.store[k] || 0) + (r.storage?.store[k] || 0) + (r.factory?.store[k] || 0);
+            const require: any = BALANCE_POWER_FACTORY_LIST[level].concat(trade ? BALANCE_POWER_FACTORY_LIST[6] : [])
                 .filter((e: any) => (room.terminal.store[e[0]] || 0) + (room.storage.store[e[0]] || 0) < Math.min(3000, e[1] * 2)) // 少于2倍进行require
                 .reduce((all: any, e: any) => {
-                    all[e[0]] = Math.max(e[1] * 2 - (room.terminal.store[e[0]] || 0), all[e[0]] || 0);
+                    all[e[0]] = Math.max(Math.min(3000, e[1] * 2) - stock(room, e[0]), all[e[0]] || 0);
                     return all;
                 }, {} as any);
             const rooms = ManagerRooms.getNormalRoom().filter((e: any) => e.my && e.name !== room.name && e.terminal && !e.terminal.cooldown)
                 .map((e: any) => [e, StrategyFactoryPowerCreep.getPowerFactoryLevel(e) || 0])
                 .sort((a: any[], b: any[]) => a[1] - b[1]); // 按等级从小到大排序
-            for (const resType in need) {
+            // 稀缺中间产物优先补给（单个高级配方可能只需要 1~6 个），普通大宗货不抢。
+            const tier = (k: string): number => global.COMMODITIES?.[k]?.level || 0;
+            const priority = Game.shard.name === "shard2" && Game.time - Memory.factoryChain?.tick < 100
+                ? Memory.factoryChain.score : undefined;
+            const ordered: string[] = Object.keys(require).filter((k: string) => k !== RESOURCE_ENERGY)
+                .sort((a: string, b: string) => (priority?.[b] || 0) - (priority?.[a] || 0) || tier(b) - tier(a));
+            for (const resType of ordered) {
                 for (const fromRoomLevel of rooms) {
-                    const resCnt = need[resType];
+                    const resCnt = require[resType];
                     if (resCnt <= 0) continue;
                     const fromRoom = fromRoomLevel[0];
                     const fromLevel = fromRoomLevel[1];
                     if (fromRoom.terminal._send) continue;
-                    const fromCnt = (fromRoom.terminal.store[resType] || 0) + (fromRoom.storage.store[resType] || 0);
-                    if (fromCnt && (!fromLevel || Math.max((BALANCE_POWER_FACTORY_MAP[fromLevel][resType] || 0), trade ? (BALANCE_POWER_FACTORY_MAP[6][resType] || 0) : 0) * 2 < fromCnt)) {
-                        let amount = Math.min(fromCnt, resCnt, fromRoom.terminal.store[resType]);
-                        amount = pro.freightBudget(fromRoom, room.name, resType, amount);
-                        if (amount < 100) continue;
-                        const code = amount > 0 ? fromRoom.terminal.send(resType, amount, room.name) : ERR_NOT_ENOUGH_RESOURCES;
-                        if (code === OK) {
-                            Logger.log("Resource", "factory send ", code, fromRoom.name, resType, amount, room.name, resCnt);
-                            need[resType] = need[resType] - amount;
-                        }
+                    const terminal = fromRoom.terminal;
+                    const fromCnt = (terminal.store[resType] || 0) + (fromRoom.storage?.store[resType] || 0);
+                    const reserve = 2 * Math.max(BALANCE_POWER_FACTORY_MAP[fromLevel]?.[resType] || 0,
+                        fromRoom.flags?.("trade")?.length ? BALANCE_POWER_FACTORY_MAP[6][resType] || 0 : 0);
+                    const active = fromRoom.memory?.stationFactory;
+                    const committed = active?.stat === "fill" ? active.produce?.needs?.find((p: any) => p[0] === resType)?.[1] || 0 : 0;
+                    const surplus = fromCnt - Math.max(reserve, committed);
+                    const free = room.terminal.store.getFreeCapacity?.() ?? Infinity;
+                    let amount = Math.floor(Math.min(surplus, resCnt, terminal.store[resType] || 0, free));
+                    if (!(amount > 0)) continue;
+                    amount = pro.freightBudget(fromRoom, room.name, resType, amount);
+                    if (!(amount > 0) || amount < 100 && !tier(resType)) continue;
+                    if (Game.market.calcTransactionCost(amount, fromRoom.name, room.name) >
+                        (terminal.store[RESOURCE_ENERGY] || 0) - FREIGHT_ENERGY_FLOOR) continue;
+                    if (fromRoom.terminal.send(resType, amount, room.name) === OK) {
+                        terminal._send = true;
+                        room.memory.lastFactoryDelivery = { tick: Game.time, from: fromRoom.name, resType, amount };
+                        return;
                     }
                 }
             }
@@ -339,7 +716,9 @@ const pro: any = {
         pro.powerPriorityProcess(room);
         if (!room.terminal.cooldown && !room.terminal._send) {
             const targetRooms = ManagerRooms.getNormalRoom().filter((e: any) => e.my && e.name !== room.name && e.terminal)
-                .map((e: any): [any, number] => [e, Game.map.getRoomLinearDistance(e.name, room.name, true)])
+                // 不传已废弃的 continuous=true：12-16 更新后终端运费不再按世界边缘环绕计算，
+                // 按默认（不环绕）距离排序才与真实运费一致。
+                .map((e: any): [any, number] => [e, Game.map.getRoomLinearDistance(e.name, room.name)])
                 // 存量能量见底的房间优先（E53S21 停摆时不应被更近的普通需求挤掉）。
                 // 每房能量只预计算一次：放进比较器每轮要读 N log N 次 storage/terminal store。
                 .map(([e, dist]: [any, number]): [any, number, number] => [e, dist, StationCarry.roomMassStoreCnt(e, RESOURCE_ENERGY)])
@@ -348,17 +727,78 @@ const pro: any = {
                     return a[1] - b[1];
                 }).map((e: any) => e[0]);
 
+            // 紧急要塞补给（无硬编码房名，按 meleeDefense.enabled === true 识别）：
+            // 终端节点刚恢复连通时，优先从所有连通且有余量的己方房调拨 XUH2O / XGHO2 / XZHO2
+            // （不再受 3×3000=9000 普通平衡线限制），并在要塞 terminal 缺启动能量时先送一笔种子能量用于 market.deal 付运费。
+            for (const targetRoom of targetRooms) {
+                if (targetRoom.memory?.meleeDefense?.enabled !== true) continue;
+                if (typeof targetRoom.terminal.isActive === "function" && !targetRoom.terminal.isActive()) continue;
+                if (typeof Utils !== "undefined" && Utils.terminalLinked
+                    && !Utils.terminalLinked(room.name, targetRoom.name)) continue;
+                const targetFree = targetRoom.terminal.store.getFreeCapacity?.() ?? Infinity;
+                if (targetFree < 100) continue;
+                for (const resType in EMERGENCY_DEFENSE_BOOSTS) {
+                    const targetNeed = EMERGENCY_DEFENSE_BOOSTS[resType];
+                    const have = StationCarry.roomMassStoreCnt(targetRoom, resType);
+                    if (have >= targetNeed) continue;
+                    const senderTotal = StationCarry.roomMassStoreCnt(room, resType);
+                    const senderTm = room.terminal.store[resType] || 0;
+                    const spare = senderTotal - EMERGENCY_DEFENSE_BOOST_KEEP;
+                    if (senderTm < 90 || spare <= 0) continue;
+                    let amount = Math.floor(Math.min(targetNeed - have, senderTm, spare, targetFree));
+                    amount = pro.freightBudget(room, targetRoom.name, resType, amount);
+                    if (amount < 90) continue;
+                    if (room.terminal.send(resType, amount, targetRoom.name) === OK) {
+                        room.terminal._send = true;
+                        (pro.resRoomBalanceCache[room.name] = pro.resRoomBalanceCache[room.name] || {})[resType] = 1;
+                        (pro.resRoomBalanceCache[targetRoom.name] = pro.resRoomBalanceCache[targetRoom.name] || {})[resType] = 1;
+                        Logger.log("Resource", "fortress boost send : " + room.name + " -> " + targetRoom.name + " = (" + amount + ", " + resType + ")");
+                        return;
+                    }
+                }
+                const targetTmE = targetRoom.terminal.store[RESOURCE_ENERGY] || 0;
+                if (targetTmE < 5000 && StationCarry.roomMassStoreCnt(targetRoom, RESOURCE_ENERGY) < 50000
+                    && (room.terminal.store[RESOURCE_ENERGY] || 0) >= 20000) {
+                    const seedAmt = pro.freightBudget(room, targetRoom.name, RESOURCE_ENERGY,
+                        Math.min(15000, (room.terminal.store[RESOURCE_ENERGY] || 0) - 5000, targetFree));
+                    if (seedAmt >= 1000 && room.terminal.send(RESOURCE_ENERGY, seedAmt, targetRoom.name) === OK) {
+                        room.terminal._send = true;
+                        room._energyTransferTick = Game.time;
+                        Logger.log("Resource", "fortress seed energy : " + room.name + " -> " + targetRoom.name + " = " + seedAmt);
+                        return;
+                    }
+                }
+            }
+
             const sendAble: any = {}; // 计算哪些可以发送
+            // 要塞房（meleeDefense.enabled === true）优先囤料：普通平衡不再把主防 T3 和能量往外调出
+            const senderIsFortress = room.memory?.meleeDefense?.enabled === true;
             for (const resType of _.keys(RES_BALANCE_ROOM)) {
+                if (resType === RESOURCE_ENERGY) continue; // 能量走下面的专用规则
+                if (senderIsFortress && Object.prototype.hasOwnProperty.call(EMERGENCY_DEFENSE_BOOSTS, resType)) continue;
                 const storageCnt = room.storage ? room.storage.store[resType] : 0;
                 if (room.terminal.store[resType] + storageCnt > RES_BALANCE_ROOM[resType] * 3
                     && room.terminal.store[resType] >= RES_BALANCE_ROOM[resType]) {
                     sendAble[resType] = RES_BALANCE_ROOM[resType];
                 }
             }
+            // 用户 2026-12-17 能量调拨：总量（storage+terminal）超过 3×5 万平衡线、
+            // terminal 还付得起运费（≥20000）即可发 —— 原规则要求 terminal ≥50000，
+            // 实测 E34S29 terminal 49948 只差 52 就整条调拨被卡死。
+            // 满级且墙满的富余房（energySurplus）另外按超过留存线的量加大额度。
+            const roomEnergyTotal = (room.storage ? room.storage.store[RESOURCE_ENERGY] || 0 : 0)
+                + (room.terminal.store[RESOURCE_ENERGY] || 0);
+            if (!senderIsFortress && roomEnergyTotal > RES_BALANCE_ROOM[RESOURCE_ENERGY] * 3
+                && room.terminal.store[RESOURCE_ENERGY] >= 20000) {
+                sendAble[RESOURCE_ENERGY] = RES_BALANCE_ROOM[RESOURCE_ENERGY];
+            }
+            const energySurplus = senderIsFortress ? 0 : pro.energySurplus(room);
+            if (energySurplus > 0) {
+                sendAble[RESOURCE_ENERGY] = Math.max(sendAble[RESOURCE_ENERGY] || 0, energySurplus);
+            }
             // 紧急能量援助（E53S21 恢复）：目标房能量见底时，本房 terminal ≥2 万且
             // storage+terminal 超 4 万的部分也可发，单笔最多 3 万。
-            if (sendAble[RESOURCE_ENERGY] === undefined) {
+            if (!senderIsFortress && sendAble[RESOURCE_ENERGY] === undefined) {
                 const eStorage = room.storage ? (room.storage.store[RESOURCE_ENERGY] || 0) : 0;
                 const eTerminal = room.terminal.store[RESOURCE_ENERGY] || 0;
                 // 能量不充裕时不做普通房间间搬运（每次 send 都会消耗 transaction energy）。
@@ -385,6 +825,10 @@ const pro: any = {
                     if (requireCnt) {
                         let amount = Math.min(requireCnt, sendAble[resType]);
                         if (RESOURCE_ENERGY === resType) amount = Math.min(requireCnt, Math.floor(sendAble[resType] / 2));
+                        // 用户 2026-12-17：送能量要先算账 —— 离得近 + 比市场「卖掉+买入」
+                        // 便宜才送（energySendWorthIt），否则留给市场/本地消耗。
+                        if (resType === RESOURCE_ENERGY
+                            && !pro.energySendWorthIt(room.name, targetRoom.name, amount)) continue;
                         // 运费预算：远距离大额发送先把运费从发送端预算里扣掉
                         amount = pro.freightBudget(room, targetRoom.name, resType, amount);
                         if (amount < 100) continue;
@@ -393,6 +837,7 @@ const pro: any = {
                             pro.resRoomBalanceCache[room.name][resType] = 1;
                             pro.resRoomBalanceCache[targetRoom.name][resType] = 1;
                             pro.roomRequireCal(targetRoom, resType, amount);
+                            if (resType === RESOURCE_ENERGY) room._energyTransferTick = Game.time;
                         }
                         return;
                     }
@@ -465,7 +910,7 @@ const pro: any = {
             let targetRoom: any;
             if (!roomName) { // 获得最近的可发送房间
                 targetRoom = ManagerRooms.getNormalRoom().filter((e: any) => e.my && e.terminal && e.name !== room.name)
-                    .map((e: any) => [e, Game.map.getRoomLinearDistance(room.name, e.name, true)])
+                    .map((e: any) => [e, Game.map.getRoomLinearDistance(room.name, e.name)])
                     .sort((a: any[], b: any[]) => a[1] - b[1]).map((a: any) => a[0]).head();
             } else if (roomName === RANDOM_ROOM) {
                 const rooms = ManagerRooms.getNormalRoom().filter((e: any) => e.my && e.name !== room.name
@@ -527,9 +972,11 @@ const pro: any = {
         for (const name in Game.rooms) {
             const other: any = Game.rooms[name];
             if (name === room.name || !other.controller || !other.controller.my) continue;
-            if (!other.terminal || !other.terminal.my) continue;
+            if (!other.terminal || !other.terminal.my || Game.flags?.["evacuate_" + name]?.pos.roomName === name) continue;
             if (other.find(FIND_HOSTILE_CREEPS).length) continue;
             if (other.terminal.store.getFreeCapacity() < 5000) continue;
+            if (typeof Utils !== "undefined" && Utils.terminalLinked
+                && !Utils.terminalLinked(room.name, name)) continue;
             const distance = Game.map.getRoomLinearDistance(room.name, name);
             if (distance < bestDistance) { bestDistance = distance; best = other; }
         }
@@ -538,6 +985,7 @@ const pro: any = {
 
     /** 每房每 10 tick 的平衡入口：有 storageEmpty 旗就走泄压，否则走常规平衡。 */
     exec(room: any): void {
+        if (exitFlag(room)) return;
         // shard3 节能：房间间终端平衡放慢到 20 tick 一次（发送对 20 tick
         // 延迟不敏感），减少 processRoom/targetRooms 扫描的固定开销。
         const interval = (typeof isSaveCpu !== "undefined" && isSaveCpu) ? 20 : 10;
@@ -554,7 +1002,15 @@ const pro: any = {
             if (room.terminal && room.terminal.store.getUsedCapacity(RESOURCE_ENERGY) > 5000) {
                 pro.sendEmptyRoom(room, toRoomName);
             }
-        } else pro.balance(room);
+        } else {
+            // 让撤离、进行中的作业、boost 补给与能量救援保持响应；
+            // 20 CPU 分片上普通的库存搬运可以延后。
+            if (Game.shard?.name === "shard3" && Game.cpu.bucket < 4000 && room.storage && room.terminal
+                && !room._siege && !room._boost_need?.length
+                && room.storage.store[RESOURCE_ENERGY] >= 50000 && room.terminal.store[RESOURCE_ENERGY] >= 5000
+                && (Game.time + room.hashCode()) % 60 !== 0) return;
+            pro.balance(room);
+        }
     },
 
     /** 常规平衡：刷新缓存、派一只 carrier 做 terminal 内部归位、房间之间调拨与商品富集。 */
@@ -574,14 +1030,50 @@ const pro: any = {
         // 如果没更新过，或者30t跟新一次
         if (!pro.resRoomBalanceCache[room.name] || (Game.time + room.hashCode()) % 30 === 0) pro.update(room);
 
+        // 要塞房（meleeDefense.enabled === true）专属 terminal -> storage 排空 carrier：
+        // 只要 terminal 空位 <100k、或能量 >50k、或 XUH2O >3k，且 storage 仍有空余，
+        // 固定指派 1 只 carrier 持续往 storage 搬空，其余 carrier 正常服务 hive。
+        const allCarriers: any[] = room.creeps("carrier");
+        const isFortress = room.memory?.meleeDefense?.enabled === true;
+        const needFortressDrain = isFortress
+            && (room.storage.store.getFreeCapacity?.() ?? 0) >= 1000
+            && ((room.terminal.store.getFreeCapacity?.() ?? Infinity) < 100000
+                || (room.terminal.store[RESOURCE_ENERGY] || 0) > 50000
+                || (room.terminal.store.XUH2O || 0) > 3000);
+        let drainCarrier = allCarriers.find((e: any) => e.memory?.drainTerminal === true);
+        if (!needFortressDrain && drainCarrier) {
+            delete drainCarrier.memory.drainTerminal;
+            drainCarrier = null;
+        }
+        if (needFortressDrain && allCarriers.length >= 2) {
+            if (!drainCarrier) {
+                drainCarrier = allCarriers
+                    .filter((e: any) => e.storeEmpty() && e.ticksToLive > 120)
+                    .sort((a: any, b: any) => Number(b.isFree?.() === true) - Number(a.isFree?.() === true)
+                        || (a.pos.getRangeTo?.(room.terminal) ?? 0) - (b.pos.getRangeTo?.(room.terminal) ?? 0)
+                        || (b.ticksToLive || 0) - (a.ticksToLive || 0))[0];
+                if (drainCarrier) drainCarrier.memory.drainTerminal = true;
+            }
+            if (drainCarrier && drainCarrier.isFree() && drainCarrier.storeEmpty() && drainCarrier.ticksToLive > 60) {
+                drainCarrier.addTask([UtilsTask.task(room.terminal, "balanceTerminalResource", "registerBalanceTerminalResource")]);
+                room.balancingTerminalResource = true;
+            }
+        }
         // hive 缺能时，唯一空闲 carrier 必须留给 hive 搬运，terminal/storage
         // 内部平衡让位于生存（W33N53/W34N52 的 bootstrap carrier 曾被它拐走）。
+        // 例外：terminal 已接近满仓（<30k 空位）且 storage 富余时，放行排空以免堵死收发。
+        const terminalNearlyFull = (room.terminal.store.getFreeCapacity?.() ?? Infinity) < 30000
+            && (room.storage.store.getFreeCapacity?.() ?? 0) >= 30000
+            && ((room.terminal.store[RESOURCE_ENERGY] || 0) > 100000
+                || (room.terminal.store.XUH2O || 0) > 3000);
         if (!room.balancingTerminalResource && _.keys(pro.resRoomBalanceCache[room.name]).length > 0
-            && !StationHive.HiveNeedToFill(room)) {
-            const carrier = room.creeps("carrier").filter((e: any) => e.isFree() && e.storeEmpty() && e.ticksToLive > 90).head();
+            && (!StationHive.HiveNeedToFill(room) || terminalNearlyFull)) {
+            const carrier = allCarriers.filter((e: any) => !e.memory?.drainTerminal && e.isFree() && e.storeEmpty() && e.ticksToLive > 90).head();
             if (carrier) carrier.addTask([UtilsTask.task(room.terminal, "balanceTerminalResource", "registerBalanceTerminalResource")]);
         }
         pro.balanceWithOtherRoom(room);
+        // 用户 2026-12-17：满级且墙满房的富余能量 —— 没调拨出去就卖给出价最高的买单。
+        pro.sellSurplusEnergy(room);
         pro.needBalanceWithPowerFactoryRoom(room);
     },
 };

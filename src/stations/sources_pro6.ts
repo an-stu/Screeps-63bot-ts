@@ -1,22 +1,6 @@
 /**
- * station_sources.js 的 pro 对象片段 6（原文件第 5900~6722 行）。
- *
- * 请求范围是 5903~6700，但 5900 行正是 `trySpawnReservers` 的方法签名（5901/5902
- * 是它的方法体前两行），从 5903 起会切掉方法头，故本片段完整收编该方法，实际起点
- * 5900 行；6700 行落在 `outerDefensePosts` 中间，按约定读到该方法结束（6722 行）。
- * 共 15 个方法，全部是 `let pro = { ... }` 对象自身的属性，**没有**游离在 pro 之外的
- * 顶层 const/独立函数，也没有硬编码房间名字面量列表（房间号只出现在注释里），
- * 因此不需要 SOURCES_SPECIAL_ROOMS。
- *
- * 本段有两处「孤儿 JSDoc」（6387~6393 讲 keeperLair 认领、6723~6737 讲 lair 两两
- * 配对），它们描述的方法定义在本片段范围之外，故不收录，留给对应片段。
- *
- * 依赖的模块级常量：OUTER_CONTAINER_CLEAN_INTERVAL、OUTER_DEFENSE_GUARD_RADIUS、
- * OUTER_DEFENSE_TRAVEL_FALLBACK、OUTER_DEFENSE_SPAWN_TICKS、
- * OUTER_DEFENSE_REPLACE_MARGIN、OUTER_DEFENSE_REPLACE_OVERLAP —— 全部已在
- * sources.ts 的 srcConst 表里，故一律写 `srcConst.常量名`。
- *
- * 本段方法都不使用 `this`；跨片段/同片段调用一律走 `pro.xxx()` 形式。
+ * 原 modules/station_sources.js 的 pro 对象方法分片 6/7（共享 sourcesPro/srcConst）。
+ * 含 reserver/容器巡检、外矿码头与铺路体型、外矿搬运补员、防守分组/撤退与安全撤离方法。
  */
 import { sourcesPro as pro, srcConst } from "./sources_shared";
 
@@ -113,6 +97,55 @@ export const sourceMethods6: any = {
                 carrier.execLastTask();
             }
         }
+    },
+    // Resolve the actual dock before buying transport. A long-abandoned
+    // container ID can survive until the first miner restores vision.
+    outerDockStage(home: any, name: any, data: any, fleet: any) {
+        const room = Game.rooms?.[name];
+        if (data.container && Game.getObjectById(data.container)) return "open";
+        if (!room) {
+            const age = Game.time - data.containerSeen;
+            return data.container && age >= 0 && age <= 1500 ? "open" : "wait";
+        }
+        if (name === home.name || !room.controller || room.controller.owner) return "wait";
+        const source: any = Game.getObjectById(data.id);
+        const site = source && pro.outerSourceContainerSite(room, source);
+        if (!site || site.progress < site.progressTotal * 0.75 || fleet.some((c: any) => {
+            const t = c.headTask?.();
+            return t?.roomName === name && t.id === data.id;
+        })) return "wait";
+        const miner: any = room.find(FIND_MY_CREEPS).find((c: any) => c.memory?.role === "harvestEnergyKeeper"
+            && c.headTask()?.id === data.id && c.pos.isNearTo(site) && !c.spawning);
+        if (!miner) return "wait";
+        // Harvest and build alternate. Reserve a tick per load for rounding
+        // and do not project income across a source regeneration gap.
+        const work = miner.getActiveBodyparts(WORK);
+        const remaining = site.progressTotal - site.progress;
+        const load = miner.store.getCapacity(RESOURCE_ENERGY);
+        if (!work || !load || source.energy + miner.store[RESOURCE_ENERGY] < remaining) return "wait";
+        const eta = Math.ceil(remaining / (work * HARVEST_POWER)) + Math.ceil(remaining / (work * BUILD_POWER))
+            + Math.ceil(remaining / load);
+        return miner.ticksToLive > eta && eta <= Math.min(data.pathTime, 150) ? "first" : "wait";
+    },
+    // High construction demand splits a long lane into two smaller loads.
+    // When reserves are tight one truck keeps delivering during paving.
+    outerPaverPlan(home: any, need: any, sites: any) {
+        if (sites < 8) return;
+        if (sites < 16 || need < 30) return {slots: 1, work: [4]};
+        const reserves = (home.storage?.store?.[RESOURCE_ENERGY] || 0)
+            + Math.max(0, (home.terminal?.store?.[RESOURCE_ENERGY] || 0) - 30000);
+        return {slots: 2, work: reserves < 60000 ? [6] : [4, 2]};
+    },
+    // Size a road crew for the visible backlog, leaving transport headroom.
+    outerPaverBody(budget: any, targetCarry: any, work: any, bare: any) {
+        const moveRatio = bare ? 1 : 2;
+        for (let carry = Math.min(31, Math.max(srcConst.OUTER_CARRIER_MIN_CARRY, targetCarry)); carry >= srcConst.OUTER_CARRIER_MIN_CARRY; carry--) {
+            const move = Math.ceil((work + carry) / moveRatio);
+            if (work + carry + move > 50 || work * BODYPART_COST[WORK] + carry * BODYPART_COST[CARRY]
+                + move * BODYPART_COST[MOVE] > budget) continue;
+            return [...Array(work).fill(WORK), ...Array(carry).fill(CARRY), ...Array(move).fill(MOVE)];
+        }
+        return undefined;
     },
     /**
      * 外矿搬运爬补员：路线缓存/工地维护**必须先于所有补员闸**，否则 carrier 到上限
@@ -260,9 +293,9 @@ export const sourceMethods6: any = {
                     return;
                 }
             }
-            // container 不可见时仍可按缓存 ID / 坐标孵化；carrier 抵达矿区后再解析对象即可。
-            // 否则 keeper 死后失去视野会再次把外矿锁死。
-            if (pathTime && data.container) {
+            if (!(pathTime > 0)) return;
+            const stage = pro.outerDockStage(spawnRoom, targetName, data, roomCarriers);
+            if (stage === "open" || (stage === "first" && !stockRecovery)) {
                 const storedCarryCreeps = data.carryCreeps || [];
                 // 用实际岗位校验登记：清掉重复与过期 source id（含已不再服务的矿点）。
                 // 每个登记 id 只解析一次，只有确实删掉失效/重复项时才写回归一化数组。
@@ -319,19 +352,25 @@ export const sourceMethods6: any = {
                 data.carryAssigned = assignedCarry;
                 // 路修好就允许纯搬运体型；这里若除以较小 WORK 体型的运力，会把一辆买得起的车拆成两辆。
                 const carrierCarryParts = pro.outerCarrierCarryParts(spawnRoom, data.roadComplete === true);
-                const mineCarCap = Math.max(1, Math.ceil(NeedCarryPartCnt / carrierCarryParts));
                 const gap = NeedCarryPartCnt - assignedCarry;
+                let siteCount: any;
+                const hasRoadSites = () => (siteCount ??= pro.outerRoadSiteCount(data, true)) > 0;
+                const mine = Game.rooms?.[targetName];
+                const plan = gap > 0 && !stockRecovery && data.roadPathStr && mine?.controller && !mine.controller.owner
+                    && (data.roadComplete !== true || !carrierBuildCreep)
+                    && spawnRoom.getEnergyCapacityAvailable() >= 1800 && hasRoadSites()
+                    && pro.outerPaverPlan(spawnRoom, NeedCarryPartCnt, siteCount);
+                const mineCarCap = Math.max(plan?.slots || 1, Math.ceil(NeedCarryPartCnt / carrierCarryParts));
                 const waiting = gap > 0 && assigned.size ? pro.outerMineWaitingByMine(spawnRoom, targetName, data) : 0;
-                const backlog = waiting >= pro.outerCarrierTripCapacity(spawnRoom);
-                const margin = Math.min(8, Math.ceil(carrierCarryParts / 4));
+                const backlog = waiting >= Math.max(1800, Math.round(pro.outerCarrierTripCapacity(spawnRoom) * 1.2));
+                const margin = Math.min(4, Math.ceil(carrierCarryParts / 8));
                 // 只留一次重叠：用于换代或替换偏小的运力；小缺口等真有积压再说。
                 const CarryPartCnt = physical.length < mineCarCap + 1 && (assigned.size < mineCarCap || backlog)
                     && (!assigned.size || backlog || gap > margin) ? gap : 0;
                 // 已被证明「没 keeper 也没货」的矿点别拿稀缺 spawn 去等；也别派一只到了
                 // 没能量可修的专用 WORK 体型（上面的工地/路线维护仍照跑）。
-                const hasRoadSites = () => pro.outerRoadSiteCount(data, true) > 0;
                 if ((CarryPartCnt > 0 || !stockRecovery && !carrierBuildCreep && physical.length <= mineCarCap && hasRoadSites())
-                    && pro.outerCarrierMineHasNoSupply(spawnRoom, targetName, data)) {
+                    && stage === "open" && pro.outerCarrierMineHasNoSupply(spawnRoom, targetName, data)) {
                     why("wait:keeperOrCargo@" + data.x + "," + data.y);
                     return;
                 }
@@ -346,7 +385,7 @@ export const sourceMethods6: any = {
                 // 但一只 100 容量的车会把 `carryAssigned` 记满、占 spawn 槽位
                 // 并跑满 1,500 tick；给到 10C 才能真的把积压运走。
                 const carrierTargetCarry = Math.max(srcConst.OUTER_CARRIER_MIN_CARRY,
-                    Math.ceil(Math.min(share, gap) * 1.1));
+                    Math.ceil(Math.min(share, gap) * 1.05));
                 const maxPart = 50;
                 // 出兵预算按**当前可用能量**算，而不是 hive 满容量。原写法传
                 // getEnergyCapacityAvailable()（满容量 12,900）→ 永远按 50 部件满配去试，而 hive
@@ -369,12 +408,22 @@ export const sourceMethods6: any = {
                     why("try:carry" + CarryPartCnt + ",avail" + spawnAvail + ",budget" + bodyBudget);
                     const needsBuilder = !carrierBuildCreep
                         && (!data.roadPathStr || !pro.outerRoadComplete(data) || hasRoadSites());
+                    let paver: any;
+                    if (plan && bodyBudget >= 1800) {
+                        const builders = [...assigned.values()].filter((c: any) => c.getPartCnt(WORK) > 0).length;
+                        const work = plan.work[builders];
+                        if (work) {
+                            const bare = pro.outerBootstrapNeedsMoreMove(data);
+                            if (bare !== undefined) paver = pro.outerPaverBody(bodyBudget,
+                                Math.ceil(share * 1.1), work, bare);
+                        }
+                    }
                     let bootstrapBody: any;
-                    if (needsBuilder && !stockRecovery && !physical.length && !assigned.size
+                    if (paver && paver.reduce((n: any, p: any) => n + (BODYPART_COST as any)[p], 0) > spawnAvail) paver = undefined;
+                    if (!paver && needsBuilder && !stockRecovery && !physical.length && !assigned.size
                         && targetName !== spawnRoom.name && data.roadPathStr && spawnAvail >= 850
                         && !spawnRoom._outerBootstrapQueued && !roomCarriers.some((c: any) => c.headTask?.()?.roadBootstrap)
-                        && ((Game.getObjectById(data.container) as any)?.store?.[RESOURCE_ENERGY] || 0) >= 800) {
-                        const mine = Game.rooms[targetName];
+                        && data.container && ((Game.getObjectById(data.container) as any)?.store?.[RESOURCE_ENERGY] || 0) >= 800) {
                         if (mine?.controller && !mine.controller.owner && hasRoadSites()
                             && spawnRoom.creeps("carrier", false).some((c: any) => !c.spawning)
                             && spawnRoom.creeps("harvestEnergyKeeper", false).filter((c: any) => !c.spawning
@@ -384,7 +433,7 @@ export const sourceMethods6: any = {
                             if (longBareTail !== undefined) bootstrapBody = pro.getOuterBootstrapCarrierBody(spawnAvail, longBareTail);
                         }
                     }
-                    const carrierBody = bootstrapBody || (needsBuilder ? pro.getOuterHarCarrierBuildBodyConfig(bodyBudget, maxPart)
+                    const carrierBody = paver || bootstrapBody || (needsBuilder ? pro.getOuterHarCarrierBuildBodyConfig(bodyBudget, maxPart, carrierTargetCarry)
                         : pro.getOuterHarCarrierBodyConfig(bodyBudget, maxPart, carrierTargetCarry));
                     // 非救急阶段付不起满配就等 hive 回充，绝不再产 450 能量的 9 部件小爬。
                     let carrierCost = 0;
@@ -419,8 +468,9 @@ export const sourceMethods6: any = {
                         }
                     }
                 }
-                // 一个矿点只留一只 WORK 车，且只在真有可见工地时才加；绝不在一 pass 里两只都造。
-                if (!stockRecovery && !spawnedForMine && !fleetFull() && !carrierBuildCreep
+                // With transport covered, only add a dedicated builder for
+                // a visible site if the mine has no WORK carrier at all.
+                if (stage === "open" && !stockRecovery && !spawnedForMine && !fleetFull() && !carrierBuildCreep
                     && physical.length <= mineCarCap && hasRoadSites()) {
                     const body = pro.getOuterHarCarrierBuildBodyConfig(bodyBudget, maxPart);
                     const cost = body.reduce((n: any, p: any) => n + ((BODYPART_COST as any)[p] || 0), 0);
@@ -431,7 +481,7 @@ export const sourceMethods6: any = {
                             pro.noteOuterCarrierQueued(spawnRoom, data, body);
                     }
                 }
-            }
+            } else why("wait:container@" + data.x + "," + data.y);
         });
         return undefined;
     },
@@ -537,6 +587,26 @@ export const sourceMethods6: any = {
         }
         return lairs;
     },
+    /**
+     * 当前需要守卫的 keeperLair：不开 mineral 时排除远离所有能量源的仅守矿窝
+     * （如 E56S26 的 (7,6)），使单只近战收割者专注清理 3 个能量窝。
+     */
+    defenseLairsForWork(room: any) {
+        const lairs = pro.defenseLairs(room);
+        if (!room || lairs.length <= 1) return lairs;
+        if (pro.outerMineralOff(room.name)) {
+            const sources = room.find(FIND_SOURCES);
+            const active = lairs.filter((l: any) => sources.some((s: any) => l.pos.getRangeTo(s.pos) <= 6));
+            if (active.length) return active;
+        }
+        return lairs;
+    },
+    /** 中九房（Source Keeper 房）：有 Keeper Lair；无视野时退回缓存的窝数。 */
+    isKeeperRoom(room: any, roomName: any) {
+        if (room && pro.defenseLairs(room).length) return true;
+        const mem = Memory.rooms && Memory.rooms[roomName || (room && room.name)];
+        return !!(mem && Number(mem.outerLairCount) > 0);
+    },
     /** 防守爬共用的「我方爬列表」缓存：同 tick 同房只扫一次（交战期裸 find 曾吃 10+ CPU/tick）。 */
     defenseAllies(room: any) {
         if (!room._defAllyCache) room._defAllyCache = room.find(FIND_MY_CREEPS);
@@ -574,6 +644,103 @@ export const sourceMethods6: any = {
         if (creep.memory?.role !== "outerHarvestDefenser"
             && global.taskDispatchThrottle !== false && Game.time % 2 !== 0) return;
         creep.moveTo(target, { range });
+    },
+    /**
+     * 中九房矿工撤离步：选一个可走、离猎手最远的相邻格（不跨房，避免出口格乒乓）。
+     * Keeper 不会离开矿区追人，矿工保持距离 >3 等防守爬接手即可。
+     */
+    outerKeeperFleeStep(creep: any, hunter: any) {
+        if (!creep || !creep.pos || !creep.room || !hunter || !hunter.pos) return null;
+        const pos = creep.pos; const h = hunter.pos; const room = creep.room;
+        const cur = Math.max(Math.abs(pos.x - h.x), Math.abs(pos.y - h.y));
+        const awayX = Math.sign(pos.x - h.x); const awayY = Math.sign(pos.y - h.y);
+        let best: any = null; let bestScore = -Infinity; let bestD = -1;
+        for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+            if (!dx && !dy) continue;
+            const x = pos.x + dx; const y = pos.y + dy;
+            if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+            const p: any = new RoomPosition(x, y, pos.roomName);
+            if (typeof p.walkable === "function" && !p.walkable()) continue;
+            if (room.lookForAt && (room.lookForAt(LOOK_CREEPS, x, y) || []).some((c: any) => c && c !== creep)) continue;
+            const d = Math.max(Math.abs(x - h.x), Math.abs(y - h.y));
+            // 逃进沼泽会立刻吃 10×体重的疲劳（矿工要 10t 才能再动），原地被 Keeper
+            // 打死；平原优先于沼泽，哪怕距离相同。
+            let swamp = false;
+            try {
+                if (typeof p.lookFor === "function") swamp = (p.lookFor("terrain") || []).indexOf("swamp") >= 0;
+                else if (room.lookForAt) swamp = (room.lookForAt("terrain", x, y) || []).indexOf("swamp") >= 0;
+            } catch (e) { /* ignore */ }
+            const score = d * 10 + Math.sign(dx) * awayX + Math.sign(dy) * awayY - (swamp ? 100 : 0);
+            if (score > bestScore) { bestScore = score; bestD = d; best = { x, y }; }
+        }
+        if (!best || bestD < cur) return null;
+        return new RoomPosition(best.x, best.y, pos.roomName);
+    },
+    /**
+     * 中九房外矿通用避险：矿工/搬运/修路/矿爬在任务派发前检查周围 Keeper/武装爬。
+     * 必须放在 execLastTask 入口：任务栈顶常见 goToNearPop/goToPop（赶路），
+     * 旧版只在 harvestEnergyOuterKeeper 内检查，赶路途中撞上出窝 Keeper 的
+     * 矿工完全不躲（vlab 实测 808/833t 阵亡）。
+     */
+    outerHostileSafetyFlee(creep: any) {
+        if (!creep || !creep.pos || !creep.room || !creep.memory) return false;
+        if (creep.memory.role === "outerHarvestDefenser") return false;
+        // 只接管中九（Keeper）房间；普通外矿房的 Invader/玩家突袭继续走
+        // outerRetreatCheck/outerRetreatMove 的整房撤退逻辑，不改旧行为。
+        if (!(Number(Memory.rooms[creep.room.name]?.outerLairCount) > 0)) return false;
+        const tasks = creep.memory.tasks;
+        if (!Array.isArray(tasks) || !tasks.length) return false;
+        const outerTask = tasks.some((t: any) => t && (
+            t.taskName === "harvestEnergyOuterKeeper" || t.taskName === "harvestEnergyOuterCarry"
+            || t.taskName === "harvestEnergyOuterCarryRoadBuilder"
+            || t.taskName === "harvestMineralOuterKeeper" || t.taskName === "harvestMineralOuterCarry"
+            || t.taskName === "buildOuterMineralContainer"));
+        if (!outerTask) return false;
+        const fleeLatched = creep.memory.keeperFleeing && Game.time - creep.memory.keeperFleeing <= 200;
+        const hunter = creep.pos.findInRange(FIND_HOSTILE_CREEPS,
+            fleeLatched ? srcConst.OUTER_KEEPER_FLEE_LATCH_RANGE : srcConst.OUTER_KEEPER_FLEE_RANGE)
+            .find(pro.outerHostileIsThreat);
+        if (!hunter) {
+            if (creep.memory.keeperFleeing) delete creep.memory.keeperFleeing;
+            return false;
+        }
+        // A pinned Keeper can still switch targets and hit passing haulers.
+        // Keep the miner exemption, but protect cargo on both legs of the trip.
+        const hauling = tasks.some((t: any) => t && (t.taskName === "harvestEnergyOuterCarry"
+            || t.taskName === "harvestEnergyOuterCarryRoadBuilder"));
+        if (!hauling && hunter.owner && hunter.owner.username === "Source Keeper"
+            && pro.defenseAllies(creep.room).some((d: any) => d && d.memory
+                && d.memory.role === "outerHarvestDefenser"
+                && !d.memory.keeperHealing
+                && d.pos && d.pos.getRangeTo(hunter.pos) <= 1)) {
+            if (creep.memory.keeperFleeing) delete creep.memory.keeperFleeing;
+            return false;
+        }
+        creep.memory.keeperFleeing = Game.time;
+        // 矿工最多带 50 能量；背着它移动重量 +1，8W/8M 的净速度会从 1 格/tick
+        // 掉到 0.5 格/tick，被出窝 Keeper 从 2 格贴脸连咬 9 口（实测 900 血）。
+        // 丢弃这 50 能量换满速甩开；外矿搬运（可带 1650）不丢。
+        if (creep.memory.role === "harvestEnergyKeeper" && creep.store
+            && (creep.store[RESOURCE_ENERGY] || 0) > 0) creep.drop(RESOURCE_ENERGY);
+        else if (creep.hits < creep.hitsMax && typeof creep.getActiveBodyparts === "function"
+            && creep.getActiveBodyparts(HEAL) > 0) creep.heal(creep);
+        const step = pro.outerKeeperFleeStep(creep, hunter);
+        if (step) pro.defenseStep(creep, step, 0);
+        return true;
+    },
+    /**
+     * 中九房近战收割者：参考 Overmind SourceReaperOverlord 的 zerglings.sourceKeeper
+     * （25MOVE/20ATTACK/5HEAL，RCL7 起），调整为 25MOVE/22ATTACK/3HEAL——满速 50 部件、
+     * 更高 ATTACK 抢在 Keeper 咬死前打完。近战对拼时引擎会结算 attackBackPower：
+     * 22 ATTACK 每次贴身同时打出 660 本体 + 660 反击 = 1320 伤害，约 4 tick 清一只
+     * Keeper（RA kiter 保守风筝只有 ~75 伤害/tick，落后一个数量级）。四窝中九房编制 2 只，
+     * 同房集火同一只 Keeper，避免两只同源 Keeper 贴脸时单只被反杀。
+     * body 顺序 [MOVE20, ATTACK21, HEAL4, MOVE5]（3930E，50 部件）：
+     * 前 20 MOVE 保住前 3 拍满额 21 ATTACK 输出（1260/tick，4×1260=5040 同样 4 拍击杀 5000 HP Keeper），
+     * 尾置 5 MOVE 防止受伤失速罚站；4 HEAL = 48/tick，脱战回满比 3 HEAL 快 20 tick（62t vs 82t 完整周期）。
+     */
+    outerKeeperMeleeDefenseBody() {
+        return ManagerCreeps.calcBodyPart([[MOVE, 20], [ATTACK, 21], [HEAL, 4], [MOVE, 5]]);
     },
     /**
      * 防守爬驻守站位（用户 2026-12-06）：道路/容器/贴边格都算堵路。
@@ -657,6 +824,10 @@ export const sourceMethods6: any = {
      * keeper 窝 ticksToSpawn 恒为 undefined 而永远垫底（实测 W34N55 满血 keeper 一天没人碰）。
      */
     outerDefensePatrolTarget(creep: any, posts: any) {
+        const activeLairs = pro.defenseLairsForWork(creep.room);
+        if (activeLairs.length && activeLairs.length < pro.defenseLairs(creep.room).length) {
+            posts = activeLairs;
+        }
         const hot = Object.create(null);
         pro.defenseHostiles(creep.room).forEach((h: any) => {
             if (!h.owner || h.owner.username !== "Source Keeper") return;
@@ -682,11 +853,22 @@ export const sourceMethods6: any = {
             return stable[slot % stable.length];
         }
 
-        // 人比窝少：有 keeper 的窝优先（不清掉它，矿工就会被咬），否则按 dwell 轮换。
+        // 人比窝少：有 keeper 的窝优先（不清掉它，矿工就会被咬），
+        // 其次提前走到本组 ticksToSpawn 最小的窝蹲守（Overmind getNextTargetLair）。
+        // 因为 posts 已按 defenseGroup 拆分，不同组的守军不会扎堆同一个窝。
         if (hotPosts.length) {
             delete creep.memory.patrolIdx;
             delete creep.memory.patrolArrive;
             return hotPosts[0];
+        }
+        const soonest = stable
+            .filter((l: any) => Number.isFinite(l.ticksToSpawn))
+            .sort((a: any, b: any) => (a.ticksToSpawn - b.ticksToSpawn)
+                || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0];
+        if (soonest) {
+            delete creep.memory.patrolIdx;
+            delete creep.memory.patrolArrive;
+            return soonest;
         }
         // 轮换索引**只能在「已经到达并待够」之后才前进**。原写法是「只要不在 range 1 就先
         // idx+1 再走向新目标」⇒ 每 tick 目标在两个窝之间翻转、净位移为 0（实测 W34N55 两只在
@@ -751,5 +933,4 @@ export const sourceMethods6: any = {
         creep.memory.defenseLairIds = keys[g];
         return groups[g] || [];
     },
-    // ===== 片段结束（对应源文件 6722 行 outerDefensePosts 结尾） =====
 };

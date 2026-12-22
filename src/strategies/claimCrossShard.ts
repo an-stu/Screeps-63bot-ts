@@ -1,5 +1,5 @@
 /**
- * 跨 shard 占领策略（原 modules/strategy_claimCrossShard.js，220 行，global.StrategyClaimCrossShard）。
+ * 跨 shard 占领策略（原 modules/strategy_claimCrossShard.js，global.StrategyClaimCrossShard）。
  *
  * 旗名 `claimCrossShard_<出发分片>_<出兵房>_<序号>`，可带 `withAttack` 字样换强攻体型；
  * 在源分片看旗，向 ManagerCrossShard 递一条 spawnCreepCressShard，让出兵房跨片派 claimer。

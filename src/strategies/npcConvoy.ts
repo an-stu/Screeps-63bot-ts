@@ -1234,7 +1234,7 @@ function ensureLocalFlag(w: any, intel: any): any {
     const name = localFlagName(w.home, w.room);
     let flag = Game.flags[name];
     if (!flag && intel && Number.isFinite(intel.x) && Number.isFinite(intel.y)) {
-        try { new RoomPosition(intel.x, intel.y, intel.roomName || w.room).createFlag(name); } catch (e) { /* next scan */ }
+        try { new RoomPosition(intel.x, intel.y, intel.roomName || w.room).createFlag(name); } catch (e) { /* 下一轮扫描重试 */ }
         flag = Game.flags[name];
     }
     if (flag) Object.assign(flag.memory = flag.memory || {},

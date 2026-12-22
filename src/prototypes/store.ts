@@ -10,14 +10,17 @@ function positiveKeys(store: StoreDefinition): string[] {
     return Object.keys(store).filter(k => (store as any)[k] > 0);
 }
 
+/** 是否为空（所有资源总量为 0）。 */
 Store.prototype.isEmpty = function (this: StoreDefinition): boolean {
     return this.getAllResTypeCount() === 0;
 };
 
+/** 是否已满（按 energy 的空余容量判断）。 */
 Store.prototype.isFull = function (this: StoreDefinition): boolean {
     return this.getFreeCapacity(RESOURCE_ENERGY) <= 0;
 };
 
+/** lab 中除 energy 外的反应物/产物是否为 0。 */
 Store.prototype.getLabReactionEmpty = function (this: StoreDefinition): boolean {
     return this.getLabReactionCnt() === 0;
 };
@@ -72,6 +75,10 @@ if (!(StructureTerminal.prototype as any).$send) {
     (StructureTerminal.prototype as any).$send = StructureTerminal.prototype.send;
     (StructureTerminal.prototype as any).send = function (this: StructureTerminal, ...args: any[]): number {
         if ((this as any)._send) return ERR_TIRED;
+        // Terminal Nodes（2026-12-16）：断链时引擎返回 ERR_NO_PATH。先按同口径拦下，
+        // 让所有调用方的 code==OK 判断照常生效（连通性整 tick 固定）。
+        if (typeof Utils !== "undefined" && Utils.terminalLinked && typeof args[2] === "string"
+            && !Utils.terminalLinked(this.pos.roomName, args[2])) return ERR_NO_PATH;
         const code = (this as any).$send(...args);
         if (code === OK) (this as any)._send = true;
         return code;

@@ -280,11 +280,10 @@ const pro: any = {
 
 /**
  * 计算所有商品的价格与利润（含成本展开、利润率、建议价），带缓存。
- * @param showDetail 保留参数（历史接口）
+ * @param _showDetail 保留参数（历史接口）
  * @param outputToConsole 是否把分析表打到 console
  */
-pro.calculateAllCommoditiesProfit = function (showDetail = false, outputToConsole = false, force = false): any {
-    void showDetail;
+pro.calculateAllCommoditiesProfit = function (_showDetail = false, outputToConsole = false, force = false): any {
     if (!force && commodityAnalysisCache.result && Game.time - commodityAnalysisCache.time < COMMODITY_ANALYSIS_TTL) {
         if (outputToConsole) printCommodityAnalysis(commodityAnalysisCache.result.html);
         return commodityAnalysisCache.result;
@@ -302,7 +301,8 @@ pro.calculateAllCommoditiesProfit = function (showDetail = false, outputToConsol
         visited: Set<string>, depth: number): number {
         if (visited.has(resourceType)) return depth;
         const commodity = (COMMODITIES as any)[resourceType];
-        if (BASE_RESTYPE.has(resourceType) || BASE_DEPOSITS.includes(resourceType as any) || !commodity) {
+        if (resourceType === RESOURCE_GHODIUM || BASE_RESTYPE.has(resourceType)
+            || BASE_DEPOSITS.includes(resourceType as any) || !commodity) {
             add(components, resourceType, amount);
             return depth;
         }
@@ -323,10 +323,11 @@ pro.calculateAllCommoditiesProfit = function (showDetail = false, outputToConsol
         return maxDepth;
     };
     const componentPrice = function (resourceType: string): number {
-        // G 按四矿相加（不做整链展开，避免循环放大）
         if (resourceType === RESOURCE_GHODIUM) {
-            return (basePrices[RESOURCE_LEMERGIUM] || 0) + (basePrices[RESOURCE_UTRIUM] || 0)
-                + (basePrices[RESOURCE_OXYGEN] || 0) + (basePrices[RESOURCE_KEANIUM] || 0);
+            // G 是反应原料，不是 melt 的反向工厂配方。
+            const reagents = ["U", "L", "K", "Z"].map((k: string) => basePrices[k]);
+            return Math.max(marketPrices[resourceType] || 0,
+                reagents.every((v: number) => v > 0) ? reagents.reduce((a: number, b: number) => a + b, 0) : 0);
         }
         if (BASE_DEPOSITS.includes(resourceType as any)) return marketPrices[resourceType] || depositFallback;
         return basePrices[resourceType] || marketPrices[resourceType] || 0;

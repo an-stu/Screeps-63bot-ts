@@ -56,7 +56,7 @@ const teamPathCache: any = {};
     }
 };
 
-/** 战局缓存容器（原代码只写不读，字段名保留以便外部按原名扩展）。 */
+/** 战局缓存容器（挂在 global.warMap，字段名沿用旧版；当前模块只写不读）。 */
 const warMap: any = {
     roomCost: {},          // 缓存地形
     roomStructures: {},    // 缓存建筑
@@ -83,7 +83,7 @@ const action: any = {
         flag._creeps.forEach((e: any) => {
             const pos = e.pos.crossRoomSubPos(originPos);
             // 跨房门/非标准队形时差值会出现 -1/2，而 MASK_POS_MAP 只有 0/1 下标；
-            // 越界爬本 tick 不参与队形标记（源码裸查表会抛 TypeError 导致全队停摆）。
+            // 越界爬本 tick 不参与队形标记（否则查表得到 undefined 会抛 TypeError 导致全队停摆）。
             const mark = MASK_POS_MAP[pos.x] && MASK_POS_MAP[pos.x][pos.y];
             if (mark) flag._directCreeps[mark] = e;
         });
@@ -572,8 +572,7 @@ const action: any = {
     },
 
     /**
-     * 每 tick 最多清一次寻路缓存里已删除的旗。
-     * 原实现用 `Game.__clearPathCache` 做一次性门闩且从不复位，缓存只增不减（一次性队旗会一直堆积）。
+     * 每 tick 最多清一次寻路缓存里已删除的旗（一次性队旗不清理会一直堆积）。
      */
     clearPathCache(): void {
         const game: any = Game;
@@ -930,7 +929,7 @@ const action: any = {
 };
 
 /**
- * 小队孵化管理（粒度：小队）。旗名 `spawnTeam_{roomName}_{index}`，
+ * 小队孵化管理（粒度：小队）。旗名 `spawnTeam_{roomName}_{后缀}`，
  * 每次 exec 只派一只，spawnList 消费完即删旗。
  */
 const SpawnTeam: any = {
@@ -965,6 +964,13 @@ const SpawnTeam: any = {
             Logger.warning("WarTeam", "Removing invalid spawnTeam flag", flag.name);
             SpawnTeam.removeQueue(flag);
             return;
+        }
+        if (Game.shard?.name === "shard3") {
+            const task = memory.spawnList[0]?.tasks?.find((t: any) => t.taskName === "AttackerPB" || t.taskName === "HealerPB");
+            if (task) {
+                const mission = Game.flags[task.flagName];
+                if (!mission) return SpawnTeam.removeQueue(flag);
+            }
         }
         if (memory.requiredT3Flag && Game.flags[memory.requiredT3Flag]?.memory?.boostFailedAt) {
             SpawnTeam.removeQueue(flag);

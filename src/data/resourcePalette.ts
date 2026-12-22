@@ -3,6 +3,8 @@
  *
  * - RES_COLOR_MAP：资源名 -> 显示颜色，看板/HTML 报表共用；
  * - RES_TREE：按“基础/商品/LAB”分组的层级结构，用于旭日图。
+ *
+ * 两者由 helpers/roomResource.ts 同步挂到 global.RES_COLOR_MAP / global.RES_TREE。
  */
 export const RES_COLOR_MAP: { [resource: string]: string } = {
     "empty": "rgba(0,0,0,0)",

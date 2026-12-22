@@ -27,7 +27,12 @@ function build(room: any): any {
     for (const c of enemies) {
         if (c.spawning) continue;
         const p = WarDamageCal.power(c);
-        const dismantle = p.work && attacks.some((e: any) => e.objectId === c.id && e.data.attackType === EVENT_ATTACK_TYPE_DISMANTLE);
+        const workParts = c.getActiveBodyparts?.(WORK) || 0;
+        const owner = c.owner?.username;
+        const isDismantleBody = workParts > 0 && owner !== "Invader" && owner !== "Source Keeper"
+            && (workParts >= 5 || c.body?.some((pt: any) => pt.type === WORK && pt.hits > 0 && pt.boost && pt.boost.includes("ZH")));
+        const dismantle = p.work && (isDismantleBody
+            || attacks.some((e: any) => e.objectId === c.id && e.data.attackType === EVENT_ATTACK_TYPE_DISMANTLE));
         if (p.melee || p.ranged || dismantle)
             threats.push({ pos: c.pos, reach: p.ranged ? 3 : 1, power: p, dismantle });
     }
@@ -80,7 +85,7 @@ function build(room: any): any {
     }
     const hazards: number[] = [];
     for (let k = 0; k < danger.length; k++) if (danger[k] || gates.has(k)) hazards.push(k);
-    return { room, anchor, zone, danger, gates, safe, targets, source, forbidden, hazards, blocked };
+    return { room, anchor, zone, danger, gates, safe, targets, source, forbidden, hazards, blocked, threats };
 }
 
 function get(room: any): any {
@@ -207,7 +212,37 @@ function prepare(room: any): void {
     if (StationHive.trySpawn(room, room.name, body, "worker", [])) room._wallRecruit = true;
 }
 
+// A colony without a spawn or tower cannot cover a retreat. Leave a
+// buffer before contact and avoid the swamp/edge traps of a one-step flee.
+function evadeBootstrap(c: any, s: any): boolean {
+    const r = c.room;
+    if (r.spawn?.length || r.tower?.length || r.storage || r.controller?.level > 3
+        || !["worker", "crossShardBuilder"].includes(c.memory.role)) return false;
+    const margin = (p: any): number => Math.min(...s.threats.map((t: any) => distance(p, t.pos) - t.reach));
+    const here = margin(c.pos);
+    if (here > 4) return false;
+    if (c.fatigue) return true;
+    const terrain = r.getTerrain();
+    let best: any;
+    let score = -Infinity;
+    for (let x = Math.max(1, c.pos.x - 1); x <= Math.min(48, c.pos.x + 1); x++)
+        for (let y = Math.max(1, c.pos.y - 1); y <= Math.min(48, c.pos.y + 1); y++) {
+            const p = { x, y, roomName: r.name };
+            const ground = terrain.get(x, y);
+            if ((x === c.pos.x && y === c.pos.y) || ground & TERRAIN_MASK_WALL || s.blocked.has(tile(p))
+                || !allowed(s, c.pos, p) || r.lookForAt(LOOK_CREEPS, x, y).length) continue;
+            const gap = margin(p);
+            if (gap < here) continue;
+            const edge = Math.min(x, y, 49 - x, 49 - y, 8);
+            const rank = gap * 20 + edge * 2 - (ground & TERRAIN_MASK_SWAMP ? 30 : 0) - distance(p, s.anchor) * 0.01;
+            if (rank > score) { score = rank; best = p; }
+        }
+    if (best) c.move(c.pos.getDirectionTo(best.x, best.y));
+    return true;
+}
+
 function civilian(c: any, s: any): boolean {
+    if (evadeBootstrap(c, s)) return true;
     const { anchor, safe, source, repairs } = s;
     if (!safe(c.pos)) {
         // Flee a moving enemy even when the normal refuge is under fire.
@@ -255,17 +290,37 @@ function civilian(c: any, s: any): boolean {
     return false;
 }
 
+// True when a worker is already assigned to repair `wall` and the wall is not
+// critically about to fall — lets towers stay 100% focused on combat/healing.
+function isWorkerCovering(room: any, wall: any): boolean {
+    if (!wall || wall.hits < 20000) return false;
+    const s = get(room);
+    if (!s) return false;
+    const target = s.targets.find((o: any) => o.wall === wall || o.wall?.id === wall.id);
+    if (target && target.ttl < 30) return false;
+    const jobs = s.repairs?.jobs;
+    if (!jobs?.size) return false;
+    for (const [worker, assigned] of jobs) {
+        if ((assigned === wall || assigned?.id === wall.id)
+            && stock(worker) >= (worker.getActiveBodyparts?.(WORK) || 1)) return true;
+    }
+    return false;
+}
+
 function towerRepair(room: any, tower: any): boolean {
     const s = get(room);
-    const job = s?.targets.find((o: any) => o.damage > (o.committed || 0));
+    const job = s?.targets.find((o: any) => o.damage > (o.committed || 0) && !isWorkerCovering(room, o.wall));
     if (!job || !job.damage || stock(tower) < (job.ttl < 30 ? 100 : 450)) return false;
+    // Preserve the last energy for healing and lethal shots when the
+    // existing wall could outlast a full enemy lifetime without repairs.
+    if (job.ttl > 1500 && stock(room.storage) + stock(room.terminal) < 10000) return false;
     if (tower.repair(job.wall) !== OK) return false;
     const d = distance(tower.pos, job.wall.pos);
     job.committed = (job.committed || 0) + Math.floor((TOWER_POWER_REPAIR - 40 * Math.min(15, Math.max(0, d - 5))) * WarDamageCal.towerMultiplier(tower));
     return true;
 }
 
-const pro = { get, prepare, civilian, cost, allowed, towerRepair };
+const pro = { get, prepare, civilian, cost, allowed, towerRepair, isWorkerCovering };
 
 global.StationSiege = pro;
 

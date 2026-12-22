@@ -44,8 +44,7 @@ const pro: any = {
             Memory.rooms[roomName] = Memory.rooms[roomName] || {};
             if (!Memory.rooms[roomName].tower) Memory.rooms[roomName].tower = towers.map((e: any) => e.id);
             if (Memory.rooms[roomName].tower && Memory.rooms[roomName].tower.list) {
-                // 变更判定逐元素比较：contains 只收单参，spread 只传第一个 —— 数量不变
-                // 但替换（拆一建一）时会漏报，塔伤图不重建。
+                // 逐个比较 id+work+effect：数量不变但替换（拆一建一）时也能发现变化并重建塔伤图。
                 const ids = processed.map((e: any) => e.id + e.work + e.effect);
                 const oldIds = Memory.rooms[roomName].tower.list.map((e: any) => e.id + e.work + e.effect);
                 if (ids.length !== oldIds.length || oldIds.some((o: any) => !ids.includes(o))) {
@@ -67,13 +66,6 @@ const pro: any = {
             }
             return pro._emptyRoomArray; // 什么信息都没有默认返回空的
         }
-    },
-
-    /** 可视化 permit 区（调试用）。 */
-    showPermitArea(roomName: string, isFourTeam?: boolean): void {
-        pro.getPermitArea(roomName, !!isFourTeam).forEach((x: number, y: number, val: any) => {
-            if (val > 0) HelperVisual.showText(roomName, val, { x, y: y - 0.25 }, "cyan", 0.5);
-        });
     },
 
     /**
@@ -142,12 +134,6 @@ const pro: any = {
         return pro._permitArr[key] || pro._emptyRoomArray;
     },
 
-    showRampartArea(roomName: string): void {
-        pro.getRampartArea(roomName).forEach((x: number, y: number, val: any) => {
-            if (val >= 0) HelperVisual.showText(roomName, val, { x, y: y - 0.25 }, "cyan", 0.5);
-        });
-    },
-
     /** rampart 距离场：从厚 rampart 出发做 BFS，得到每格到最近墙的距离。 */
     getRampartArea(roomName: string): any {
         const cached = pro._rampartArr[roomName];
@@ -211,10 +197,11 @@ const pro: any = {
      * @param damageLimit  最大可承受伤害（超过即视为几乎不可走）
      * @param avoidObjects 这些目标的 range 内禁行
      * @param damageRangePlus 威胁半径加成
-     * @param avoidHostile 非小队友方爬也禁行
+     * @param avoidHostile 敌对爬也禁行（默认只避开非本队的友方爬）
      * @param isFourTeam 四人小队模式（2×2 池化 + 边界抬高）
      * @param forceSpawn 是否启用「清 spawn」模式（把 spawn 变成高代价而非不可走）
      * @param swampCost 沼泽代价
+     * @param retreating 撤退模式：致命格记为 254（可走但昂贵）而非 255
      */
     getMoveAbleCostMatrix(roomName: string, myCreeps: any[], damageLimit = 0, avoidObjects?: any[],
         damageRangePlus = 0, avoidHostile = false, isFourTeam = false, forceSpawn = true, swampCost = 5,

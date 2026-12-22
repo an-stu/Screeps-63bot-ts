@@ -122,9 +122,6 @@ export class PriorityQueue extends BaseQueue {
         const instance = new WebAssembly.Instance(wasmModule, imports as any).exports as unknown as WasmQueue;
         instance.init(+isMinRoot);
 
-        // 用闭包捕获 instance/cache，避免每次 push/pop 都走属性查找。
-        this.instance = instance;
-
         // 用 defineProperty 隐藏 instance，避免被 for-in / JSON 枚举到。
         Object.defineProperty(this, "instance", { value: instance });
     }

@@ -1,12 +1,12 @@
 /**
- * 固定编队刷兵（原 modules/teamL2.js，353 行，global.teamL2 + global.teamL2Path）。
+ * 固定编队刷兵（原 modules/teamL2.js，global.teamL2 + global.teamL2Path）。
  *
  * 一块职责：按旗标前缀 teamL1 / teamL2 / teamL4 扫旗，拿旗名第 3 段当队型名
  * （W2H2Team、R2H2Team、W1H3$3600 等），用该队型的配方算出 spawnList，然后在同一
  * 位置新建一面 team_{队号}_{随机 id} 临旗，把孵化请求交给 ManagerCrossShard 的
  * createSpawnFlagCressShard，由 SpawnTeam 按列表逐只孵化。同位置 600 tick 冷却。
  * 跨片旗（第 3 段为 crossShard&shardN）额外挂 moveCrossShardByPath，路径取
- * global.teamL2Path（源里连续赋值 4 次，只有最后一组生效）。
+ * global.teamL2Path（同一变量连续赋值 4 次，只有最后一组生效）。
  *
  * 旗名约定：teamL{队号}_{孵化房名}_{队型}_{crossShard&分片}_{序号}
  * 例：teamL2_E11N12_InRoomA1H1Team_1、teamL4_W8N7_workB2Team_crossShard&shard2_1。
@@ -25,8 +25,8 @@ const FLAG_PREFIX_TEAM_L1 = "teamL1";
 /** 队号 4 的旗标前缀（同表跑批，队号 4）。 */
 const FLAG_PREFIX_TEAM_L4 = "teamL4";
 
-// 跨片路径：源里连续 4 次给 global.teamL2Path 赋值，前 3 组随即被覆盖，
-// 运行时只有第 4 组生效（shard2 E50S20 单点）。全部保留作路线留档。
+// 跨片路径：历史上依次写过 4 组路线，前 3 组会被后续赋值覆盖，只有最后一组生效；
+// 前 3 组保留作路线留档。
 global.teamL2Path = {
     path:
         [{ shard: "shard2", roomName: "E10N20", x: 6, y: 39 },
@@ -83,7 +83,7 @@ global.teamL2Path = {
     endRoom: "shard3_W0N20",
 };
 
-/** 生效的跨片路径：shard2 E50S20 单点（源里最后一次赋值）。 */
+/** 生效的跨片路径：shard2 E50S20 单点（最后一次赋值）。 */
 global.teamL2Path = {
     path: [{ shard: "shard2", roomName: "E50S20", x: 36, y: 26 }],
 };
@@ -181,7 +181,7 @@ function waitForPendingTeamFlag(flag: any): boolean {
     return false;
 }
 
-/** 各队型的体型配方与 spawnList 构造（原文件里的 `let pro`）。 */
+/** 各队型的体型配方与 spawnList 构造。 */
 const pro: any = {
 
     /** 高速公路远程强攻队：4 甲 28 远程 8 奶 10 脚。 */
@@ -407,7 +407,6 @@ const pro: any = {
     /** 反打队：2 近战 + 2 奶交替（近战件另含 7 组 TOUGH/ATTACK 夹层）。 */
     antiAttackTeam(flag: any, spawnRoomName: any, crossShard: any): any {
         const heal: any = ManagerCreeps.calcBodyPart([[TOUGH, 10], [MOVE, 9], [HEAL, 30], [MOVE, 1]]);
-        // 源里另算过一只纯近战队（attack），spawnList 从未使用，已删。
         const attack2: any = ManagerCreeps.calcBodyPart([[ATTACK, 5], [TOUGH, 16], [ATTACK, 5], [MOVE, 9], [[[TOUGH, 1], [ATTACK, 1]], 7], [MOVE, 1]]);
         const spawnList: any[] = [attack2, heal, attack2, heal].map((e: any) =>
             WarTeamFlag.getCreepSpawnUnit(flag.name, e,

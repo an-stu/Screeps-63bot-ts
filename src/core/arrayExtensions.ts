@@ -2,7 +2,8 @@
  * Array.prototype 扩展（原 modules/utils.js 顶部）。
  *
  * 旧代码全局依赖这些方法（`[...].sum()`、`[...].flat()` 等），
- * 为保证运行行为不变，这里保持与 lodash 3.x 完全一致的实现。
+ * 为保证运行行为不变，这里按旧版语义逐条复刻（多数方法委托 lodash 3.x，
+ * 其余如 maxBy/minBy/toMap/log/randomGet 保持旧代码写法）。
  * 类型声明见 src/types/array.d.ts。
  */
 

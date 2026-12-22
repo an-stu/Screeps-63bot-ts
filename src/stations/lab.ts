@@ -1,13 +1,12 @@
 /**
- * 实验室站（原 modules/station_lab.js，global.StationLab）——第 1 部分。
+ * 实验室站（原 modules/station_lab.js，global.StationLab）。
  *
  * 三块职责：
  *  1. 反应：center labs 两两反应出化合物，产物进 other labs；
  *  2. boost：给 creep 上强化（按任务声明的资源需求），期间暂停反应保证原料；
  *  3. 卸强化：退役爬回 lab 前先 unboost，把资源收回来。
  *
- * 本文件先落常量表、creep 侧任务与 boost/反应调度基础，剩余 exec/update 分轮追加，
- * 全部完成前不挂载。
+ * 模块挂载 global.StationLab，并导出 stationLab。
  */
 
 /** 化合物 -> [原料A, 原料B]。 */
@@ -175,10 +174,14 @@ Creep.prototype.boostCreepBodyPart = function (this: any): void {
         if (boostCnt * 30 === data[resType]) {
             delete data[resType];
             // The successful Lab intent updates body boosts on the next tick.
+            // 不能同 tick 立刻 execLastTask()：否则下一任务会读到「尚未生效的旧 body」
+            // 把刚强化完的满配爬误判成未强化并当场送进 recycleCreep
+            // （2026-12-20 shard2_78873711_2 实测：796→196→792，TTL≈1490 原地回收）。
             if (!task.requireFullT3 && !nextBoostCompound(data)) {
                 // 用户 2026-12-02：boost 完成后才开始计 pathTime。
                 this.memory.boostDoneTime = Game.time;
-                this.popTask().execLastTask();
+                this.popTask();
+                return;
             }
         } else {
             data[resType] -= boostCnt * 30;
@@ -849,13 +852,16 @@ const pro = {
         if (!room.storage) return;
         room.memory[pro.stationName] = room.memory[pro.stationName] || {};
         const idle = room.memory[pro.stationName];
-        if (Game.shard?.name === "shard3" && Game.cpu.bucket < 4000 && global.taskDispatchThrottle !== false
-            && !room._boost_need?.length && !idle.reacting && !Object.keys(idle.boostLabMap || {}).length
+        // Reactions are disabled below 8000. Avoid resolving the full lab
+        // layout every other tick for a paused recipe; never delay boosts.
+        if (Game.shard?.name === "shard3" && Game.cpu.bucket < 8000 && global.taskDispatchThrottle !== false
+            && !room._boost_need?.length && (!idle.reacting || idle.stat === "reacting")
+            && !Object.keys(idle.boostLabMap || {}).length
             && !room._siege && (Game.time + room.hashCode()) % 9 !== 0) return;
         if (!pro.checkLabs(room)) return;
         const obj = room.memory[pro.stationName];
         const boostLabMap = (obj.boostLabMap = obj.boostLabMap || {}); // 使用中的 lab
-        const resType = pro.needReaction(room);
+        const resType = global.StationDefense?.conserving?.(room) ? undefined : pro.needReaction(room);
         pro.checkBoostLabsNeed(room);
 
         if (resType) {

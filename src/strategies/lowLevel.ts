@@ -106,8 +106,15 @@ const pro: any = {
         if (count >= target) return false;
         if (room.spawn.some((s: any) => !s.spawning) && !room.find(FIND_HOSTILE_CREEPS)
             .some((c: any) => c.getActiveBodyparts(ATTACK) || c.getActiveBodyparts(RANGED_ATTACK))) {
+            const budget = room.currentEnergyAvailable ?? room.getEnergyAvailable();
             const body = StationWork.getLowLevelWorkerBodyConfig(room);
-            if (body.length && Utils.getBodyEnergyNeed(body) <= (room.currentEnergyAvailable ?? room.getEnergyAvailable()))
+            // 只剩一只 worker 时，不为了等满 extension 而拖延：只要付得起
+            // 一整组 WORK/CARRY/MOVE/MOVE 就先孵。
+            if (count <= 1 && body.length > 4 && Utils.getBodyEnergyNeed(body) > budget) {
+                const groupCost = Utils.getBodyEnergyNeed(body.slice(0, 4));
+                body.length = Math.max(0, Math.floor(budget / groupCost)) * 4;
+            }
+            if (body.length && Utils.getBodyEnergyNeed(body) <= budget)
                 StationHive.trySpawn(room, room.name, body, "worker", []);
         }
         return true;
@@ -380,6 +387,21 @@ const pro: any = {
 
             StationSources.trySpawnHarKeeper(room);
 
+            // bootstrap 结束后，容量增长可能快于 hive 回血：在可选的
+            // carrier 升级之前先补最后一只建造工。
+            let reliefOrdered = false;
+            if (rebuildingColony(room) && room.constructionSite.length && !stranded
+                && room.creeps("harvestEnergyKeeper", false).length && room.creeps("carrier", false).length >= 2
+                && !room.creeps("worker", false).some((c: any) => c.spawning || (c.ticksToLive ?? 1500) > 180)) {
+                const budget = room.currentEnergyAvailable ?? room.getEnergyAvailable();
+                const groups = Math.min(16, Math.floor(budget / 200));
+                if (groups >= (hasWorker ? 4 : 1)) {
+                    room.spawnFailure = false;
+                    const body = ManagerCreeps.calcBodyPart({ [WORK]: groups, [CARRY]: groups, [MOVE]: groups });
+                    reliefOrdered = !!StationHive.trySpawn(room, room.name, body, "worker", []);
+                }
+            }
+
             const carryMin = room.storage ? (StationHive.HiveNeedToFill(room) ? 1200 : 300) : 300;
             const carryTasks = StationSources.generatorCarryEnergyTask(room, carryMin);
             {
@@ -422,7 +444,7 @@ const pro: any = {
             // 新矿工仅登记、尚未到位或源容器仍是工地时，每源留一只可释放的直采 worker。
             pro.assignDirectHarvest(room, fallbackSources, workers);
 
-            if ((room.constructionSite.length || room.creeps(undefined, false).length === 0)  // 有工地的时候在造worker 或者全死光了
+            if (!reliefOrdered && (room.constructionSite.length || room.creeps(undefined, false).length === 0)  // 有工地的时候在造worker 或者全死光了
                 && (room.creeps("worker", false).length < 2 ||
                     ((room.creeps("carrier").filter((e: any) => e.isFree()).length > room.creeps("worker", false).length)
                         && room.creeps("worker", false).filter((e: any) => e.isFree()).length < 2))) {

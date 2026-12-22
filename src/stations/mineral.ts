@@ -158,6 +158,7 @@ const pro = {
 
     /** 当前政策下该矿点是否值得采。 */
     canMine(room: any, data: any): boolean {
+        if (room?.memory?.pauseMineral) return false;
         const policy = pro.getMiningPolicy(data.resType);
         return policy.mine && (policy.stop === Infinity || pro.getMineralStock(room, data) < policy.stop);
     },
@@ -214,12 +215,13 @@ const pro = {
         return [task];
     },
 
-    /** 补矿爬：能量够、矿已再生、容器就绪时孵化（每次只留一只）。 */
+    /** 补矿爬：能量够、矿可采、容器与 extractor 就绪时孵化（每次只留一只）。 */
     trySpawnHarKeeper(room: any): any {
+        if (room.memory?.pauseMineral) return null;
         if (room.spawnFailure) return null;
         // 能量储备过少 → 暂停矿物链补员（用户 2026-11-29）
         if (pro.energyTooLowToMine(room)) return null;
-        if (room.mineral.ticksToRegeneration > 0) return; // 矿已再生说明已经在采了
+        if (room.mineral.ticksToRegeneration > 0) return; // 矿已采尽、正在再生：不补矿爬
         const data = room.memory[StationMineral.stationName];
         if (!data || !data.creeps) return; // update 尚未执行时（新占领房间）直接返回
         // 多只矿爬连在一起时死掉一只
@@ -261,7 +263,6 @@ const pro = {
         const usedContainer: { [id: string]: boolean } = {};
         const tmp = room.memory[pro.stationName] = room.memory[pro.stationName] || {};
 
-        /** todo 更新寻找的算法 */
         const container: any = room[STRUCTURE_CONTAINER].filter((c: any) => c.pos.isNearTo(mineral) && !usedContainer[c.id]).head();
         // 单矿房只有一个矿，去重写不写无实际差别；写入保持与 station_sources 一致
         if (container) usedContainer[container.id] = true;

@@ -12,10 +12,8 @@
 const ATTACK_ROOM_FILTER = new Set<string>(["powerBank", "road", "keeperLair", "container",
     "controller", "extractor", "terminal", "storage"]);
 
-/** 派兵间隔（tick）——各队的冷却，沿用原值。 */
-const SPAWN_COOLDOWN_WORK_B4 = 800;
+/** 派兵间隔（tick）。 */
 const SPAWN_COOLDOWN_SMALL = 500;
-const SPAWN_COOLDOWN_RA1 = 750;
 const SPAWN_COOLDOWN_CLAIM = 1000;
 /** 目标房状态刷新间隔（tick）。 */
 const ROOM_STATE_REFRESH = 12;
@@ -80,8 +78,8 @@ Creep.prototype.attackRoom = function (this: any): void {
 };
 
 /**
- * 跨片攻击路线（shard2 → shard0 的长途 portal 链）。
- * 只在 `crossShard` 与当前分片不同时作为 moveCrossShardByPath 的参数使用。
+ * 历史跨片长途路线数据（shard2 → shard0 portal 链）。
+ * 保留 global 兼容；当前跨片派兵实际使用 teamL2.js 设置的 global.teamL2Path。
  */
 global.atkRoom2Path = {
     path: [
@@ -104,22 +102,6 @@ global.atkRoom2Path = {
 };
 
 const pro: any = {
-    /** 工兵队体型（拆建筑）。 */
-    getBoostWork(): any[] {
-        return ManagerCreeps.calcBodyPart([[WORK, 5], [TOUGH, 6], [WORK, 29], [MOVE, 10]]);
-    },
-    /** 近战队体型。 */
-    getBoostAttack(): any[] {
-        return ManagerCreeps.calcBodyPart([[RANGED_ATTACK, 5], [TOUGH, 5], [ATTACK, 25], [TOUGH, 5], [MOVE, 10]]);
-    },
-    /** 奶妈队体型。 */
-    getBoostHeal(): any[] {
-        return ManagerCreeps.calcBodyPart([[RANGED_ATTACK, 5], [TOUGH, 6], [MOVE, 5], [HEAL, 29], [MOVE, 5]]);
-    },
-    /** 远程队体型。 */
-    getRangeAttack(): any[] {
-        return ManagerCreeps.calcBodyPart([[RANGED_ATTACK, 5], [MOVE, 24], [RANGED_ATTACK, 15], [HEAL, 5], [MOVE, 1]]);
-    },
     /** 小 ATTACK 队体型。 */
     getSmallAttack(): any[] {
         return ManagerCreeps.calcBodyPart([[MOVE, 8], [ATTACK, 8]]);
@@ -129,33 +111,13 @@ const pro: any = {
         return ManagerCreeps.calcBodyPart([[CLAIM, 18], [MOVE, 19], [HEAL, 1]]);
     },
 
-    /** 工兵+奶 4 人队（2 级强化）。 */
-    workB4Team(flag: any, spawnRoomName: string, crossShard: string): any {
-        const spawnList = [pro.getBoostWork(), pro.getBoostHeal(), pro.getBoostWork(), pro.getBoostHeal()].map((e: any) =>
-            WarTeamFlag.getCreepSpawnUnit(flag.name, e,
-                (crossShard && crossShard !== Game.shard.name)
-                    ? [UtilsTask.taskData("moveCrossShardByPath", undefined, global.atkRoom2Path)] : [],
-                2));
-        return { roomName: spawnRoomName, spawnList };
-    },
-
-    /** 单只远程队。 */
-    range1Team(flag: any, spawnRoomName: string, crossShard: string): any {
-        const spawnList = [pro.getRangeAttack()].map((e: any) =>
-            WarTeamFlag.getCreepSpawnUnit(flag.name, e,
-                [UtilsTask.taskFlag(flag, "attackRoom")]
-                    .concat((crossShard && crossShard !== Game.shard.name)
-                        ? [UtilsTask.taskData("moveCrossShardByPath", undefined, global.atkRoom2Path)] : [])));
-        return { roomName: spawnRoomName, spawnList };
-    },
-
     /** 单只小 ATTACK 队。 */
     attack1Team(flag: any, spawnRoomName: string, crossShard: string): any {
         const spawnList = [pro.getSmallAttack()].map((e: any) =>
             WarTeamFlag.getCreepSpawnUnit(flag.name, e,
                 [UtilsTask.taskFlag(flag, "attackRoom")]
                     .concat((crossShard && crossShard !== Game.shard.name)
-                        ? [UtilsTask.taskData("moveCrossShardByPath", undefined, global.atkRoom2Path)] : [])));
+                        ? [UtilsTask.taskData("moveCrossShardByPath", undefined, global.teamL2Path)] : [])));
         return { roomName: spawnRoomName, spawnList };
     },
 
@@ -165,30 +127,10 @@ const pro: any = {
             WarTeamFlag.getCreepSpawnUnit(flag.name, e,
                 [UtilsTask.taskFlag(flag, "claimRoom")]
                     .concat((crossShard && crossShard !== Game.shard.name)
-                        ? [UtilsTask.taskData("moveCrossShardByPath", undefined, global.atkRoom2Path)] : [])));
+                        ? [UtilsTask.taskData("moveCrossShardByPath", undefined, global.teamL2Path)] : [])));
         return { roomName: spawnRoomName, spawnList };
     },
 
-    /** 建编队旗并把孵化请求转给目标分片。 */
-    _requestTeam(flag: any, team: any, teamNum: number): void {
-        const toShard = flag.toShard();
-        const flagName = "team_" + teamNum + "_" + randomId();
-        flag.pos.createFlag(flagName);
-        ManagerCrossShard.addCrossShardRequest(toShard, {
-            func: "createSpawnFlagCressShard",
-            data: team,
-        });
-    },
-
-    execSpawnWorkB4(flag: any): void {
-        if ((flag.memory.workB4SpawnTime || 0) < Game.time - SPAWN_COOLDOWN_WORK_B4) {
-            flag.memory.workB4SpawnTime = Game.time;
-            const split = flag.getNameSplit();
-            const spawnRoomName = split[1];
-            const team = pro.workB4Team(flag, spawnRoomName, flag.toShard());
-            pro._requestTeam(flag, team, 4);
-        }
-    },
     execSpawnSmall(flag: any): void {
         if ((flag.memory.smallSpawnTime || 0) < Game.time - SPAWN_COOLDOWN_SMALL) {
             flag.memory.smallSpawnTime = Game.time;
@@ -200,20 +142,6 @@ const pro: any = {
             ManagerCrossShard.addCrossShardRequest(toShard, {
                 func: "createSpawnFlagCressShard",
                 data: pro.attack1Team(Game.flags[flagName], spawnRoomName, toShard),
-            });
-        }
-    },
-    execSpawnRA1(flag: any): void {
-        if ((flag.memory.RA1SpawnTime || 0) < Game.time - SPAWN_COOLDOWN_RA1) {
-            flag.memory.RA1SpawnTime = Game.time;
-            const split = flag.getNameSplit();
-            const spawnRoomName = split[1];
-            const toShard = flag.toShard();
-            const flagName = "team_1_" + randomId();
-            flag.pos.createFlag(flagName);
-            ManagerCrossShard.addCrossShardRequest(toShard, {
-                func: "createSpawnFlagCressShard",
-                data: pro.range1Team(Game.flags[flagName], spawnRoomName, toShard),
             });
         }
     },

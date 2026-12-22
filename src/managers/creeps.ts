@@ -13,10 +13,7 @@ global.ROLE_PRIORITY = {
     heal2: 50,
     // ⚠️ 负值 = bucket 低于 MIN_CPU 阈值时**也冻掉**（见 ROLE_PRIORITY_ALLOWED）。
     //
-    // power bank（PBer/PBCarrier）与存款矿（harDeposits/carrierDeposits）合计
-    // ~3~4 CPU/tick —— 当桶已掉到 MIN_CPU 线以下、连 carrier/keeper 这条能量命脉
-    // 都在被截断时，继续跑这些**产资源但不产能量**的可选作业是净亏。
-    // 现在低桶时一并冻结，桶回血到 2000 以上自动恢复。
+    // shard3 资源爬由主循环单独放行，低桶仅收紧派遣。
     PBer: -1,
     PBCarrier: -1,
     defenser: 10,
@@ -44,7 +41,6 @@ global.ROLE_PRIORITY_ALLOWED = (role: string): boolean => {
 };
 
 const managerCreeps = {
-    _time: 0,
     otherCreeps: [] as Creep[],
 
     /** 有 controller 但没开 power 的房，让空闲 PC 去开。 */
@@ -72,7 +68,11 @@ const managerCreeps = {
                 const opsCnt = POWER_INFO[PWR_GENERATE_OPS]
                     .effect[Math.min(pcPower.level, POWER_INFO[PWR_GENERATE_OPS].effect.length - 1)];
                 const freeCap = pc.store.getFreeCapacity(RESOURCE_OPS);
-                if (freeCap >= opsCnt) {
+                // 随身「够用就行」（用户 2026-12-18）：到 OPS_MAX_CARRY_CNT 就停，
+                // 不再把 PC 灌到容量满（P0 容量 1900 时 freeCap=0 → 永不产 ops）；
+                // 多余部分由 OPF 的 needSaveOps/saveRoomOps 存回 storage。
+                const storeOps = pc.store[RESOURCE_OPS] || 0;
+                if (freeCap >= opsCnt && storeOps < OPS_MAX_CARRY_CNT) {
                     pc.usePower(PWR_GENERATE_OPS);
                 }
             }
@@ -109,13 +109,17 @@ const managerCreeps = {
             if (!Game.powerCreeps[pcName]) delete Memory.powerCreeps[pcName];
         }
 
-        managerCreeps.checkPowerCreepRoomPowered();
-        managerCreeps.powerCreepsGenerateOps();
+        // 电源开启与 GENERATE_OPS 都是分钟级状态，没必要每 tick 扫全部 PC。
+        if (Game.time % 10 === 0) managerCreeps.checkPowerCreepRoomPowered();
+        if (Game.time % 5 === 0) managerCreeps.powerCreepsGenerateOps();
 
         managerCreeps.otherCreeps = [];
         const creeps: { [groupName: string]: Creep[] } = {};
-        for (const name in Memory.creeps) {
-            if (!Game.creeps[name]) delete Memory.creeps[name];
+        // 死爬内存只有本管理器读取，按 5 tick 清理可省掉每 tick 的逐条查找。
+        if (Game.time % 5 === 0) {
+            for (const name in Memory.creeps) {
+                if (!Game.creeps[name]) delete Memory.creeps[name];
+            }
         }
         for (const name in Game.creeps) {
             const creep = Game.creeps[name];

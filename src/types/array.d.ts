@@ -1,9 +1,9 @@
 /**
- * 旧代码对 Array.prototype 的方法扩展（原 modules/utils.js 顶部）。
- * 这里只做类型声明，实际挂载在 src/core/arrayExtensions.ts。
+ * Array.prototype 的方法扩展类型声明（与 JS 版 modules/utils.js 顶部一致）。
+ * 实际挂载在 src/core/arrayExtensions.ts。
  *
- * 注意：不声明 `find`，因为 Array#find 是 ES6 原生方法，
- * 旧代码用 lodash 版本覆盖了它（运行时行为在 arrayExtensions 中处理）。
+ * 注意：不声明 `find`，因为 Array#find 是 ES6 原生方法；
+ * 运行时由 arrayExtensions.ts 用 lodash 版本覆盖。
  */
 interface Array<T> {
     /** 展开一层，等价于 _.flatten(this)。 */
@@ -20,8 +20,8 @@ interface Array<T> {
     last(): T;
     /** 排除给定值后的新数组（_.without）。 */
     without(...values: T[]): T[];
-    /** 求和（_.sum）。 */
-    sum(): number;
+    /** 求和（_.sum，可带取值函数）。 */
+    sum(iteratee?: (value: T) => number): number;
     /** 转成 Set。 */
     toSet(): Set<T>;
     /** 键值对数组转成普通对象。 */

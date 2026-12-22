@@ -1,16 +1,6 @@
 /**
- * 外矿站（原 modules/station_sources.js，global.StationSources）——`let pro = { ... }` 片段 2。
- *
- * 源行号范围：2894~3603（含 outerRoadSourceContainerPassThroughs 到
- * outerInvaderIsAggressive 共 16 个方法）。源文件里这些方法都定义在 `let pro = {...}`
- * 对象内部，彼此以 `pro.xxx()` 互相调用，所以本文件同样先取回 `pro` 再挂到导出对象上，
- * 方法名与参数顺序完全保持原样。
- *
- * 本片段没有出现不属于 pro 对象的东西（没有顶层 const/let、没有独立函数），
- * 也没有硬编码的具体房间名/房间列表，因此不需要额外的模块级常量；分片名判断在本片段不涉及。
- *
- * 注意：OUTER_ROAD_* 这类调参常量是原 JS 模块自己的模块级 const（不是 Screeps 环境全局），
- * 本文件按原名直接引用，整合时需要由常量表（sources.ts）导出或提升成全局声明。
+ * 原 modules/station_sources.js 的 pro 对象方法分片 2/7（共享 sourcesPro/srcConst）。
+ * 含外矿路径缓存/寻路/局部绕行、铺路与清理、Invader 单位战力统计与攻击性判定方法。
  */
 import { sourcesPro as pro, srcConst } from "./sources_shared";
 
@@ -421,7 +411,7 @@ export const sourceMethods2: any = {
         return undefined;
     },
 
-    /** 读取外矿路径：反序列化结果按 tick 全局缓存，多只爬共享。 */
+    /** 读取外矿路径：反序列化结果按路线字符串全局缓存；调用方只读，不修改返回数组。 */
     getOuterRoadPath(data: any) {
         let str = data.roadPathStr;
         if (str && str.indexOf("undefined") >= 0) {
@@ -439,7 +429,7 @@ export const sourceMethods2: any = {
         const cache = global._outerRoadPathCache = global._outerRoadPathCache || {};
         const key = data.roomName + ":" + data.id;
         let c = cache[key];
-        if (!c || c.tick !== Game.time || c.str !== str) {
+        if (!c || c.str !== str) {
             const path: any[] = [];
             const sep = str.indexOf(";");
             if (sep < 0) return undefined;
@@ -448,7 +438,7 @@ export const sourceMethods2: any = {
             for (let i = 0; i + 2 < body.length; i += 3) {
                 path.push(new RoomPosition(pro.dc(body[i + 1]), pro.dc(body[i + 2]), rooms[pro.dc(body[i])]));
             }
-            cache[key] = c = { tick: Game.time, str, path };
+            cache[key] = c = { str, path };
         }
         return c.path;
     },
@@ -476,12 +466,27 @@ export const sourceMethods2: any = {
     /** 主房已有路网旁边的平行捷径格不再铺路（v0.78.543 E51S26 回归：缓存路线自己的路不算理由）。 */
     outerRoadSkipsHomeShortcut(room: any, p: any, routeTiles: any) {
         if (pro.blueprintWalkableSet(room).has(p.x + ":" + p.y)) return false;
+        // 摆放与完整性检查共用本 tick 快照：房间对象只活一 tick，不会跨主房共用格子。
+        let roadTiles = room._outerShortcutRoadTiles;
+        if (!roadTiles && room.getStructures) {
+            roadTiles = room._outerShortcutRoadTiles = new Set();
+            for (const s of room.getStructures() || []) {
+                if (s.structureType === STRUCTURE_ROAD) roadTiles.add(s.pos.x + ":" + s.pos.y);
+            }
+            const sites = typeof FIND_MY_CONSTRUCTION_SITES !== "undefined" && room.find
+                ? (room.find(FIND_MY_CONSTRUCTION_SITES) || []) : [];
+            for (const s of sites) {
+                if (s.structureType === STRUCTURE_ROAD) roadTiles.add(s.pos.x + ":" + s.pos.y);
+            }
+        }
         let nearOtherRoad = false;
         for (let dx=-1; dx<=1; dx++) for (let dy=-1; dy<=1; dy++) {
             if (dx===0&&dy===0) continue;
             const x=p.x+dx; const y=p.y+dy;
-            const hasRoad=room.lookForAt(LOOK_STRUCTURES,x,y).some((s: any)=>s.structureType===STRUCTURE_ROAD)
-                || room.lookForAt(LOOK_CONSTRUCTION_SITES,x,y).some((s: any)=>s.structureType===STRUCTURE_ROAD);
+            const hasRoad = roadTiles
+                ? roadTiles.has(x + ":" + y)
+                : room.lookForAt(LOOK_STRUCTURES,x,y).some((s: any)=>s.structureType===STRUCTURE_ROAD)
+                    || room.lookForAt(LOOK_CONSTRUCTION_SITES,x,y).some((s: any)=>s.structureType===STRUCTURE_ROAD);
             if (!hasRoad) continue;
             // 缓存路线自己的路/工地属于这条走廊，不能拿它否掉下一个格子。
             if (routeTiles.has(p.roomName+":"+x+":"+y)) return false;
@@ -540,6 +545,7 @@ export const sourceMethods2: any = {
             const result=room.createConstructionSite(p.x,p.y,STRUCTURE_ROAD);
             if (result === ERR_FULL) break; // 全局工地额度耗尽，不逐点重复尝试
             if (result === OK) {
+                room._outerShortcutRoadTiles?.add(p.x + ":" + p.y);
                 created.push([p.roomName,p.x,p.y]);
                 roomSites[p.roomName]++;
             }
@@ -608,16 +614,43 @@ export const sourceMethods2: any = {
         });
     },
 
+    /**
+     * 路点按房间分桶的索引。解码后的路线不可变；替换数组会得到新索引，
+     * 旧索引可随旧路线一起回收。
+     */
+    outerRoadRoomIndex(roadPath: any, roomName: any) {
+        const indexes = pro._outerRoadIndexes || (pro._outerRoadIndexes = new WeakMap());
+        let rooms = indexes.get(roadPath);
+        if (!rooms) {
+            rooms = new Map();
+            for (let i = 0; i < roadPath.length; i++) {
+                const p = roadPath[i];
+                let part = rooms.get(p.roomName);
+                if (!part) rooms.set(p.roomName, part = { indices: [], first: new Map(), last: new Map() });
+                const key = p.x * 50 + p.y;
+                part.indices.push(i);
+                if (!part.first.has(key)) part.first.set(key, i);
+                part.last.set(key, i);
+            }
+            indexes.set(roadPath, rooms);
+        }
+        return rooms.get(roomName);
+    },
+
     /** 路径上离当前位置最近的路点索引与距离（同房用切比雪夫距离，跨房记 999）。 */
     nextRoadPathIndex(roadPath: any, pos: any) {
-        let best = 0;
-        let bestDist = Infinity;
-        for (let i = 0; i < roadPath.length; i++) {
+        const part = pro.outerRoadRoomIndex(roadPath, pos.roomName);
+        if (!part) return { index: 0, dist: roadPath.length ? 999 : Infinity };
+        const exact = part.first.get(pos.x * 50 + pos.y);
+        if (exact !== undefined) return { index: exact, dist: 0 };
+        let best = 0; let bestDist = Infinity;
+        for (const i of part.indices) {
             const wp = roadPath[i];
-            const dist = wp.roomName === pos.roomName ? Math.max(Math.abs(wp.x - pos.x), Math.abs(wp.y - pos.y)) : 999;
+            const dist = Math.max(Math.abs(wp.x - pos.x), Math.abs(wp.y - pos.y));
             if (dist < bestDist) {
                 bestDist = dist;
                 best = i;
+                if (dist === 1) break;
             }
         }
         return { index: best, dist: bestDist };

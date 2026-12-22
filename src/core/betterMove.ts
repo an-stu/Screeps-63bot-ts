@@ -12,14 +12,15 @@
  *      maxRooms、maxOps、maxCost、heuristicWeight、costCallback）继续生效。
  *      新增 ignoreSwamps、bypassHostileCreeps、bypassRange；新增 ERR_INVALID_ARGS。
  *
- * 移植约定：阈值、判断顺序、缓存键格式、ERR_* 返回值、对穿/绕路逻辑、print 文案与源文件
- *      逐条一致；仅做宽松类型标注（any），不改运行时行为。lib 为 es2018，不用 flatMap 等新 API。
+ * 行为与 JS 版（modules/超级移动优化hotfix 0.9.4.js）保持同步，含仓库内的对穿保护、
+ *      终点防死锁等修复（见各函数注释）；类型以宽松 any 为主，保持 es2018 兼容。
  *
  * changelog 要点（0.1.0 → 0.9.4）：0.1.x 完成正向移动与工地/建筑判定；0.9.0 起启用自动
  * 清理缓存、保留 ignoreCreeps、增加 storage 附近对穿检查与敌对 rampart 识别；0.9.1~0.9.2
  * 修绕路/跨房 bug 并把统计改为 cache miss 开销；0.9.3 取消路径反向复用、识别新手墙封闭房间、
  * 增加 avoidRooms；0.9.4 优化路径复用、按挡路建筑自动设中立房 CostMatrix 过期时间、增加 ob
- * 寻路与 deletePathInRoom 接口。未启用项（move / findClosestByPath / flee / autoVisual）保留空实现。
+ * 寻路与 deletePathInRoom 接口。未启用项（move / findClosestByPath / flee / autoVisual）
+ * 只保留开关与统计字段，没有实际实现。
  */
 
 
@@ -601,7 +602,7 @@ function bypassRouteCallback(nextRoomName: any, fromRoomName: any): number {
 }
 
 /**
- * 跨房寻路：先以房间为单位寻 route，再交给 PathFinder 寻精细 path（TODO：以后跨 shard 也放这里）。
+ * 跨房路由：避开 avoidRooms；bypass 时额外绕开因 creep 堵路被临时封闭的出口。
  * @param {string} fromRoomName
  * @param {string} toRoomName
  * @param {boolean} bypass
@@ -1076,9 +1077,8 @@ function startRoute(creep: any, pathCache: any, visualStyle: any, toPos: any, ig
     }
     creepMoveCache[creep.name] = Game.time;
 
-    const nextStep = posArray[idx];
     if (ignoreCreeps) {
-        trySwap(creep, nextStep, false, true);
+        trySwap(creep, posArray[idx], false, true);
     }
     return originMove.call(creep, getDirection(creep.pos, posArray[idx]));
 }
@@ -1175,7 +1175,7 @@ function betterMoveTo(this: any, firstArg: any, secondArg?: any, opts?: any): an
     }
     // 旧调用方几乎都传 visualizePathStyle；画路只是调试输出，必须服从全局 visual 开关。
     // 原实现用 Object.assign 克隆 ops 再置 undefined，等于每 tick 上百次多余分配；
-    // 这里只算一个本地变量，ops 全程只读、零分配，下面所有读取一律走 visualStyle。
+    // 这里只算一个本地变量、不克隆 ops，下面所有画路读取一律走 visualStyle。
     let visualStyle = ops.visualizePathStyle;
     if (visualStyle && global.isCpuFeatureEnabled && !isCpuFeatureEnabled("visual")) {
         visualStyle = undefined;

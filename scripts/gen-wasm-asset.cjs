@@ -23,7 +23,6 @@ const content = `/**
  * 内联的原因见生成脚本：单文件打包不能依赖独立的 Screeps 二进制模块。
  */
 export const PRIORITY_QUEUE_WASM_BASE64 = "${b64}";
-export const PRIORITY_QUEUE_WASM_BYTES = ${buf.length};
 `;
 fs.writeFileSync(outPath, content);
 console.log(`wrote ${path.relative(root, outPath)} (${buf.length} bytes wasm, ${b64.length} chars base64)`);

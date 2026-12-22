@@ -125,32 +125,36 @@ const pro = {
         let upgradeLink: any = Game.getObjectById(room.memory[StationUpgrade.stationName][STRUCTURE_LINK]);
         let centerLink: any = Game.getObjectById(room.memory[pro.stationName][STRUCTURE_LINK]);
 
+        // Most ticks both receivers are occupied. No source can send then.
+        if ((!upgradeLink || upgradeLink.store[RESOURCE_ENERGY]) &&
+            (!centerLink || centerLink.store[RESOURCE_ENERGY])) return;
         const mines: any[] = _.values(room.memory[StationSources.stationName])
             .filter((e: any) => e && typeof e == "object" && e.id);
         mines.sort((a: any, b: any) => (a.lastLinkSend || 0) - (b.lastLinkSend || 0));
+        const ready = (l: any): boolean => l && !l.cooldown && l.store[RESOURCE_ENERGY] >= 700;
         for (const e of mines) {
-            let link: any = Game.getObjectById(e.link);
-            let link2: any;
-            const minFreeSend = 100;
-            if (link && e.link2) {
-                link2 = Game.getObjectById(e.link2);
-                if ((link.store[RESOURCE_ENERGY] || 0) < 800 - minFreeSend || link.cooldown) link = link2;
-            }
+            const primary: any = Game.getObjectById(e.link);
+            const secondary: any = e.link2 && Game.getObjectById(e.link2);
+            const link = ready(primary) ? primary : ready(secondary) ? secondary : null;
             if (!link) continue;
-            const sendAble = (link.store[RESOURCE_ENERGY] || 0) >= 800 - minFreeSend;
-            if (!sendAble) continue;
             if (upgradeLink && (upgradeLink.store[RESOURCE_ENERGY] || 0) === 0) {
-                link.transferEnergy(upgradeLink);
-                upgradeLink = null;
+                if (link.transferEnergy(upgradeLink) === 0) {
+                    upgradeLink = null;
+                    e.lastLinkSend = Game.time;
+                }
                 continue;
             }
 
             if (centerLink && (centerLink.store[RESOURCE_ENERGY] || 0) === 0) {
                 const container: any = Game.getObjectById(e[STRUCTURE_CONTAINER]);
-                const threshold = (link && link2 && (link.store[RESOURCE_ENERGY] || 0) >= 800
-                    && (link2.store[RESOURCE_ENERGY] || 0) >= 800) ? 0 : 800;
-                if (container && (container.store[RESOURCE_ENERGY] || 0) > threshold) {
-                    link.transferEnergy(centerLink);
+                const threshold = primary?.store[RESOURCE_ENERGY] >= 800
+                    && secondary?.store[RESOURCE_ENERGY] >= 800 ? 0 : 800;
+                // A hauler can drain the bin before it reaches 800 every
+                // cycle. During a supply shortage, release a ready link anyway.
+                const depleted = room.storage && (room.storage.store[RESOURCE_ENERGY] || 0)
+                    + (room.terminal?.store[RESOURCE_ENERGY] || 0) < 2000;
+                if ((depleted || (container && (container.store[RESOURCE_ENERGY] || 0) > threshold))
+                    && link.transferEnergy(centerLink) === 0) {
                     centerLink = null;
                     e.lastLinkSend = Game.time;
                 }
@@ -158,7 +162,7 @@ const pro = {
         }
 
         if (upgradeLink && (upgradeLink.store[RESOURCE_ENERGY] || 0) === 0
-            && centerLink && (centerLink.store[RESOURCE_ENERGY] || 0) > 0) {
+            && centerLink && !centerLink.cooldown && (centerLink.store[RESOURCE_ENERGY] || 0) > 0) {
             centerLink.transferEnergy(upgradeLink);
         }
     },
@@ -172,11 +176,15 @@ const pro = {
         const objs = room.memory[pro.stationName] || {};
         let centerLink: any = null;
         if (room.storage) {
-            room.link.forEach((e: any) => {
-                if (e.pos.isNearTo(room.storage)) centerLink = e;
+            (room.link || []).forEach((e: any) => {
+                if (e && e.pos.isNearTo(room.storage) && (!e.isActive || e.isActive())) centerLink = e;
             });
         }
-        if (centerLink) objs[STRUCTURE_LINK] = centerLink.id;
+        if (centerLink) {
+            objs[STRUCTURE_LINK] = centerLink.id;
+        } else {
+            delete objs[STRUCTURE_LINK];
+        }
         room.memory[pro.stationName] = objs;
     },
 
@@ -232,6 +240,7 @@ const pro = {
      *   powerBurning      运行时状态（代码自己写，别手改）
      */
     tryProcessPower(room: any): void {
+        if (global.StationDefense?.conserving?.(room)) return;
         const ms = Memory.marketSettings || (Memory.marketSettings = {});
         const s = room.powerSpawn;
         if (!s || !s.store) return;
@@ -308,6 +317,7 @@ const pro = {
 
     /** 给 powerSpawn 灌料（含集中烧 power 的决策）。 */
     generatorFillPowerSpawnTask(room: any, continuous = false): any[] {
+        if (global.StationDefense?.conserving?.(room)) return [];
         // 集中烧 power 的决策也挂在这里：这是每个房每轮都会走到的位置
         pro.tryProcessPower(room);
         room.used = room.used || {};

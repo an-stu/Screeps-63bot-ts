@@ -7,7 +7,7 @@
 import { XY } from "../types/common";
 
 /** 任务对象的公共字段；具体任务会追加各自的业务字段。 */
-export interface Task {
+interface Task {
     taskName: string;
     /** 注册函数名（creep 执行任务时按此找到处理函数）。 */
     regFun: string;
@@ -98,5 +98,3 @@ const UtilsTaskApi = {
 };
 
 global.UtilsTask = UtilsTaskApi;
-
-export { UtilsTaskApi };

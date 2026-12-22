@@ -12,6 +12,7 @@ Creep.prototype.registerBlockRoom = function (this: any): void {
     pro.aliveCreep = this.id;
 };
 
+/** 登记当前存活的工兵爬（避免重复孵化）。 */
 Creep.prototype.registerBlockRoom2 = function (this: any): void {
     pro.aliveCreep2 = this.id;
 };
@@ -57,7 +58,7 @@ Creep.prototype.BlockRoom = function (this: any): void {
         return;
     }
 
-    // 给 controller/矿点的相邻可走格全部立墙：把房间的可走空间封死
+    // 在 controller/矿点的相邻可走格上立墙，封死可走空间
     const objs: any[] = [this.room.controller].concat(this.room.find(FIND_SOURCES));
     for (const obj of objs) {
         if ((obj.pos as any).walkableAroundCnt()) {

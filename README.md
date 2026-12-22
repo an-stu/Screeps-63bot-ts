@@ -1,55 +1,39 @@
-# Screeps Typescript Starter
+# Screeps-63bot (TypeScript 版)
 
-Screeps Typescript Starter is a starting point for a Screeps AI written in Typescript. It provides everything you need to start writing your AI whilst leaving `main.ts` as empty as possible.
+`Screeps-63bot-ts` 是 [Screeps-63bot](../Screeps-63bot)（`an-stu/Screeps-63bot`）的 TypeScript 翻译版。
+JS 仓库 `main` 是唯一事实来源，TS 侧按版本跟进（同步记录见 [docs/PORTING.md](docs/PORTING.md)）。
 
-## Basic Usage
-
-You will need:
-
-- [Node.JS](https://nodejs.org/en/download) (10.x || 12.x)
-- A Package Manager ([Yarn](https://yarnpkg.com/en/docs/getting-started) or [npm](https://docs.npmjs.com/getting-started/installing-node))
-- Rollup CLI (Optional, install via `npm install -g rollup`)
-
-Download the latest source [here](https://github.com/screepers/screeps-typescript-starter/archive/master.zip) and extract it to a folder.
-
-Open the folder in your terminal and run your package manager to install the required packages and TypeScript declaration files:
+## 常用命令
 
 ```bash
-# npm
-npm install
-
-# yarn
-yarn
+npm run typecheck   # tsc --noEmit
+npm run lint        # eslint src/**/*.ts
+npm run build       # 生成 wasm 内联资产并 rollup 打包到 dist/main.js
+npm test            # typecheck + build + shard3/shard2 冒烟
+npm run audit       # 模块覆盖审计 + global/原型 API 面审计
+npm run push-pserver  # 打包并上传到 screeps.json 的 pserver 目标（分支 ts）
 ```
 
-Fire up your preferred editor with typescript installed and you are good to go!
+## 目录
 
-### Rollup and code upload
+```
+src/
+├── main.ts        # 入口 loop（原 main.js）
+├── mount.ts       # globals 与模块加载顺序（原 main_mount.js）
+├── config/        # 常量化配置（shard、房间回避表等）
+├── types/         # 全局/Memory/原型类型声明
+├── core/          # 算法、RoomArray、移动优化、建筑缓存、工具
+├── helpers/       # 日志、CPU 遥测、错误、可视化、看板、资源查询
+├── prototypes/    # Creep / PowerCreep / Room / RoomPosition / Store / Flag 扩展
+├── managers/      # rooms / creeps / flags / planner / autoPlanner / missions / crossShard
+├── stations/      # 单房设施站（source/carry/hive/lab/tower/defense/...）
+├── strategies/    # 战略层（经济、外矿、市场、claim、战斗队伍/驻守）
+├── data/          # 纯数据（资源调色板）
+└── assets/        # 生成的内联 wasm 与闲聊语料
+```
 
-Screeps Typescript Starter uses rollup to compile your typescript and upload it to a screeps server.
+## 约定
 
-Move or copy `screeps.sample.json` to `screeps.json` and edit it, changing the credentials and optionally adding or removing some of the destinations.
-
-Running `rollup -c` will compile your code and do a "dry run", preparing the code for upload but not actually pushing it. Running `rollup -c --environment DEST:main` will compile your code, and then upload it to a screeps server using the `main` config from `screeps.json`.
-
-You can use `-cw` instead of `-c` to automatically re-run when your source code changes - for example, `rollup -cw --environment DEST:main` will automatically upload your code to the `main` configuration every time your code is changed.
-
-Finally, there are also NPM scripts that serve as aliases for these commands in `package.json` for IDE integration. Running `npm run push-main` is equivalent to `rollup -c --environment DEST:main`, and `npm run watch-sim` is equivalent to `rollup -cw --dest sim`.
-
-#### Important! To upload code to a private server, you must have [screepsmod-auth](https://github.com/ScreepsMods/screepsmod-auth) installed and configured!
-
-## Typings
-
-The type definitions for Screeps come from [typed-screeps](https://github.com/screepers/typed-screeps). If you find a problem or have a suggestion, please open an issue there.
-
-## Documentation
-
-We've also spent some time reworking the documentation from the ground-up, which is now generated through [Gitbooks](https://www.gitbook.com/). Includes all the essentials to get you up and running with Screeps AI development in TypeScript, as well as various other tips and tricks to further improve your development workflow.
-
-Maintaining the docs will also become a more community-focused effort, which means you too, can take part in improving the docs for this starter kit.
-
-To visit the docs, [click here](https://screepers.gitbook.io/screeps-typescript-starter/).
-
-## Contributing
-
-Issues, Pull Requests, and contribution to the docs are welcome! See our [Contributing Guidelines](CONTRIBUTING.md) for more details.
+- 所有业务模块通过副作用挂载 `global.Xxx`，加载顺序由 `src/mount.ts` 保持与 `main_mount.js` 一致。
+- 运行时唯一保留的 `require` 是 wasm 优先队列（由 `scripts/gen-wasm-asset.cjs` 内联为 base64）。
+- 修改代码后至少运行 `npm test` 与 `npm run audit`；发布流程与详细移植记录见 [docs/PORTING.md](docs/PORTING.md)。

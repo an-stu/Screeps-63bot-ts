@@ -37,9 +37,9 @@ PowerCreep.prototype.getRoomFullOps = function (this: any): void {
 /** 登记攻击 PC 到旗上（healer 靠 flag.powerCreep 跟随）。 */
 PowerCreep.prototype.registerPowerCreepAttacker = function (this: any): void {
     const task = this.headTask();
-    const flag = Game.flags[task.id];
+    const flag: any = Game.flags[task.id];
     // 旗被删（或尚未创建）时 Game.flags[id] 为 undefined：裸写 .powerCreep 每次抛 TypeError
-    if (flag) (flag as any).powerCreep = this;
+    if (flag) flag.powerCreep = this;
 };
 
 /** 攻击 PC 主循环：生成 ops、续命、跨房移动、按需 enableRoom / 干扰 spawn 与塔。 */
@@ -125,9 +125,9 @@ Creep.prototype.healerPowerCreep = function (this: any): void {
     }
 };
 
+/** 任务处理器占位：ops 运输爬孵化后无需额外登记。 */
 Creep.prototype.registerOpsCarrier = function (this: any): void {
-    const task = this.headTask();
-    void Game.flags[task.id];
+    // 仅作为任务栈里的注册入口，保持任务名可派发。
 };
 
 /** ops 运输爬：本房装满 ops 后去敌房喂给缺 ops 的 PC。 */
@@ -160,9 +160,9 @@ Creep.prototype.opsCarrier = function (this: any): void {
     }
 };
 
+/** 任务处理器占位：磨控制器爬孵化后无需额外登记。 */
 Creep.prototype.registerDisableController = function (this: any): void {
-    const task = this.headTask();
-    void Game.flags[task.id];
+    // 仅作为任务栈里的注册入口，保持任务名可派发。
 };
 
 /** 磨控制器：站到旗上 attackController，成功则按 body 长度写下次派兵时间。 */

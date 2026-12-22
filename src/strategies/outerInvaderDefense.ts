@@ -36,6 +36,8 @@ const dangerous = (u: any): boolean => u && (u.a > 0 || u.r > 0);
 const hostileCreeps = (room: any): any[] => room.getHostileCreeps?.() ?? room.find(FIND_HOSTILE_CREEPS);
 /** 是否是 NPC Invader（按 owner username 判定）。 */
 const isInvader = (creep: any): boolean => creep.owner?.username === INVADER_USERNAME;
+/** 是否是 Source Keeper（中九房的常驻环境，不算混入的第三方威胁）。 */
+const isKeeper = (creep: any): boolean => creep.owner?.username === "Source Keeper";
 /** 取房间记忆，不存在则建。 */
 const roomMemory = (name: any): any => Memory.rooms[name] || (Memory.rooms[name] = {});
 
@@ -46,18 +48,24 @@ const hasUnclearedGroup = (intel: any, visible: any): boolean => intel?.units?.l
 /** 是否是已验证过的双只组合（纯 RA 对 / 轻 hybrid 对 / 强化战士+纯奶对等），且两只都还没过期。 */
 const testedGroup = (intel: any): boolean => !intel.mixed && !intel.unknown
     && intel.units.every((u: any) => u?.until > Game.time)
-    && (OuterInvaderPlan.isTestedRangerPair?.(intel.units)
+    && (OuterInvaderPlan.lightWave?.(intel.units)
+        || OuterInvaderPlan.isTestedRangerPair?.(intel.units)
         || OuterInvaderPlan.isTestedHybridPair?.(intel.units)
         || OuterInvaderPlan.isTestedFighterHealerPair?.(intel.units)
         || OuterInvaderPlan.isTestedBoostedHybridRangerPair?.(intel.units)
         // 用户 2026-12-07：其余多怪组合也按严格 profile 验证放行。
         || OuterInvaderPlan.isTestedMeleePair?.(intel.units)
         || OuterInvaderPlan.isTestedRangedHybridPair?.(intel.units)
-        || OuterInvaderPlan.isTestedRangedHealerPair?.(intel.units));
+        || OuterInvaderPlan.isTestedRangedHealerPair?.(intel.units)
+        || OuterInvaderPlan.isGeneralSquad?.(intel.units));
+
+const isGeneralPlan = (plan: any): boolean => typeof plan?.key === "string" && plan.key.startsWith("general-");
 
 /** 方案是否属于「已验证可单人应对双只」的几种 key（强化混编+纯奶只对已验证组合放行）。 */
 const testedGroupPlan = (plan: any, intel: any): boolean => plan?.bodies?.length === 1
-    && (plan.key === "two-ranged" || plan.key === "two-boosted-ranged-large" || plan.key === "two-light-hybrid"
+    && ((plan.key === "light-wave-ranged" || plan.key === "light-wave-melee")
+            && OuterInvaderPlan.lightWave?.(intel?.units) === plan.key
+        || plan.key === "two-ranged" || plan.key === "two-boosted-ranged-large" || plan.key === "two-light-hybrid"
         // 强化混编攻击手 + 纯奶：仅对已验证组合放行（2026-12-04 E42S29）
         || (plan.key === "boosted-melee-plus-healer"
             && !!OuterInvaderPlan.isTestedFighterHealerPair?.(intel?.units))
@@ -70,7 +78,8 @@ const testedGroupPlan = (plan: any, intel: any): boolean => plan?.bodies?.length
         || (plan.key === "two-melee" && !!OuterInvaderPlan.isTestedMeleePair?.(intel?.units))
         || (plan.key === "melee-plus-healer" && !!OuterInvaderPlan.isTestedFighterHealerPair?.(intel?.units))
         || (plan.key === "ranged-plus-hybrid" && !!OuterInvaderPlan.isTestedRangedHybridPair?.(intel?.units))
-        || (plan.key === "ranged-plus-healer" && !!OuterInvaderPlan.isTestedRangedHealerPair?.(intel?.units)));
+        || (plan.key === "ranged-plus-healer" && !!OuterInvaderPlan.isTestedRangedHealerPair?.(intel?.units))
+        || (isGeneralPlan(plan) && !!OuterInvaderPlan.isGeneralSquad?.(intel?.units)));
 
 /** 在场单位是否仍被已派出的方案完全覆盖（逐只比对攻/远/奶/移速与强化）。 */
 const liveGroupStillCovered = (op: any, intel: any): boolean => {
@@ -171,12 +180,14 @@ function observe(room: any, hostiles: any = hostileCreeps(room)): any {
     }).sort((a: any, b: any) => (a?.id || "").localeCompare(b?.id || ""));
     const active = invaders.length > 0;
     const unknown = units.some((u: any) => !u);
-    let mixed = hostiles.some((c: any) => !isInvader(c)
+    // 中九房只有 Source Keeper / Keeper Lair 是常驻环境，不算混入的第三方威胁：
+    // 计入会让 Invader 小队情报直到时间确认不了，卡住 T3RA 专项派兵与 TTL 结算。
+    let mixed = hostiles.some((c: any) => !isInvader(c) && !isKeeper(c)
         && (global.StationSources?.outerHostileIsThreat?.(c) ?? true))
         || !!room.controller?.owner && !room.controller.my;
     if ((active || unknown) && !mixed) mixed = room.find(FIND_HOSTILE_STRUCTURES).some((s: any) =>
         s.structureType === STRUCTURE_TOWER || s.structureType === STRUCTURE_RAMPART
-        || s.structureType === STRUCTURE_INVADER_CORE || s.structureType === STRUCTURE_KEEPER_LAIR);
+        || s.structureType === STRUCTURE_INVADER_CORE);
     // signature 记每只的活体部件数与强化，不只是总数
     const signature = units.map((u: any) => u
         ? [u.id, u.a, u.r, u.h, u.m, u.boosts.join("+")].join(":") : "?").join("|");
@@ -217,6 +228,8 @@ function observe(room: any, hostiles: any = hostileCreeps(room)): any {
 /** 是否需要派侦察：只对无视野房间，按 raidUntil 老化与 outerInvaderSeen 历史判断。 */
 function needsScout(name: any, room: any): boolean {
     if (room) return false;
+    // 中九房只有 Source Keeper，不会有 Invader 突袭；已知 lair 房不再派 1-MOVE 侦察爬。
+    if (global.StationSources?.isKeeperRoom?.(undefined, name)) return false;
     const mem = Memory.rooms[name];
     if (mem?.outerInvaderIntel) {
         const intel = mem.outerInvaderIntel;
@@ -373,7 +386,17 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
     }
     if (op.names.length >= plan.bodies.length) return handled;
     const remaining = plan.bodies.slice(op.names.length).reduce((n: any, body: any) => n + body.length * 3, 0);
-    if (Game.time + remaining + travel + Math.ceil(plan.rounds * 1.4) + FIGHT_MARGIN >= until) {
+    const boostRes = plan.boostRes && Object.keys(plan.boostRes).length ? plan.boostRes : null;
+    const isCheapT1Boost = !!(boostRes && Object.keys(boostRes).every((k: any) => k === "KO" || k === "LO" || k === "UH" || k === "GO"));
+    // 强化兵必须通过最后一次视野计算出的有效寿命（until 与 expireAt 取较小值）确认回本：
+    //   T1 便宜强化（如 KO）：boost(50t) + 至少挽回 250t 采矿 = 300t 额外余量；
+    //   T2/T3 强化（KHO2/XKHO2）：boost(50t) + 至少挽回 550t 采矿 = 600t 额外余量。
+    const extraMargin = boostRes ? (isCheapT1Boost ? 300 : 600) : 0;
+    let effectiveUntil = until;
+    for (const exp of [mem.outerInvaderSeen?.expireAt, mem.outerRetreat?.expireAt]) {
+        if (Number.isFinite(exp) && exp < effectiveUntil) effectiveUntil = exp;
+    }
+    if (Game.time + remaining + travel + Math.ceil(plan.rounds * 1.4) + FIGHT_MARGIN + extraMargin >= effectiveUntil) {
         if (op.names.length) finish(op, "late-to-assemble");
         return handled;
     }
@@ -382,11 +405,23 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
     const cost = OuterInvaderPlan.cost(body);
     if (!Number.isFinite(cap) || cost === null || cost > cap
         || (home.currentEnergyAvailable ?? home.energyAvailable) < cost) return handled;
+    if (boostRes && (!global.StationLab || !StationLab.boostAble(home, boostRes))) {
+        const row = report(op);
+        if (row && !op.names.length) { row.plan = "hold"; row.holdReason = "insufficient-boost"; }
+        return handled;
+    }
     home.spawnFailure = false;
     const order = { id: op.id, home: home.name, slot: op.names.length, size: plan.bodies.length };
-    const nameSpawned = StationHive.trySpawn(home, home.name, body, ROLE,
-        makeTasks(data, { outerInvaderOrder: order }));
+    const tasks = makeTasks(data, { outerInvaderOrder: order });
+    if (boostRes && global.StationLab?.generatorBoostResTask) {
+        tasks.push(StationLab.generatorBoostResTask(boostRes, home).head());
+    }
+    const nameSpawned = StationHive.trySpawn(home, home.name, body, ROLE, tasks);
     if (nameSpawned) {
+        if (boostRes && Game.creeps[nameSpawned]) {
+            Game.creeps[nameSpawned].memory.directRecycle = true;
+            Game.creeps[nameSpawned].memory.requiredBoostRes = boostRes;
+        }
         if (retry) {
             const row = history(name, intel);
             row.retryOf = retryOf;
@@ -483,10 +518,28 @@ function safeEntryPos(creep: any, targetRoom: any): any {
     };
 }
 
+function isBoostedDefender(creep: any): boolean {
+    return !!(creep && (creep.memory?.directRecycle
+        || creep.memory?.requiredBoostRes
+        || (Array.isArray(creep.body) && creep.body.some((p: any) => p && p.boost))));
+}
+
+function hasRequiredBoosts(creep: any): boolean {
+    const req = creep && creep.memory && creep.memory.requiredBoostRes;
+    if (!req) return true;
+    for (const compound in req) {
+        const need = Math.floor((req[compound] || 0) / 30);
+        const have = (creep.body || []).filter((p: any) => p && p.hits > 0 && p.boost === compound).length;
+        if (have < need) return false;
+    }
+    return true;
+}
+
 /**
  * 回收爬：撤退场景优先走 outerRetreatMove，否则压一条 recycleCreep 任务。
  */
 function recycle(creep: any, task: any, retreat: any): any {
+    if (isBoostedDefender(creep)) creep.memory.directRecycle = true;
     if (retreat && creep.room.name === task.roomName && global.StationSources?.outerRetreatMove) {
         if (healParts(creep)) creep.heal(creep);
         return StationSources.outerRetreatMove(creep, false);
@@ -504,8 +557,8 @@ function liveInvaderDanger(room: any): boolean {
 
 /**
  * 原地驻守：血量不满先自愈，再把站位交给 StationSources.parkOuterDefender
- * （道路/容器/贴边格都算堵路，挪到内圈空格）；测试桩没挂该接口时退回
- * 「就地让路」的旧实现。返回 false 表示找不到不堵路的站位，调用方应回收。
+ * （道路/容器/贴边格都算堵路，挪到内圈空格）；该接口缺失时退回就地找相邻空位避让。
+ * 返回 false 表示找不到不堵路的站位，调用方应回收。
  */
 function garrison(creep: any): any {
     if (creep.hits < creep.hitsMax) creep.heal(creep);
@@ -635,6 +688,8 @@ function tryGarrison(creep: any, task: any): boolean {
  * 原逻辑撤退/回收。
  */
 function backToGarrisonOrRecycle(creep: any, task: any): any {
+    // 用户 2026-12-20：强化的防守爬打完必须立即回主房 directRecycle，绝不驻守消耗 TTL/化合物。
+    if (isBoostedDefender(creep)) return recycle(creep, task, false);
     if (creep.room.name === task.roomName) {
         if (tryGarrison(creep, task)) return;
         return recycle(creep, task, true);
@@ -840,7 +895,9 @@ function fightSingle(creep: any, task: any, op: any, plan: any, enemies: any): a
         finish(op, "melee-reached");
         return retreatNoContact(creep, task, op, enemies);
     }
-    const target = focus(op, creep, enemies);
+    // Melee can kill the incoming hybrid before chasing its passive escorts.
+    const fighter = (plan.key === "light-wave-melee" || plan.key === "general-melee-unboosted") && enemies.find((e: any) => e.unit.a);
+    const target = fighter ? fighter.creep : focus(op, creep, enemies);
     const maxRange = plan.kind === "melee" ? 1 : 3;
     const d = range(creep.pos, target.pos);
     // 无路沼泽一格要 5 tick：按「真的没有进展」判停，而不是只看进房时长
@@ -861,17 +918,45 @@ function fightSingle(creep: any, task: any, op: any, plan: any, enemies: any): a
         return recycle(creep, task, true);
     }
     if (plan.kind === "melee") {
-        if (!enemies.some((e: any) => e.unit.a)) {
+        // A wounded hybrid loses ATTACK before its last MOVE. Finish adjacent
+        // survivors and chase passive medics, but don't chase a mobile ranger.
+        if (!enemies.some((e: any) => e.unit.a) && enemies.some((e: any) => e.unit.r && e.unit.m)
+            && !enemies.some((e: any) => range(creep.pos, e.creep.pos) === 1)) {
             finish(op, "target-now-kites");
             return recycle(creep, task, true);
         }
         const adjacent = d === 1 ? target : enemies.find((e: any) => range(creep.pos, e.creep.pos) === 1)?.creep;
         if (adjacent) {
             if (creep.attack(adjacent) === OK) contact(op, adjacent);
+            if (fighter && d > 1) creep.moveTo(target, { range: 1, maxRooms: 1, reusePath: 2 });
+            else if (!enemies.some((e: any) => e.unit.a) && edgeDistance(adjacent.pos) > 0)
+                moveOne(creep, adjacent.pos);
             return; // ATTACK 与 HEAL 冲突
         }
         if (healParts(creep) && creep.hits < creep.hitsMax) creep.heal(creep);
         creep.moveTo(target, { range: 1, maxRooms: 1, reusePath: 4 });
+        return;
+    }
+    if (plan.chaseRanged) {
+        if (healParts(creep)) creep.heal(creep);
+        const attackers = enemies.filter((e: any) => e.unit.a > 0 || e.unit.r > 0);
+        const pool = (attackers.length ? attackers : enemies).slice().sort((a: any, b: any) => {
+            const aIn3 = range(creep.pos, a.creep.pos) <= 3 ? 0 : 1;
+            const bIn3 = range(creep.pos, b.creep.pos) <= 3 ? 0 : 1;
+            if (aIn3 !== bIn3) return aIn3 - bIn3;
+            if (a.creep.hits !== b.creep.hits) return a.creep.hits - b.creep.hits;
+            return range(creep.pos, a.creep.pos) - range(creep.pos, b.creep.pos);
+        });
+        const aim = pool[0].creep;
+        const aimDist = range(creep.pos, aim.pos);
+        if (aimDist <= 3) {
+            if (creep.rangedAttack(aim) === OK) contact(op, aim);
+        } else {
+            const in3 = enemies.filter((e: any) => range(creep.pos, e.creep.pos) <= 3)
+                .sort((a: any, b: any) => a.creep.hits - b.creep.hits);
+            if (in3.length && creep.rangedAttack(in3[0].creep) === OK) contact(op, in3[0].creep);
+        }
+        if (aimDist > 2) creep.moveTo(aim, { range: 2, maxRooms: 1, reusePath: 1 });
         return;
     }
     const melee = plan.allowContact === false ? enemies.filter((e: any) => e.unit.a > 0) : [];
@@ -886,6 +971,10 @@ function fightSingle(creep: any, task: any, op: any, plan: any, enemies: any): a
     }
     if (healParts(creep)) creep.heal(creep); // RA 与直接 HEAL 互不影响
     if (d <= maxRange && creep.rangedAttack(target) === OK) contact(op, target);
+    if (plan.key === "light-wave-ranged") {
+        if (d > 3 || !edgeDistance(creep.pos)) creep.moveTo(target, { range: 2, maxRooms: 1, reusePath: 3 });
+        return;
+    }
     if (plan.allowContact === false && melee.length) {
         const shouldKite = nearestMelee <= 3 || edgeDistance(creep.pos) < KITER_STAGE_EDGE;
         if (shouldKite) {
@@ -1040,11 +1129,16 @@ function run(creep: any, task: any): any {
     const activeMember = op && order && op.id === order.id
         && Array.isArray(op.names) && op.names.includes(creep.name);
     if (atMine && !activeMember) {
+        if (isBoostedDefender(creep) && !liveInvaderDanger(creep.room)) return recycle(creep, task, false);
         engageOrGarrison(creep, task);
         return;
     }
     if (!op || op.id !== order.id) {
         return backToGarrisonOrRecycle(creep, task);
+    }
+    if (!op.engaged && creep.memory?.boostDoneTime !== Game.time && !hasRequiredBoosts(creep)) {
+        finish(op, "boost-incomplete");
+        return recycle(creep, task, false);
     }
     if (hasUnclearedGroup(intel, atMine)
         && !((testedGroup(intel) && testedGroupPlan(op.choice?.plan, intel))
@@ -1053,6 +1147,8 @@ function run(creep: any, task: any): any {
         return recycle(creep, task, true);
     }
     if (atMine && (!intel || !intel.unknown && !intel.mixed && intel.units.length === 0)) {
+        // 用户 2026-12-20：强化的防守爬清场后必须立刻回主房 directRecycle，绝不驻守消耗 TTL/化合物。
+        if (isBoostedDefender(creep)) return recycle(creep, task, false);
         // 胜利后原地驻守，不回收、不离开房间；驻守必须找得到不堵路的站位，找不到就回收；
         // 只原地治疗，不追伤员（追人会一直移动）。
         // 用户 2026-12-06（E52S26）：房里还有已部署的低级 core 时先拆它。
@@ -1116,6 +1212,8 @@ function run(creep: any, task: any): any {
 (Creep.prototype as any).outerInvaderScout = function (this: any): any {
     const task = this.lastTask();
     const room = Game.rooms[task.roomName];
+    if (task.keeperReturning)
+        return this.room.name === task.home ? recycle(this, task, false) : moveRoom(this, task.home);
     if (task.garrisonTripwire) {
         const cfg = global.CrossShardGarrison?.config(task.home);
         const report = room && global.CrossShardGarrison?.reportTripwire(room, task.home);
@@ -1141,6 +1239,15 @@ function run(creep: any, task: any): any {
         }
         const home = Memory.rooms[task.home];
         if (home?.outerInvaderScout === this.name) delete home.outerInvaderScout;
+        // 中九房（有 keeper lair）没有 Invader：登记完站点记忆就回主房回收，
+        // 不再原地自杀（用户要求零阵亡；1-MOVE 侦察爬在 SK 房边缘也不逗留）。
+        const keeperRoom = room && (room.find(FIND_STRUCTURES)
+            .some((s: any) => s.structureType === STRUCTURE_KEEPER_LAIR)
+            || Number(Memory.rooms[room.name]?.outerLairCount) > 0);
+        if (keeperRoom) {
+            task.keeperReturning = true;
+            return this.room.name === task.home ? recycle(this, task, false) : moveRoom(this, task.home);
+        }
         // 一次性情报已入库（或到达窗口过期）；无货可回，保留目标房 retry 计时后就地自尽
         return this.suicide();
     }

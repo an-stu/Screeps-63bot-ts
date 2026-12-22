@@ -1,3 +1,9 @@
+/**
+ * 冷启动期 CPU 采样与可选项节流（仅 SAVE_CPU_SHARD 生效）。
+ *
+ * 启动后的前 50 tick 记录各阶段 CPU 与寻路次数到 Memory.codeHealth.coldBoot，
+ * 并限制可选项在冷启动窗口内的执行频率。
+ */
 import { SAVE_CPU_SHARD } from "../config/constants";
 
 const WINDOW = 50;
@@ -16,6 +22,7 @@ if (beforeMain !== undefined) {
 }
 
 let optionalTick: number | undefined;
+/** 冷启动窗口内是否允许执行可选项：距启动不足 minAge、本 tick 已跑过或 CPU 接近上限时返回 false。 */
 export function canRunColdOptional(minAge: number): boolean {
     if (beforeMain === undefined || Game.time - startTick >= WINDOW) return true;
     if (Game.time - startTick < minAge || optionalTick === Game.time || Game.cpu.getUsed() >= Game.cpu.limit - 2) {
@@ -25,6 +32,7 @@ export function canRunColdOptional(minAge: number): boolean {
     return true;
 }
 
+/** 包装主循环：冷启动 50 tick 内采样 CPU 与寻路次数并定期落盘，之后直接执行 main。 */
 export function profileColdLoop(
     main: () => void,
     startSearchSample: () => void,

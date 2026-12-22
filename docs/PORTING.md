@@ -607,3 +607,137 @@ version 0.78.580-ts   CPU 2.5~8.9   lastError: none   missingTaskHandlers: {}
     `parseInt` 补 radix，空函数与空 catch 补说明；
   - 将 `arguments` 转发改为显式 rest/`call`，并清理未使用的占位函数与死代码。
 - 验收：`npm run lint`、`npm run typecheck`、`npm test`（build + shard3/shard2 smoke）通过。
+
+## 同步 JS v0.78.679–v0.78.806（2026-12-21）
+
+- 基线：JS `a9cdeb9`（v0.78.678）→ `568aac9`（v0.78.806），130 个提交、44 个模块（+5609/-709 行）；
+  JS 模块数保持 85 个（无新增/删除模块），按现有映射全部同步到 TS（`station_sources.js` 对应
+  `sources.ts` + `sources_pro1..7.ts`）。
+- 主循环与基础设施：`main.ts` 用 `runningResourceMission`/`resumeResourceMission` 取代 shard3
+  可选任务暂停逻辑（已出勤的 deposit/PB 资源爬继续执行原任务），raL1~raL7 前缀纳入 RaL 派发，
+  ManagerRooms 后调用 `ResourceDispatch.admitSightings()`，市场循环新增 shard2 全量快路径与
+  `salesOnly` 批，bucket<=40 紧急分支新增 FactoryPowerCreep、shard3 资源任务注册与 PB/deposit
+  执行；`mount.ts` 去掉 shard3 低桶对 deposits/powerBank 的功能闸，版本号 `0.78.806-ts`。
+  `utils.ts` 新增 `Utils.terminalLinked`（Terminal Nodes 2026-12-16，按 tick 缓存、旧引擎视为全连通），
+  `prototype_store.ts` 的 `terminal.send` 断链直接返回 `ERR_NO_PATH`；`telemetrySegment.ts` 增加
+  10-tick 净 CPU 估算 `netCpu100` 与 `Memory.resourceCpuWindow`。
+- 资源任务配额：`manager_flags.ts` 新增 `global.ResourceDispatch`（CPU bucket 分档配额
+  deposit `[0,1,2,4]`+bonus、powerBank `[0,0,1,2]`+bonus；`offer` 把新目击延迟到观测者回报后，
+  `admitSightings` 统一排序取名额）；deposits/powerBank 接入 offer，新增
+  `pauseDeposit`/`pausePowerBank` 房间暂停与 `pauseMineral`。
+- 旧 (ops) 携带上限：`prototype_powerCreep.ts` 改为 global `OPS_MAX_CARRY_CNT = 400` /
+  `OPS_MIN_CARRY_CNT = 200`，`manager_creeps.ts` 产 ops 到 400 停发，多余由 OPF 存回 storage。
+- 能源与市场：`resourceBalance.ts` 新增 `exitFlag`/`exitRun`（孤立/断供房排空 terminal 到 storage）、
+  `sellSurplusEnergy`、`freightBudget` 断链检查、要塞/工厂能量调拨与运输成本常数；`market.ts`
+  新增 `txUnitCost`/`chainCost`/`factoryQuote`、要塞能量直购、shard2 软日高与 `exec(room, salesOnly)`；
+  `marketPrice.ts` G 价格改为 max(市场价, U+L+K+Z)；工厂 `chainPlan`/`rankedBatch` 链式规划。
+- 防御与要塞：`station_defense.ts` 改为动态要塞配置（`fortress_<room>` flag 或
+  `Memory.fortresses[room]`；`conserve_<room>` / `conserveWhenIsolated` 节能），新增 `conserving`/
+  `budgetCover`/核弹修复预算/安全模式判定修正；`station_siege.ts` 新增 dismantler 检测、
+  `evadeBootstrap`、`isWorkerCovering`；`station_tower.ts` 支持 `disableTowerRepair`、
+  `needsRefill` 滞回、紧急维修、跳过 `terminalNode`；`station_observer.ts` 增加节点情报采集。
+- 外矿与通用单位：`sources*.ts` 同步 Keeper 近战反制与 Invader 小队、Keeper loot 分配/让路、
+  外矿 dock/paver/carrier 需求公式、容器工地与道路迁移、outer defense 配额等；`prototype_creep.ts`
+  execLastTask 安全撤离/降级储备、goToNearPop 防换位、carryEnergyAuto 低能急救、buildConst 重排、
+  recycleCreep spawn 优先与 directRecycle(500) 等。
+- 驻守/战斗：`teamRaL1.ts` 增加 terminal node 守卫（nodeWatch/nodeSlot/nodeRally/nodeCombat）、
+  A1H1 门卫/护航/巡逻与 A2H2 方阵战斗、raL7 无强化体型、`missionFunc.crossShardEscortReady`；
+  `outerInvaderPlan`/`outerInvaderDefense` 补全 Invader 反制矩阵（light-wave/general/T3 squad、SK 防守）；
+  `meleeDefense.ts` 识别拆墙爬；`raL6.ts` 控制房改为 `Memory.raL6Control`，`meleeDefenseLegacy.ts`
+  旧哨兵房改为 `Memory.legacySentryRoom`。
+- 重建与建设：`work.ts` 新增 `deferredSite`/`nukeCoverSite`/完整 `recoveryRepair`；`autoPlanner.ts`
+  核弹区/安全重建/最后 extension 恢复；`buildCrossShard.ts` 新增 `reliefPortal`/`needsPairEscort`/
+  `reserveUpgrade`/`reserveDue`；`upgrade.ts` RCL<8 upgrader 上限与结构缓存自愈，`lab.ts` 限流调整，
+  `hive.ts` 暂停门控，`carry.ts` link 缓存校验与 conserving 暂停。
+- 配置清理：删除 `src/config/rooms.ts` 中已被动态要塞配置淘汰的静态 `SPECIAL_DEFENSE`/
+  `specialDefenseConfig`/`isHardenedDefenseRoom`；观测回避表与 `POWER_BURN_ROOM` 保留。
+- `src/types/runtime.d.ts` 增加 `ResourceDispatch`、`OPS_MAX_CARRY_CNT`、`OPS_MIN_CARRY_CNT` 与
+  `GameMap.hasTerminalConnection?` 声明。
+- 验收：`npx tsc --noEmit`、`npm run lint`（0 error/0 warning）、`npm test`（build + shard3/shard2 smoke，
+  smoke 的 terminal 夹具补 `pos`）、`npm run audit`（85/85 模块、162/162 global、原型方法存在）通过。
+  逐条核对 JS diff 新增的 191 个函数/常量标识符与 323 个字符串字面量，均能在 TS 源码找到对应。
+
+### vlab 私服双版本对拍（2026-12-21）
+
+- 环境：复用 vlab 上单个私服（4.3.3，shard2，`tickRate=200`），用 12-10 的 `an_w`/W7N3 快照重建世界；
+  `an_w` 跑 TS 分支（单文件 `main`，版本 `0.78.806-ts`，W7N3），新建 `an_js` 跑 JS 版
+  （85 模块 payload，版本 `0.78.806`，W7N2）。W7N2 克隆自 W7N3：地形（含 `env.terrainData`
+  压缩缓存）、全部对象（新 24 位 id 并映射 Memory 任务/站点引用）、Memory 与 `cpuFeatures`
+  完全一致；旧训练世界备份为 `~/screeps-server/db.json.bak-pre-tssync-20261221-173027`，
+  RCL7 对比世界快照存为 `db.world-rcl7-twouser.json`。
+- 私服克隆坑（已处理）：NPC 用户 `_id:"2"`(Invader) / `"3"`(Source Keeper) 必须存在，
+  否则 `Creep.owner` getter 抛 `TypeError`；地形除 `rooms.terrain` 外还必须同步
+  `env.terrainData`（runner/寻路用它的静态地形缓存，否则克隆房寻路 `ERR_NO_PATH`）；
+  `rooms` 记录的 `invaderGoal`/`nextForceUpdateTime` 不同会让两房遭遇不同 Invader 波次。
+- RCL7（高等级：lab/factory/mineral/market/terminal/tower/upgrade/autoPlanner 等）：
+  1500 tick 同跑（gameTime 1664364→1665873）。122/122 个采样点 creep 数完全一致（5–8），
+  角色/任务类型上限完全一致（carrier×4、harvestEnergyKeeper×4、harvestMineralKeeper×2、
+  fillRes×3、balanceTerminalResource、fillHive 等），CPU 均值 8.72 vs 8.58，bucket 10000，
+  双方 `lastErrorTick`/`errorCount`/`missingTaskHandlers` 为空；终态 Memory 结构一致
+  （房间键集合、stationSources 2、stationLab 10 键、stationFactory `lastCooldown` 1665900、
+  stationMineral=L、structMap 16），终态 7 只 creep 的名字/角色/任务逐一相同。
+- RCL5（低等级建设：9 creep、1 spawn + 5 extension + 75 工地，<800 容量走 lowLevel）：
+  1000 tick 和平模式（统一 `nextForceUpdateTime` 并去掉单边 `invaderGoal`，避免单边
+  Invader 波次需额外防守爬）。71/71 个采样点 creep 数完全一致（9→11），任务类型上限与
+  终态 creep 名/任务逐一相同，CPU 均值 4.97 vs 5.18，双方零错误；终态房间内存键、
+  stationSources 2、stationUpgrade 一致。
+- 结论：两阶段均无运行时错误，行为/编制/任务分布/模块内存状态一致，同步未引入行为漂移。
+
+### CPU 与模块场景对拍（2026-12-21，续）
+
+- 口径：`Memory.cpuTelemetry.sum/samples`（每 tick 总 CPU，最稳定）；`cpuModuleTelemetry`
+  （每 97 tick 采样的阶段/角色/房间分解）；`codeHealth.cpu` 采样序列。
+- 总 CPU/tick：
+  - RCL7 干净起点 1500 tick：TS 5.279 vs JS 5.445（1557 tick；122/122 creep 数一致）
+  - RCL5 干净起点 1000 tick（和平）：TS 4.341 vs JS 4.176
+  - 基线运行窗口 1000 tick（经济+采集）：TS 5.084 vs JS 4.657（窗口末 creep 6 vs 7 略有漂移）
+  - 外矿场景 1500 tick（两房各加 `har_*` 旗）：TS 6.236 vs JS 6.251；双方各自登记目标房 2 个矿点+容器，
+    出外围 keeper / reserver / outerHarvestEnergyCarrier，零错误
+  - 战斗场景 250 tick（干净对称起点，每房注入 6 只 20T(XGHO2)+10A(XUH2O)+20M(XZHO2) Invader）：
+    TS 6.477 vs JS 5.843（开战期单 tick 尖峰 30.8 vs 44.2，前后 ~20 tick 内出现，属抖动）；
+    36/36 采样 creep 数一致（5→4→7），终态双方 hostiles 0、塔 [955,1000,1000]、rampart 21、creeps 6，零错误
+- 模块级（cpuModuleTelemetry 每采样均值）：
+  - 采集：harvestEnergyKeeper 基线 0.62 vs 1.30（外矿窗口 1.41 vs 2.13，因 JS 多养 1~2 只外矿 keeper）；
+    harvestMineralKeeper 0.065 vs 0.098（外矿窗口 0.054 vs 0.070）；upgrader 0.449 vs 0.443（基线）
+  - 外矿：reserver 0.299 vs 0.294；outerHarvestEnergyCarrier 0.333（4 采样）vs 0.002（1 采样，JS 该窗口刚起步）
+  - 房间经济（rooms 阶段）：基线 2.34 vs 1.92；外矿窗口 3.62 vs 3.06；unitTasks 1.63 vs 2.24（基线）/
+    2.67 vs 2.90（外矿）；战斗窗口房间峰值 2.9 vs 6.3（结束 tick），战斗中两版均回落至 ~4-5
+- 说明：每 97 tick 才采样一次，单样本受市场/规划等周期性动作抖动大；总量指标（cpuTelemetry）才具可比性。
+  各场景双方 `lastErrorTick/errorCount/missingTaskHandlers` 均为空。
+
+## 同步 JS v0.78.807–v0.78.811（2026-12-22）
+
+- 基线：JS `568aac9`（v0.78.806）→ `b96cbbf`（v0.78.811），5 个提交、9 个模块（+128/-55 行）：
+  - `consoleDashboard.ts`：看板详情改用原生 `<details>/<summary>`（Screeps 控制台 innerHTML 不执行内嵌
+    script），移除旧 hoverDetails JS 注入。
+  - `creeps.ts` / `crossShard.ts` / `flags.ts`：PC 电源检查每 10 tick、产 ops 与死爬内存清理每 5 tick；
+    shard2 入站 InterShardMemory 扫描也按 5 tick 错峰；flag 扫描一次 `split` 并直接读 `Memory.flags`。
+  - `sources_pro1/pro2/pro4.ts`：容器落地后保留路线首步；外矿路线缓存只按路线字符串、跳过主房捷径新增
+    路点快照 `_outerShortcutRoadTiles`、新增 `outerRoadRoomIndex` WeakMap 索引加速
+    `nextRoadPathIndex`/`nearestOuterRoadSite`、`outerNextRoomToward` 改 50 tick TTL Map 缓存。
+  - `highLevel.ts`：shard2 外矿 pass 按房间序号每 3 tick 错峰；`outerHarvest.ts`：各 pass 跳过已知归属别的主房的旗。
+  - `outerInvaderDefense.ts`：Source Keeper 与 Keeper Lair 不再计入 `mixed`（避免 Invader 情报无法截止）。
+  - 版本号 `src/mount.ts` → `0.78.811-ts`。
+- 验收：`tsc`、`eslint`、`npm test`（build + shard3/shard2 smoke）与 `npm run audit` 通过；新包上传 vlab
+  pserver 运行验证版本 `0.78.811-ts`、`errorCount=0`、`missingTaskHandlers={}`。
+
+## 全仓审查与清理（2026-12-22）
+
+- 以 7 个子代理按模块组逐文件通读全部 `src/**/*.ts`，并配合全局扫描（未用导出、TS 独有函数、过期注释、
+  运行时 API、依赖）。
+- 无用代码/依赖清理：删除未用的 starter `src/utils/ErrorMapper.ts` 与 `source-map` 依赖；删除生成脚本里
+  未用的 wasm 字节数导出；删除 `MIN_CPU_BUCKET`、`PositionLike`/`TaskTarget`、未注册的 `RaL1Watch`/`Talk`
+  声明、重复 global 声明、未用导出别名（`UpgradeApi`/`plannerObjects`/`SAVE_CPU_SHARD` 转发等）与
+  各模块内部未用函数/字段（atkL2 旧体型、warAttackRoom 旧编队链、warCache 调试可视化等）；`sources`
+  分片中被后续片段覆盖的重复方法（`outerRoadSourceContainerPassThroughs`、`outerHomeRoom`）与占位实现已移除。
+- 原型声明补齐：`prototypes.d.ts` 补 6 个实际挂载的 Creep 任务入口与 `_outerShortcutRoadTiles`，删不存在
+  的 `registerRaL1Watch`；`goTo` 去掉被忽略的参数。
+- 注释清理：移除分片/分部分移植脚手架话术（原文件行号区间、"整合时必须补 srcConst"、"第 N 部分补全"、
+  片段结束标记等），修正与实现矛盾的阈值/行为描述，主要函数补齐 1–2 行中文说明；保留实测坑/阈值依据。
+- 审查发现并修复的逻辑偏差：`warAttackRoom.ts` 跨片派兵路径误用 `global.atkRoom2Path`，已对齐 JS 的
+  `teamL2Path`（保留 `global.atkRoom2Path` 定义兼容）。
+- `scripts/smoke.cjs` 适配 v0.78.810 的 5-tick 死爬内存清理节流（前 3 tick 保留，tick 5 清除）。
+- 验收：`tsc --noEmit` 0 错、`eslint` 0 error/0 warning、`npm test`（build + smoke）通过、`npm run audit` 通过。
+- 与 JS 基准同源、审查中记录但未擅自改逻辑的疑点（如需修应同步改 JS）：`roomPosition.walkable` 悬空判断、
+  `creep.solveArea` 过滤索引、`creep.autoHeal` 空目标、`powerCreep.OpLab` 失败不弹栈、`warCache.avoidHostile`
+  条件恒真等。

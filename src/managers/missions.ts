@@ -25,8 +25,45 @@ global.missionFunc = {
         return false;
     },
 
-    /** data: { spawnRoom, targetRoomName, body, role, tasks } */
-    spawnCreepCressShard(data: any): boolean {
+    /**
+     * data: { spawnRoom, targetRoomName, body, role, tasks }
+     * raL1 keeper 订单改用 keeperRooms / flagName / nodeSlot / keeperBoosts，从多个 8 级房择优出兵。
+     */
+    spawnCreepCressShard(data: any): boolean | string | null | undefined {
+        // Only opt-in keeper flags share a pool. Never probe trySpawn on a
+        // busy room: its spawnFailure would block local roles for this tick.
+        if (data.role === "raL1" && Array.isArray(data.keeperRooms)) {
+            // A previous order can still be boosting or walking to the
+            // portal when the destination shard requests relief again.
+            // Acknowledge that order, keeping different flags independent.
+            if (data.flagName && Object.values(Game.creeps).some((c: Creep) => {
+                const tasks = c.memory?.tasks;
+                return c.memory?.role === "raL1" && tasks?.[0]?.id === data.flagName
+                    && (tasks[0].nodeSlot || 0) === (data.nodeSlot || 0)
+                    && (c.spawning || (c.ticksToLive as number) > 300)
+                    && tasks.some((t: any) => t.taskName === "moveCrossShardByPath");
+            })) return true;
+            const cost = Utils.getBodyEnergyNeed(data.body);
+            const choices: any[] = [];
+            for (const name of new Set<string>(data.keeperRooms)) {
+                const r: any = Game.rooms[name];
+                if (!r?.my || r.spawnFailure || r._siege || r._keeperSent || r.controller?.level !== 8) continue;
+                const idle = r.spawn.filter((s: any) => !s.spawning && !r.spawnedMap?.[s.id] && s.isActive()).length;
+                const energy = r.currentEnergyAvailable ?? r.getEnergyAvailable();
+                if (idle < 2 || energy < cost + 2000 || (r.storage?.store.energy || 0) < 30000) continue;
+                if (data.keeperBoosts && !StationLab.boostAble(r, data.keeperBoosts)) continue;
+                choices.push({ r, idle, energy });
+            }
+            choices.sort((a, b) => b.idle - a.idle || b.energy - a.energy);
+            for (const { r } of choices) {
+                const name = StationHive.trySpawn(r, data.targetRoomName, data.body, data.role, data.tasks);
+                if (name) {
+                    r._keeperSent = true;
+                    return name;
+                }
+            }
+            return false;
+        }
         const room = Game.rooms[data.spawnRoom];
         if (!room || !room.my) {
             Logger.log("Missions", Game.shard.name + " " + data.spawnRoom + " is not yours");
@@ -164,6 +201,7 @@ const managerMissions = {
         return Game.time + "_" + gameAny._mission_cnt;
     },
 
+    /** 新增任务（不传 id 时用 tick + 自增序号生成）。 */
     addMission(data: Mission, id?: string): void {
         Memory.missions = Memory.missions || {};
         Memory.missions[id ? id : managerMissions.getTaskId()] = data;

@@ -101,7 +101,14 @@ const BOOST_L2 = 3;
     const healerId = flag.memory.healer && flag.memory.healer[this.headTask().index];
     const healer: any = Game.getObjectById(healerId);
     // 奶妈没跟上就先原地等（自己房里才等，出房不等）
-    if (!healer && this.room.my) return;
+    if (flag && !healer && this.room.my) {
+        if (Game.shard?.name === "shard3" && !flag.memory.directSpawnQueue && !this.memory.pbPartnerSince)
+            this.memory.pbPartnerSince = Game.time;
+        if (Game.shard?.name === "shard3" && !flag.memory.directSpawnQueue && Game.time - this.memory.pbPartnerSince > 180)
+            return this.popTask().addTask(UtilsTask.taskData("recycleCreep")).execLastTask();
+        return;
+    }
+    if (this.memory.pbPartnerSince) delete this.memory.pbPartnerSince;
     if (healer && !this.pos.isCrossRoomNearTo(healer)) {
         this.memory.dontPullMe = true;
         if (!this.pos.inRangeTo(healer, 2)) this.moveTo(healer);
@@ -131,7 +138,13 @@ const BOOST_L2 = 3;
     }
     const powerBank: any = Game.getObjectById(task.id);
     if (powerBank && !this.pos.isNearTo(powerBank)) {
+        if (Game.shard?.name === "shard3" && this.room.name === task.roomName && this.pos.inRangeTo(powerBank, 4)
+            && pro.waitForBankSeat(flag, powerBank, this)) {
+            this.memory.dontPullMe = false;
+            return;
+        }
         this.moveTo(powerBank);
+        if (Game.shard?.name === "shard3") return;
     } else if (!powerBank && task.roomName === this.room.name) {
         this.suicide();
         return;
@@ -186,7 +199,20 @@ const BOOST_L2 = 3;
     else attacker = this.memory.attacker;
     attacker = Game.getObjectById(attacker);
     // 攻手没跟上来：自己房里就原地等，出房不等
-    if (flag && !attacker && this.room.my) return;
+    if (flag && !attacker && this.room.my) {
+        if (Game.shard?.name === "shard3" && Game.time - (this.memory.pbPartnerSince ??= Game.time) > 180)
+            return this.popTask().addTask(UtilsTask.taskData("recycleCreep")).execLastTask();
+        return;
+    }
+    if (this.memory.pbPartnerSince) delete this.memory.pbPartnerSince;
+    if (Game.shard?.name === "shard3" && attacker && this.room.name === task.roomName
+        && this.pos.isNearTo(attacker) && !attacker.pos.isCrossRoomNearTo(flag)
+        && this.pos.inRangeTo(flag, 5) && !this.room.getHostileCreeps?.().length && !this.pos.isNearTo(flag)) {
+        // 待命替补不应把现役的攻防组合挤离唯一站位。
+        if (this.hits < this.hitsMax) this.heal(this);
+        else if (attacker.hits < attacker.hitsMax) this.heal(attacker);
+        return;
+    }
     if (attacker && flag && !attacker.pos.isCrossRoomNearTo(flag)) {
         this.moveTo(attacker);
         if (this.hitsMax !== this.hits || this.heal(attacker) !== OK) this.heal(this);
@@ -308,6 +334,20 @@ const pro: any = {
         }
         return false;
     },
+    // 窄入口且窝周围已站满时避免抢位。
+    waitForBankSeat(flag: any, bank: any, creep: any): boolean {
+        if (creep.pos.isNearTo(bank) || !bank.pos?.nearPos || !flag.memory.attacker) return false;
+        const others = Object.values(flag.memory.attacker).map((id: any) => Game.getObjectById(id))
+            .filter((a: any) => a && a.id !== creep.id && a.pos.isNearTo(bank) && a.getActiveBodyparts?.(ATTACK) !== 0);
+        if (!others.length) return false;
+        if (flag.memory.bankSeats == null || Game.time % 100 === 0)
+            flag.memory.bankSeats = bank.pos.nearPos(1).filter((p: any) => p.walkable(false)).length;
+        if (!flag.memory.bankSeats || others.length < flag.memory.bankSeats) return false;
+        // 强化替补可以顶掉更弱的占位者，反之不行。
+        const strength = (c: any): number => c.body.reduce((n: number, p: any) => n + (p.hits && p.type === ATTACK
+            ? ((BOOSTS as any)[ATTACK][p.boost]?.attack || 1) : 0), 0);
+        return others.every((a: any) => strength(a) >= strength(creep) && (a.hits === undefined || a.hits >= a.hitsMax * 0.8));
+    },
     /** 还活着的搬运数：flag.memory.carrier 只增不减，必须逐个查活。 */
     pbLiveCarrierCnt(flag: any): number {
         const ids = (flag && flag.memory && flag.memory.carrier) || [];
@@ -409,13 +449,19 @@ const pro: any = {
      * Observer 看到 power bank 后建/更新任务旗，每个不建的理由都记一条 decision 供 dash 复盘。
      * 阈值顺序：avoid 房 → 无出兵房 / 无 storage → power 储备到顶 → power < MIN_POWER → 剩余时间 <= MIN_DECAY。
      */
-    createOrUpdatePowerBankMission(targetRoomName: string, powerBankData: any): void {
+    createOrUpdatePowerBankMission(targetRoomName: string, powerBankData: any): any {
+        if (Game.shard?.name === "shard3" && Game.rooms[targetRoomName]?.getHostileCreeps?.().some((c: any) =>
+            c.owner?.username !== "Invader" && c.pos.getRangeTo(powerBankData.x, powerBankData.y) <= 1
+            && c.getActiveBodyparts(ATTACK) > 0)) {
+            powerBankData.competitorUntil = Game.time + 300;
+        }
         if (AVOID_ROOMS.contains(targetRoomName)) {
             pro.recordMissionDecision(targetRoomName, powerBankData, "skip:avoid-room");
             return;
         }
         const spawnRoomName = StationObserver.getClosedMyRoomName(targetRoomName);
         const spawnRoom: any = Game.rooms[spawnRoomName];
+        if (spawnRoom?.memory?.pausePowerBank) return;
         if (!spawnRoom) {
             pro.recordMissionDecision(targetRoomName, powerBankData, "skip:no-rcl8-observer", spawnRoomName);
             return;
@@ -434,30 +480,31 @@ const pro: any = {
             pro.recordMissionDecision(targetRoomName, powerBankData, "skip:low-power", spawnRoomName);
             return;
         }
-        if (powerBankData.disappearTime - Game.time <= MIN_DECAY) {
+        const flagName = "powerBank_" + spawnRoomName + "_" + targetRoomName + "_" + powerBankData.x + "_" + powerBankData.y;
+        if ((Game.shard?.name !== "shard3" || !Game.flags[flagName]) && powerBankData.disappearTime - Game.time <= MIN_DECAY) {
             pro.recordMissionDecision(targetRoomName, powerBankData, "skip:insufficient-decay", spawnRoomName);
             return;
         }
-        const flagName = "powerBank_" + spawnRoomName + "_" + targetRoomName + "_" + powerBankData.x + "_" + powerBankData.y;
         powerBankData.flagName = flagName;
         powerBankData.roomName = targetRoomName;
-        // 不把新建的 Flag 直接写进 Memory.flags：通用孤儿清理跑在 Flag 可见之前会误删任务数据。
-        // 先记进 pendingPowerBanks，下一 tick 由 ManagerFlags.init 提升并清掉 pending。
-        const pending = Memory.pendingPowerBanks = Memory.pendingPowerBanks || {};
-        const flagMemory = Game.flags[flagName] && Game.flags[flagName].memory
-            || pending[flagName] || (pending[flagName] = { createdAt: Game.time });
-        for (const k in powerBankData) {
-            flagMemory[k] = powerBankData[k];
-        }
-        if (!Game.flags[flagName]) {
-            const result = (new RoomPosition(powerBankData.x, powerBankData.y, powerBankData.roomName)).createFlag(flagName);
-            // 有的 shard 立刻建出旗却返回 undefined：以 Game.flags 为准，否则留着 pending 下一 tick 再试
-            if (typeof result != "string" && !Game.flags[flagName]) {
-                pro.recordMissionDecision(targetRoomName, powerBankData, "mission-pending", spawnRoomName);
-                return;
+        const create = (): boolean => {
+            const flag: any = Game.flags[flagName];
+            if (flag) Object.assign(flag.memory, powerBankData);
+            else {
+                const result = new RoomPosition(powerBankData.x, powerBankData.y, targetRoomName).createFlag(flagName);
+                if (typeof result === "number" && result < 0 && !Game.flags[flagName]) {
+                    pro.recordMissionDecision(targetRoomName, powerBankData, "skip:create-failed", spawnRoomName);
+                    return false;
+                }
+                // 保留任务数据，直到 ManagerFlags 提升该旗。
+                (Memory.pendingPowerBanks ||= {})[flagName] = { ...powerBankData, createdAt: Game.time };
             }
-        }
-        pro.recordMissionDecision(targetRoomName, powerBankData, "mission-created", spawnRoomName);
+            pro.recordMissionDecision(targetRoomName, powerBankData, "mission-created", spawnRoomName);
+            return true;
+        };
+        if (!Game.flags[flagName] && global.ResourceDispatch)
+            return ResourceDispatch.offer("powerBank", flagName, spawnRoomName, powerBankData, create);
+        return create();
     },
 
     /** 从旗记忆拼一份 creep 任务数据（不能直接塞旗记忆代理：建旗那一 tick 它的字段可能还不全）。 */
@@ -577,20 +624,77 @@ const pro: any = {
                 pro.PBHealSpawnData(room, memory, boostLevel)];
         flag.memory.directSpawnQueue = {
             createdAt: Game.time,
-            spawnList,
+            boostLevel, spawnList,
         };
         return true;
+    },
+    // 有实测行军时间就用它；150 tick 覆盖一次完整孵化。
+    // 没有视野不等于窝已消失。
+    canStartWave(flag: any, boostLevel?: number): boolean {
+        if (Game.shard?.name !== "shard3") return true;
+        const m = flag.memory;
+        const room: any = Game.rooms[flag.pos.roomName];
+        const bank: any = Game.getObjectById(m.id);
+        if (room && !bank) return false;
+        const travel: number = m.pathTime || 50 * Game.map.getRoomLinearDistance(flag.getRoomName(), flag.pos.roomName);
+        const remaining: number = m.disappearTime - Game.time;
+        if (m.competitorUntil > Game.time && !room) return false;
+        if (remaining <= 150 + travel + 50) return false;
+        if (!bank && !m.observedHits) return remaining > travel + 350;
+        if (bank) m.observedHits = bank.hits;
+        // 不要朝已被其他玩家开采的窝发车。
+        if (bank && room?.getHostileCreeps?.().some((c: any) => c.owner?.username !== "Invader"
+            && c.pos.isNearTo(bank) && c.getActiveBodyparts(ATTACK) > 0)) {
+            m.competitorUntil = Game.time + 100;
+            return false;
+        }
+        const output = isZorteaSpecialRoom(flag.pos.roomName) ? 690 :
+            boostLevel === NO_BOOST ? 600 : boostLevel === BOOST_DAMAGE ? 630 : 1800;
+        const available = remaining - 150 - travel - 50;
+        const uptime = Math.max(1, 1500 - travel - 50);
+        const waves = Math.max(1, Math.min(4 - (m.index || 0), Math.ceil(available / uptime)));
+        const capacity = Math.min(available, uptime * waves) * output;
+        return (bank?.hits ?? m.observedHits) <= pro.waveDamage(flag, bank) + capacity;
+    },
+    // 估算当前波次是否仍需增援：计入实际强化与两名成员剩余寿命，
+    // 而非过期的名单 ID。
+    waveDamage(flag: any, bank: any): number {
+        if (!bank) return 0;
+        const m = flag.memory;
+        let damage = 0;
+        for (const [index, id] of Object.entries(m.attacker || {})) {
+            const a: any = Game.getObjectById(id as any);
+            const h: any = Game.getObjectById(m.healer?.[index]);
+            if (!a || !h || a.spawning || h.spawning) continue;
+            const travel = a.pos.isNearTo(bank) ? 0 : (m.pathTime || 150);
+            const ticks = Math.min(a.ticksToLive, h.ticksToLive, m.disappearTime - Game.time) - travel;
+            if (ticks <= 0) continue;
+            const power = a.body.reduce((sum: number, p: any) => sum + (p.hits && p.type === ATTACK
+                ? ATTACK_POWER * ((BOOSTS as any)[ATTACK][p.boost]?.attack || 1) : 0), 0);
+            damage += ticks * power;
+        }
+        return damage;
     },
     /**
      * 推进 directSpawnQueue：房里有 2 个空 spawn 就同 tick 出两半，只有 1 个就下一 tick 再试。
      * 队列超 2000 tick 或已空则删除；出兵房矿点无人时原地等（不删队列），把 spawn 让给 keeper。
      */
     dispatchPBSpawnQueue(room: any, flag: any): boolean {
+        if (room.memory?.pausePowerBank) return false;
         const queue = flag.memory.directSpawnQueue;
         if (!queue) return false;
         if (Game.time - queue.createdAt > 2000 || !queue.spawnList.length) {
             delete flag.memory.directSpawnQueue;
             return false;
+        }
+        // 出兵房自己的矿点无人 ⇒ 队列**原地等**（不删队列），把 spawn 让给 keeper。
+        // 这条路径每 tick 跑、且跑在 exec 的 `%3` 闸门之前，是抢 spawn 的主力：
+        // 只闸住「新建波次」拦不住已经排好的队列（见 spawnRoomMiningBroken 的实测）。
+        if (Game.shard?.name === "shard3") {
+            // 已派出攻手的一半队列在降级后仍保有自己的奶妈。
+            const partial = queue.spawnList.length === 1 && queue.spawnList[0].tasks?.some((t: any) => t.taskName === "HealerPB");
+            if (Game.rooms[flag.pos.roomName] && !Game.getObjectById(flag.memory.id)) return false;
+            if (!partial && !pro.canStartWave(flag, queue.boostLevel)) return false;
         }
         if (pro.spawnRoomMiningBroken(room)) return false;
         while (queue.spawnList.length) {
@@ -608,7 +712,7 @@ const pro: any = {
         game._powerBankCleanFlag = true;
         ManagerFlags.getFlagsByPrefix("powerBank").forEach((flag: any) => {
             const roomName = flag.getRoomName();
-            if (!roomName || !Game.rooms[roomName] || !Game.rooms[roomName].my) {
+            if (!roomName || !Game.rooms[roomName] || !Game.rooms[roomName].my || Game.rooms[roomName].memory?.pausePowerBank) {
                 flag.remove();
             }
         });
@@ -619,6 +723,7 @@ const pro: any = {
      */
     exec(room: any): void {
         pro.cleanFlag();
+        if (room.memory?.pausePowerBank) return;
         // Observer 数据可能在任务旗还活着时失效：先校验再建队列，否则会派出一只没有目标的攻击手
         const powerBankFlags = ManagerFlags.getFlagsByPrefixAndRoom("powerBank", room.name)
             .filter((flag: any) => {
@@ -658,7 +763,16 @@ const pro: any = {
             memory.index = memory.index || 0;
             const respawnTime = 1450 - (memory.pathTime || 0);
             let needSpawn = !queueActive && (underAttack || (memory.lastSpawnTime || 0) + respawnTime < Game.time);
-            if (needSpawn && pro.pbWaveBlocked(flag, underAttack)) needSpawn = false;
+            const bank: any = Game.getObjectById(memory.id);
+            const limited = Game.shard?.name === "shard3";
+            const finishing = limited && bank && pro.waveDamage(flag, bank) >= bank.hits;
+            const reinforce = limited && bank && !finishing && memory.index < 4 && !queueActive
+                && Game.time - (memory.lastSpawnTime || 0) > 500 && pro.pbFightersAlive(flag);
+            if (limited) {
+                needSpawn = !finishing && !memory.directSpawnQueue
+                    && (reinforce || (needSpawn && !pro.pbFightersAlive(flag))) && pro.canStartWave(flag);
+            }
+            if (needSpawn && !reinforce && pro.pbWaveBlocked(flag, underAttack)) needSpawn = false;
             // 出兵房自己的矿点无人 ⇒ 这一波让位（被打时也一样：先把矿挖回来）。
             // 不删旗、不动波次上限、不动任何优先级，keeper 到岗后下一 pass 自然恢复。
             if (needSpawn && pro.spawnRoomMiningBroken(room)) needSpawn = false;
@@ -675,6 +789,7 @@ const pro: any = {
                     }
                     return;
                 }
+                if (limited && !pro.canStartWave(flag, boostLevel)) return;
                 if (!pro.spawnPBTeam(room, flag, boostLevel)) return;
                 if (boostLevel === BOOST_L1) memory.L1Boosted = true;
                 if (boostLevel === BOOST_L2) memory.L2Boosted = true;
@@ -683,7 +798,7 @@ const pro: any = {
                 memory.index++;
                 memory.lastSpawnTime = Game.time;
             }
-            const powerBank: any = Game.getObjectById(flag.memory.id);
+            const powerBank: any = bank;
             if (pbFlagRoom) {
                 if (!powerBank) {
                     flag.remove();
@@ -694,12 +809,26 @@ const pro: any = {
                 return;
             }
 
+            if (limited && finishing && !memory.needCarry) {
+                // 强化组合可能在整队离港前就打破窝；提前量要计入行军
+                // 与有限 spawn 通道的分批时间。
+                const lanes = Math.max(1, room.spawn?.length || 1);
+                const lead = (memory.pathTime || 150) + 150 * Math.ceil(Math.ceil(memory.power / 1650) / lanes);
+                const dps = Object.values(memory.attacker || {}).reduce((n: number, id: any) => {
+                    const a: any = Game.getObjectById(id);
+                    if (!a?.pos.isNearTo(bank)) return n;
+                    return n + a.body.reduce((sum: number, p: any) => sum + (p.hits && p.type === ATTACK
+                        ? ATTACK_POWER * ((BOOSTS as any)[ATTACK][p.boost]?.attack || 1) : 0), 0);
+                }, 0);
+                if (dps && bank.hits <= lead * dps) memory.needCarry = true;
+            }
             if (!flag.memory.needCarry) {
                 // L1 波的输出约 3 倍，窝提前掉到 1/3 血就该派搬运
                 flag.memory.needCarry = powerBank && powerBank.hits < (CARRY_WAIT_HITS * (BOOST_L1 === flag.memory.boostModel ? 3 : 1));
                 flag.memory.carrierCnt = flag.memory.carrierCnt || 0;
             }
 
+            if (limited && (!finishing || pro.spawnRoomMiningBroken(room))) return;
             if (flag.memory.needCarry && _.values(flag.memory.attacker || {}).map((id: any) => Game.getObjectById(id)).find((e: any) => e)) {
                 const carrierCnt = Math.ceil(flag.memory.power / 1650);
                 const needCarry = flag.memory.power / carrierCnt;

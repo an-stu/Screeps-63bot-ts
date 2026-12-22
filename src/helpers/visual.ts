@@ -2,7 +2,7 @@
  * 可视化工具（原 modules/helper_visual.js，global.HelperVisual）。
  *
  * 封装 RoomVisual / MapVisual 的常用画法：结构蓝图、塔伤害热区、文字、
- * 连线、路径。所有入口都受 CPU 功能开关 `visual` 控制，关闭时直接返回。
+ * 连线、路径。绘制入口受 CPU 功能开关 `visual` 控制，关闭时直接返回。
  */
 import { RoomArray } from "../core/roomArray";
 
@@ -191,5 +191,3 @@ const HelperVisualApi = {
 };
 
 global.HelperVisual = HelperVisualApi;
-
-export { HelperVisualApi };

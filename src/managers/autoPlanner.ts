@@ -1,16 +1,15 @@
 /**
- * 自动建造（原 modules/manager_autoPlanner.js，global.ManagerAutoPlanner）——第 1 部分。
+ * 自动建造（原 modules/manager_autoPlanner.js，global.ManagerAutoPlanner）。
  *
  * 职责：把 structMap 蓝图按 RCL 分级逐步落成工地；把蓝图里的 rampart/wall/road
  * 按“围墙完整、道路连通”的规则补全后写回 Memory.rooms[x].structMap。
  *
- * 手动操作（控制台）：
+ * 控制台操作：
  *   saveBlueprint 旗子：把当前房间的实际建筑保存成蓝图
- *   storagePos 旗子：指定 storage 位置
+ *   showBlueprint 旗子：显示房间蓝图
+ *   autoBlueprint + pa/pb/pc/pm 旗子：按旗子位置自动规划蓝图
+ *   storagePos 旗子：指定 storage 位置（布局规划器使用）
  *   block_范围_后缀 旗子：屏蔽一块区域
- *
- * 本文件先落 createRoads/updateWall/saveStructMap/建工地这些主体，剩余
- * tryAutoBuild* 分轮追加，全部完成前不挂载。
  */
 import { RoomArray } from "../core/roomArray";
 import { PriorityQueue } from "../core/priorityQueue";
@@ -288,15 +287,26 @@ const managerAutoPlanner = {
         s.remove();
     },
 
+    /** 安全重建期该格位于要塞外围且尚未有 rampart 时返回 true。 */
+    needsPerimeterCover(room: Room, pos: RoomPosition, structures: any[]): boolean {
+        return room.memory?.safeRecovery
+            && global.StationDefense?.specialConfig?.(room)?.perimeterTiles?.has(pos.x + "," + pos.y)
+            && !structures.some((s: any) => s.structureType === STRUCTURE_RAMPART);
+    },
+
     /** 在指定坐标建一个工地（带同 tick 意图去重与全局上限保护）。 */
     tryCreateCons(pos: RoomPosition, struct: string): boolean {
         const room = Game.rooms[pos.roomName];
+        if (room.memory?.deferNukeRebuild && global.StationWork?.inNukeBlast?.(room, pos)) return false;
+        if (room.memory?.safeRecovery && struct === STRUCTURE_CONTAINER
+            && managerAutoPlanner.needsPerimeterCover(room, pos, pos.lookFor(LOOK_STRUCTURES))) struct = STRUCTURE_RAMPART;
         const roomAny = room as any;
         const intentKey = pos.x + ":" + pos.y;
         if (roomAny._constructIntents && roomAny._constructIntents[intentKey]) return false;
         if ((roomAny._construct_builed || 0) >= (roomAny._blueprintTierSiteCeiling ?? Infinity)) return false;
         if (struct === STRUCTURE_ROAD && managerAutoPlanner.roadWorkTiles(room).has(pos.y * 50 + pos.x)) return false;
-        if ((room.constructionSite as any).length + (roomAny._construct_builed || 0) < SITE_LIMIT || roomAny._recoveryPlacement) {
+        if ((room.constructionSite as any).length + (roomAny._construct_builed || 0) < SITE_LIMIT || roomAny._recoveryPlacement
+            || (struct === STRUCTURE_ROAD && roomAny._recoveryRoadPlacement)) {
             const head = pos.lookFor(LOOK_STRUCTURES).filter((e: any) => e.structureType === struct).head();
             const site = pos.lookFor(LOOK_CONSTRUCTION_SITES).filter((e: any) => e.structureType === struct).head();
             if (!head && !site) {
@@ -345,6 +355,8 @@ const managerAutoPlanner = {
                 // 为了补数量提前占用后续 RCL 的 extension 位置。
                 const str2Pos = Utils.decodePosArray(structMap[struct]);
                 str2Pos.take(structCnt).forEach((e: any) => {
+                    if (["tower", "spawn", "extension", "terminal"].includes(struct)
+                        && global.StationWork?.inNukeBlast?.(room, e)) return;
                     if (missing > 0 && managerAutoPlanner.tryCreateCons(new RoomPosition(e.x, e.y, room.name), struct)) missing--;
                 });
             }
@@ -403,7 +415,7 @@ const managerAutoPlanner = {
      * 用蓝图位置与现有 container/工地进行匹配：先 source，后 controller；
      * 允许一次超过 10 工地上限，但会登记意图，防止本 tick 的通用规划重复建。
      */
-    ensureSourceContainers(room: Room, structMap?: any): boolean | undefined {
+    ensureSourceContainers(room: Room, structMap?: any): void {
         structMap = structMap || room.memory.structMap;
         const roomAny = room as any;
         if (!room.my || !structMap || !structMap[STRUCTURE_CONTAINER]
@@ -420,6 +432,10 @@ const managerAutoPlanner = {
             for (const spot of planned) {
                 if (!near(spot, target)) continue;
                 const structures = room.lookForAt(LOOK_STRUCTURES, spot.x, spot.y);
+                if (room.memory?.safeRecovery && managerAutoPlanner.needsPerimeterCover(room, spot, structures)) {
+                    managerAutoPlanner.tryCreateCons(room.getPositionAt(spot.x, spot.y) as RoomPosition, STRUCTURE_RAMPART);
+                    continue;
+                }
                 // Containers may legally share a tile with a road or rampart.
                 // Other built structures and any existing site make this slot unusable.
                 if (structures.some((s: any) => s.structureType !== STRUCTURE_ROAD
@@ -450,6 +466,13 @@ const managerAutoPlanner = {
 
     /** 低级房例行建造（每 ~150 tick）：extension/container/tower/storage/road。 */
     tryAutoBuildLowLevel800(room: Room): void {
+        // Refill a small road queue independently of the general site cap.
+        if (room.my && room.memory.safeRecovery && room.memory.structMap?.road
+            && room.spawn?.length && room.extension?.length >= 20
+            && Game.time >= (room.memory.nextBlueprintRoadCheck || 0)) {
+            room.memory.nextBlueprintRoadCheck = Game.time + 25 + (room.hashCode() & 7);
+            managerAutoPlanner.tryCreateRoads(room, room.memory.structMap);
+        }
         if (room.memory.structMap && (global.isSaveCpu === false || Game.cpu.bucket > 50)
             && (global.taskDispatchThrottle === false || (Game.time + room.hashCode()) % 150 === 0)) {
             // Source/controller containers precede other sites. Only RCL6+
@@ -503,6 +526,75 @@ const managerAutoPlanner = {
         return false;
     },
 
+    /**
+     * RCL8 末位 extension 修复：仅当第 60 槽因不可建造失败时，按道路邻接
+     * 选最近候选格补建。不动已建结构、不复用其它蓝图位，工地成功后才写回。
+     */
+    restoreLastExtension(room: Room): boolean | undefined {
+        const roomAny = room as any;
+        const layout = room.memory.structMap;
+        if (!room.my || room.level !== 8 || !room.storage?.my || room.memory.safeRecovery
+            || room.extension?.length !== 59 || typeof layout?.extension !== "string"
+            || !layout.road || room.constructionSite.length || roomAny._construct_builed
+            || Game.time < (room.memory.nextExtensionCheck || 0)) return;
+        room.memory.nextExtensionCheck = Game.time + 300;
+        const key = (p: any): number => p.x + 50 * p.y;
+        const planned: any[] = Utils.decodeLayoutPositions(layout.extension);
+        const built = new Set<number>(room.extension.map((s: any) => key(s.pos)));
+        const missing = planned.filter((p: any) => !built.has(key(p)));
+        const failure = room.memory.autoBuild?.extensionFailure;
+        const old = missing[0];
+        if (planned.length === 60) {
+            if (missing.length !== 1 || !failure || failure.code !== ERR_INVALID_TARGET
+                || failure.x !== old.x || failure.y !== old.y || Game.time - failure.tick > 600
+                || Math.min(old.x, old.y, 49 - old.x, 49 - old.y) !== 1) return;
+        } else if (planned.length !== 59 || missing.length) return;
+        if (new Set(planned.map(key)).size !== planned.length || room.find(FIND_MY_CONSTRUCTION_SITES).length
+            || room.find(FIND_NUKES).length || room.getHostileCreeps().length) return;
+        const occupied = new Set<any>();
+        for (const v of Object.values(layout) as any[])
+            for (const p of Utils.decodeLayoutPositions(v)) occupied.add(key(p));
+        const roads = new Set<number>();
+        const terrain = room.getTerrain();
+        const candidates = new Set<number>();
+        const around = [-51, -50, -49, -1, 1, 49, 50, 51];
+        for (const s of room.find(FIND_STRUCTURES)) {
+            const t = key(s.pos);
+            occupied.add(t);
+            if (s.structureType === STRUCTURE_ROAD) roads.add(t);
+        }
+        for (const s of [...room.source, room.mineral, room.controller, room.storage, ...room.spawn]) {
+            if (!s?.pos) continue;
+            const t = key(s.pos);
+            occupied.add(t);
+            for (const d of around) occupied.add(t + d);
+        }
+        for (const t of built) for (const d of around) {
+            const k = t + d;
+            const x = k % 50;
+            const y = Math.floor(k / 50);
+            if (x < 3 || y < 3 || x > 46 || y > 46 || occupied.has(k) || terrain.get(x, y) !== 0) continue;
+            if (around.filter((a: number) => roads.has(k + a)).length >= 2) candidates.add(k);
+        }
+        const range = (t: number): number => Math.max(Math.abs(t % 50 - room.storage!.pos.x),
+            Math.abs(Math.floor(t / 50) - room.storage!.pos.y));
+        for (const k of [...candidates].sort((a: number, b: number) => range(a) - range(b) || a - b).slice(0, 3)) {
+            const pos = new RoomPosition(k % 50, Math.floor(k / 50), room.name);
+            if (pos.lookFor(LOOK_CREEPS).length || pos.lookFor(LOOK_FLAGS).length) continue;
+            if (!managerAutoPlanner.tryCreateCons(pos, STRUCTURE_EXTENSION)) {
+                if (old && room.memory.autoBuild) room.memory.autoBuild.extensionFailure = failure;
+                continue;
+            }
+            const index = old ? planned.indexOf(old) : planned.length;
+            planned[index] = { x: pos.x, y: pos.y };
+            layout.extension = Utils.encodePosArray(planned);
+            room.memory.extensionCorrection = { tick: Game.time, index, old, slot: planned[index] };
+            if (room.memory.autoBuild) delete room.memory.autoBuild.extensionFailure;
+            return true;
+        }
+        return undefined;
+    },
+
     /** RCL 变化时打开新蓝图槽位（不重算布局）。 */
     tryBuildOnRclChange(room: Room): any {
         if (!room.my || !room.memory?.structMap || !room.level) return;
@@ -522,10 +614,12 @@ const managerAutoPlanner = {
             if (Game.time < (room.memory.nextBlueprintTierAudit || 0)) return;
             room.memory.nextBlueprintTierAudit = Game.time
                 + BLUEPRINT_TIER_AUDIT_INTERVAL + (Math.abs(room.hashCode()) % 300);
+            if (tier === 8 && managerAutoPlanner.restoreLastExtension?.(room)) return;
             if (!managerAutoPlanner.blueprintTierHasGap(room)) return;
         } else if (Game.time < check.nextTick) return;
         // If an individual damaged blueprint throws, do not repeat it every tick.
         check.nextTick = Game.time + 61;
+        if (tier === 8 && managerAutoPlanner.restoreLastExtension?.(room)) return;
         const result = managerAutoPlanner.tryCurrentBlueprintTier(room);
         check.state = result.state;
         if (result.state === "complete") delete check.nextTick;
@@ -543,14 +637,27 @@ const managerAutoPlanner = {
         const gameAny = Game as any;
         const used = gameAny._blueprintTierSiteCount ?? (gameAny._blueprintTierSiteCount = Object.keys(Game.constructionSites || {}).length);
         const recovery = (room.level as number) >= 6 && (!room.spawn?.length || !room.storage || !room.terminal);
-        const backlog = recovery && sites.length + start >= 10;
+        // Roads queued at RCL1 can still occupy every room slot after upgrade.
+        // Admit the first hive extensions without expanding the road budget.
+        const bootstrap = (room.level as number) >= 2 && (room.level as number) < 6 && room.spawn?.length
+            && sites.length + start >= 10 && map.extension && sites.some((s: any) => s.structureType === "road")
+            && (room.extension?.length || 0) + sites.filter((s: any) => s.structureType === "extension").length < 5;
+        const backlog = (recovery || bootstrap) && sites.length + start >= 10;
         // A full queue of extensions must never exclude the first storage
         // or terminal. Only missing core sites can exceed this room's quota.
         const budget = Math.min((global.MAX_CONSTRUCTION_SITES || 100) - used,
             backlog ? 3 : 10 - sites.length - start);
         if (budget <= 0) return { state: "queued", placed: 0 };
-        const priority = backlog ? ["spawn", "extension", "terminal", "storage", "tower"]
-            : recovery ? ["spawn", "extension", "terminal", "storage", "tower", "container", "link",
+        // 用户 2026-12-17（W31N51）：safeRecovery 房按核弹阶段选序 —— 落地前先补齐
+        // road/container/link/extractor/lab 等外围与基础设施（爆区里的核心由
+        // deferNukeRebuild 挡住，不占队头）；落地后立刻 terminal → storage，再补其余。
+        const safeRecovery = recovery && room.memory?.safeRecovery === true && room.spawn?.length > 0;
+        const nukePending = safeRecovery && (global.StationWork?.nukesInRoom?.(room) || []).length > 0;
+        const priority = bootstrap ? ["tower", "extension"]
+            : nukePending ? ["container", "link", "extractor", "lab", "tower", "spawn", "extension", "terminal", "storage"]
+            : safeRecovery ? ["terminal", "storage", "tower", "spawn", "extension", "container", "link", "extractor", "lab"]
+            : backlog ? ["tower", "spawn", "extension", "terminal", "storage"]
+            : recovery ? ["tower", "spawn", "extension", "terminal", "storage", "container", "link",
                 "extractor", "lab", "factory", "observer", "powerSpawn", "nuker", "road"]
             : ["spawn", "extension", "tower", "storage", "container", "link", "terminal", "extractor",
                 "lab", "factory", "observer", "powerSpawn", "nuker", "road"];
@@ -560,7 +667,7 @@ const managerAutoPlanner = {
         roomAny._blueprintTierSiteCeiling = start + budget;
         try {
             for (const type of priority) {
-                if (recovery && type !== "spawn" && !room.find(FIND_MY_SPAWNS).length) {
+                if (recovery && type !== "tower" && type !== "spawn" && !room.find(FIND_MY_SPAWNS).length) {
                     queued = true;
                     break;
                 }
@@ -593,7 +700,7 @@ const managerAutoPlanner = {
                 const before = roomAny._construct_builed || 0;
                 if (before - start >= budget) { queued = true; break; }
                 const cap = backlog && type === "extension" ? Math.min(limit, (room.extension?.length || 0) + 5)
-                    : backlog && type === "tower" ? 1 : limit;
+                    : backlog && type === "tower" && !room.memory.disableTowerRepair ? 1 : limit;
                 if (backlog && existing.length >= cap) continue;
                 managerAutoPlanner.tryCreateStructs(room, map, type, cap);
                 const added = (roomAny._construct_builed || 0) - before;
@@ -662,17 +769,33 @@ const managerAutoPlanner = {
     tryCreateRoads(room: Room, structMap: any): void {
         if (!structMap?.[STRUCTURE_ROAD]) return;
         const roomAny = room as any;
-        const sites = (room.constructionSite as any) || [];
-        if (sites.length + (roomAny._construct_builed || 0) >= SITE_LIMIT) return;
+        const gameAny = Game as any;
+        const recovery = room.my && room.memory?.safeRecovery && room.spawn?.length && room.extension?.length >= 20;
+        const sites = recovery ? room.find(FIND_CONSTRUCTION_SITES) : (room.constructionSite as any) || [];
+        const start = roomAny._construct_builed || 0;
+        let budget = 10 - sites.length - start;
+        if (recovery) {
+            const used = Object.keys(Game.constructionSites || {}).length;
+            budget = Math.min(6, 20 - sites.filter((s: any) => s.structureType === STRUCTURE_ROAD).length - start,
+                (global.MAX_CONSTRUCTION_SITES || 100) - 10 - used - (gameAny._recoveryRoadIntents || 0));
+        }
+        if (budget <= 0) return;
         const protectedTiles = managerAutoPlanner.roadWorkTiles(room);
         const occupied = new Set([...(roomAny[STRUCTURE_ROAD] || []), ...sites].map((o: any) => o.pos.y * 50 + o.pos.x));
-        for (const p of Utils.decodeLayoutPositions(structMap[STRUCTURE_ROAD])) {
-            if (sites.length + (roomAny._construct_builed || 0) >= SITE_LIMIT) break;
-            if ((roomAny._construct_builed || 0) >= (roomAny._blueprintTierSiteCeiling ?? Infinity)) break;
-            const tile = p.y * 50 + p.x;
-            if (!protectedTiles.has(tile) && !occupied.has(tile)) {
-                managerAutoPlanner.tryCreateCons(new RoomPosition(p.x, p.y, room.name), STRUCTURE_ROAD);
+        if (recovery) roomAny._recoveryRoadPlacement = true;
+        try {
+            for (const p of Utils.decodeLayoutPositions(structMap[STRUCTURE_ROAD])) {
+                const count = roomAny._construct_builed || 0;
+                if (count - start >= budget || count >= (roomAny._blueprintTierSiteCeiling ?? Infinity)) break;
+                const tile = p.y * 50 + p.x;
+                if (protectedTiles.has(tile) || occupied.has(tile)) continue;
+                if (recovery && (global.StationWork?.inNukeBlast?.(room, p)
+                    || room.getTerrain().get(p.x, p.y) === TERRAIN_MASK_WALL)) continue;
+                if (managerAutoPlanner.tryCreateCons(new RoomPosition(p.x, p.y, room.name), STRUCTURE_ROAD) && recovery)
+                    gameAny._recoveryRoadIntents = (gameAny._recoveryRoadIntents || 0) + 1;
             }
+        } finally {
+            if (recovery) delete roomAny._recoveryRoadPlacement;
         }
     },
 
@@ -919,7 +1042,6 @@ const managerAutoPlanner = {
     },
 };
 
-// 这些方法在后续分片中追加（tryCreateRoads / roadWorkTiles / ensureSourceContainers 等）。
 global.ManagerAutoPlanner = managerAutoPlanner;
 
 export { managerAutoPlanner };

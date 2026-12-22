@@ -1,24 +1,6 @@
 /**
- * station_sources.js 的 pro 对象片段 7（原文件第 6723~7288 行）。
- *
- * 请求范围 6700~7294：6700 行落在 `outerDefensePosts` 中间，但该方法的完整方法体
- * 已由片段 6 收编到 6722 行（见 sources_pro6.ts 结尾），为免重复，本片段从 6723 行
- * 的两块「孤儿 JSDoc」之后起算，实际第一个方法即 `outerDefenseAssignments`（6752 行）。
- * 文件末尾的 `};` 与 `global.StationSources = pro;` 不收录（挂载由 sources.ts 负责）。
- * 共 13 个方法，全部是 `let pro = { ... }` 对象自身的属性；6723~7288 之间没有游离在
- * pro 之外的顶层 const/独立函数，也没有硬编码房间名字面量列表（房间号只出现在注释
- * 里），因此不需要 SOURCES_SPECIAL_ROOMS。
- *
- * 两处孤儿 JSDoc 按内容归位：6723~6737 讲 lair 两两配对的归 `outerDefenseLairGroups`，
- * 6812~6837 讲编制（一爬管两窝）的归 `outerDefenseQuota`。
- *
- * 依赖的模块级常量：OUTER_DEFENDER_IDLE_RECYCLE、OUTER_DEFENSE_GUARD_RADIUS、
- * OUTER_DEFENSE_LAIR_CYCLE、OUTER_DEFENSE_LAIRS_PER_CREEP、OUTER_DEFENSE_MAX_DWELL、
- * OUTER_DEFENSE_MIN_DWELL、OUTER_DEFENSE_PATROL_DWELL、OUTER_DEFENSE_RECYCLE_QUIET、
- * OUTER_DEFENSE_TARGET_CNT —— 全部已在 sources.ts 的 srcConst 表里，故一律写
- * `srcConst.常量名`。
- *
- * 本段方法都不使用 `this`；跨片段/同片段调用一律走 `pro.xxx()` 形式。
+ * 原 modules/station_sources.js 的 pro 对象方法分片 7/7（共享 sourcesPro/srcConst）。
+ * 含防守爬统计/回收/编制/岗位分配、防守爬补员、能量源与路时估算、道路调试绘制、update 登记。
  */
 import { sourcesPro as pro, srcConst } from "./sources_shared";
 
@@ -106,7 +88,7 @@ export const sourceMethods7: any = {
             const mem = (roomName && Memory.rooms[roomName]) || {};
             // keeper 房优先按缓存的窝数算：顺序颠倒会把中九房（4 窝）压到 1 只。
             const lairs = Number(mem.outerLairCount) || 0;
-            if (lairs) return Math.max(base, Math.min(4, Math.ceil(lairs / 2)));
+            if (lairs) return (pro.outerMineralOff(roomName) && lairs <= 4) ? 1 : Math.max(base, Math.min(4, Math.ceil(lairs / 2)));
             // 普通外矿房（没有 lair 记录）：一只防守就够，不凭想象加派。
             return 1;
         }
@@ -133,6 +115,8 @@ export const sourceMethods7: any = {
         // 用户 2026-10-20：编制按 lair 数量 ÷ 2（一爬管两窝），不再按 Source Keeper 1:1。
         // 一个 keeper 房是 4 lair / 3 源；实测 W34N55 开局 3 只 keeper 派了 3 只，
         // 清到只剩 1 只后第 3 只就白站（且没有退役逻辑）。
+        const activeLairs = pro.defenseLairsForWork(room).length;
+        if (activeLairs === 3) return 1;
         const lairs = room.find(FIND_STRUCTURES).filter((s2: any) => s2.structureType === STRUCTURE_KEEPER_LAIR).length;
         if (lairs) return Math.max(base, Math.min(4, Math.ceil(lairs / 2)));
         // 拿不到 lair 数据时按 Source Keeper 数退回旧口径。
@@ -253,7 +237,7 @@ export const sourceMethods7: any = {
      * 外矿防守爬的派发与轮换。
      *
      * 旧轮换条件 `!hasSendSpawn` 本意是一次只派一只，但一旦标记置真就恒假 ⇒ 每 6 tick
-     * （本文件 exec 频率）再补生一只，加上防守爬进去就被 keeper 打死，成了「生一只、死一只」
+     * （原 station_sources.js 的 exec 周期）再补生一只，加上防守爬进去就被 keeper 打死，成了「生一只、死一只」
      * 的无限补员。现在的规则（编制数见 outerDefenseQuota）：一只都没有 → 生；最老的快死了
      * （ttl <= outerDefenseReplaceLead）且还没派过接替 → 生一只接替并打标记；在役 + 在途
      * 不足编制 → 生；普通外矿房只有真的看到敌人 / lair / invaderCore 才派，且已有就不派。
@@ -271,6 +255,23 @@ export const sourceMethods7: any = {
                 .some((c: any) => c.owner && c.owner.username === "Invader");
             if (!hasInvader) return null;
         }
+        const sourceMemory = Memory.rooms[targetName];
+        const data = sourceMemory && sourceMemory[pro.stationName]
+            && _.values(sourceMemory[pro.stationName]).find((e: any) => e && e.id);
+        const keeperRoom = pro.isKeeperRoom(harRoom, targetName);
+        if (keeperRoom && data) {
+            const squadCfg = pro.keeperInvaderSquadPlan(harRoom, spawnRoom, data, targetName);
+            if (squadCfg) {
+                const tasks = pro.generatorOuterHarDefenseTask(data, { keeperInvaderRa: true });
+                tasks.push(StationLab.generatorBoostResTask(squadCfg.boostRes, spawnRoom).head());
+                const name = StationHive.trySpawn(spawnRoom, spawnRoom.name, squadCfg.body, "outerHarvestDefenser", tasks);
+                if (name && Game.creeps[name]) {
+                    Game.creeps[name].memory.keeperInvaderRa = true;
+                    Game.creeps[name].memory.directRecycle = true;
+                }
+                return name;
+            }
+        }
         const retreat = pro.outerRetreatState(targetName);
         if (global.OuterInvaderDefense) {
             const result = OuterInvaderDefense.dispatch(targetName, spawnRoom, harRoom, pro.generatorOuterHarDefenseTask);
@@ -279,9 +280,6 @@ export const sourceMethods7: any = {
         // Legacy dispatch cannot re-open a failed NPC pair or bypass visible
         // group intel. A new single is eligible as soon as vision confirms it.
         if (harRoom ? pro.outerInvaderCount(harRoom) > 0 : retreat?.npc || retreat?.count >= 2) return null;
-        const sourceMemory = Memory.rooms[targetName];
-        const data = sourceMemory && sourceMemory[pro.stationName]
-            && _.values(sourceMemory[pro.stationName]).find((e: any) => e && e.id);
         if (!data) return;
 
         // 在役 + 在途的防守爬（见 outerDefenseAssignments：必须按任务栈全局数，
@@ -324,6 +322,10 @@ export const sourceMethods7: any = {
         // This is max room capacity, not a temporary partly filled hive.
         // Only a current, bounded NPC matchup may authorize a slower melee body.
         const defenseCapacity = spawnRoom.getEnergyCapacityAvailable?.() ?? spawnRoom.energyCapacityAvailable;
+        // 中九房只有 Source Keeper：容量不足 4200 时只能凑出被削弱的守军，1v1 也打不过 5000 血 Keeper；
+        // 不派兵、上层防守满员闸也不放矿工/搬运（RCL7 容量 5600 起才开）。
+        if (keeperRoom && Number.isFinite(defenseCapacity)
+            && defenseCapacity < srcConst.OUTER_KEEPER_DEFENSE_CAPACITY) return null;
         let melee: any;
         const meleeTargets = harRoom && (() => {
             const live = pro.defenseHostiles(harRoom);
@@ -333,8 +335,13 @@ export const sourceMethods7: any = {
             melee = live;
             return live.map(pro.outerInvaderDuoStats);
         });
-        const cfg = pro.fitOuterDefenseBody(pro.getOuterHarDefenseBodyConfig(isInvader, harRoom, targetName),
-            defenseCapacity, meleeTargets);
+        const otherKeeperRoomThreat = keeperRoom && harRoom && pro.defenseHostiles(harRoom)
+            .some((c: any) => c.owner?.username !== "Source Keeper" && pro.outerHostileIsThreat(c));
+        const keeperMelee = keeperRoom && !otherKeeperRoomThreat;
+        const cfg = keeperMelee
+            ? { body: pro.outerKeeperMeleeDefenseBody(), boostRes: {} }
+            : pro.fitOuterDefenseBody(pro.getOuterHarDefenseBodyConfig(isInvader, harRoom, targetName),
+                defenseCapacity, meleeTargets);
         if (!cfg) return;
         if (cfg.meleeBudget) {
             const ttl = Math.min(...melee.filter((c: any) => c.owner.username === "Invader")
@@ -482,8 +489,11 @@ export const sourceMethods7: any = {
 
         sources.forEach((e: any) => {
             if (!tmp[e.id]) tmp[e.id] = tmp[e.id] || {};
-            /** todo 更新寻找的算法 */
             let container: any = Game.getObjectById(tmp[e.id].container);
+            if (container && (container.structureType !== STRUCTURE_CONTAINER
+                || container.room?.name !== room.name || !container.pos?.isNearTo?.(e))) {
+                container = null;
+            }
             if (!container) container = (room as any)[STRUCTURE_CONTAINER]
                 .filter((c: any) => c.pos.isNearTo(e) && !usedContainer[c.id]).head();
             // "一容器只归一个源"的去重：原来 usedContainer 只读从不写，恒为空对象，
@@ -504,9 +514,10 @@ export const sourceMethods7: any = {
                 tmp[e.id].keeperSource = true;
             else delete tmp[e.id].keeperSource;
             tmp[e.id].container = container ? container.id : undefined;
+            if (container && !room.controller?.my) tmp[e.id].containerSeen = Game.time;
+            else delete tmp[e.id].containerSeen;
             tmp[e.id].link = links[0] ? links[0].id : undefined;
             tmp[e.id].link2 = links[1] ? links[1].id : undefined;
         });
     },
-    // ===== 片段结束（对应源文件 7288 行 update 结尾） =====
 };

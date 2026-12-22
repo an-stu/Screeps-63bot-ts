@@ -117,7 +117,7 @@ const pro: any = {
         return ManagerCreeps.calcBodyPart({ [CARRY]: num, [MOVE]: num });
     },
 
-    /** 强化版 pillager 体型：原模块未实现（保留空方法维持调用点）。 */
+    /** 强化版 pillager 体型：原模块未实现（空实现，保留接口）。 */
     getBoostPillagerBodyConfig(energy: number): void {
         void energy;
     },

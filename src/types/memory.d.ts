@@ -1,19 +1,19 @@
-/** PC 记忆：旧代码按需写入 role/tasks/opSource* 等键。 */
+/** PowerCreep 记忆：动态写入 role/tasks/opSource* 等键。 */
 interface PowerCreepMemory {
     [key: string]: any;
 }
 
-/** flag 记忆：旧代码按需写入 nextPos 等键。 */
+/** flag 记忆：动态写入 nextPos 等键。 */
 interface FlagMemory {
     [key: string]: any;
 }
 
-/** creep 记忆：旧代码按需写入 role/tasks/roomName 等键。 */
+/** creep 记忆：动态写入 role/tasks/roomName 等键。 */
 interface CreepMemory {
     [key: string]: any;
 }
 
-/** 房间记忆：旧代码按需写入 structMap/stationUpgrade 等键。 */
+/** 房间记忆：动态写入 structMap/stationUpgrade 等键。 */
 interface RoomMemory {
     [key: string]: any;
 }
@@ -21,15 +21,17 @@ interface RoomMemory {
 /**
  * Memory 的扩展字段。
  *
- * 原 JavaScript 版本大量直接写 `Memory.xxx`，这里先放开索引签名，
- * 再为已经被翻译的模块补充明确类型；新增字段时应优先写在这里。
+ * 保留索引签名兼容各模块的动态写入；常用字段在这里补充明确类型，
+ * 新增字段时优先写在这里。
  */
 interface Memory {
-    /** 兼容旧代码的动态写入（后续可逐步收紧）。 */
+    /** 动态键兜底。 */
     [key: string]: any;
 
-    /** 代码健康度：HelperError 与 CPU 遥测共用。 */
+    /** 代码健康度：HelperError、main 快照与 CPU 遥测共用。 */
     codeHealth?: {
+        time?: number;
+        version?: string;
         lastErrorTick?: number;
         errorCount?: number;
         lastError?: string;
@@ -37,10 +39,14 @@ interface Memory {
         cpu?: number;
         averageCpu?: number;
         bucket?: number;
+        cpuMode?: { save: boolean; dispatchThrottle: boolean; minCpu: boolean };
         creeps?: number;
         powerCreeps?: number;
+        upgraderInterval?: number;
         fullSourceContainers?: number;
         totalSourceContainers?: number;
+        /** 每 100 tick 扫描到的缺失任务处理器计数。 */
+        missingTaskHandlers?: { [taskName: string]: number };
         phases?: any;
         coldBoot?: ColdBootCpu;
     };
@@ -64,7 +70,7 @@ interface Memory {
     cpuUnlockRenewal?: CpuUnlockRenewal;
 }
 
-/** The latest shard3 global reset; only one bounded summary is retained. */
+/** 最近一次 shard3 冷启动（全局重置）的汇总，只保留一份有界快照。 */
 interface ColdBootCpu {
     version: string;
     startTick: number;

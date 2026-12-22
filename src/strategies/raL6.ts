@@ -11,8 +11,8 @@
  * 两片的 Game.time 计数互不相关，所以新鲜度用 Date.now()。
  */
 
-// ── 场景常量（本模块就是为这一条跨片线路写的，集中在这里便于整体搬迁）──
-const CONTROL = "W31N51";
+// ── 场景常量（本模块专为这条跨片线路而写，集中在此便于维护）──
+const controlRoom = (): any => Memory.raL6Control;
 const SOURCE_SHARD = "shard3";
 const TARGET_SHARD = "shard2";
 const SOURCE = "W31N55";
@@ -42,7 +42,9 @@ const TASK = "raL6Keeper";
 const FRESH_MS = 90000;
 /** 目标岗剩余寿命低于它就派替补（行军 + 过门的时间）。 */
 const LEAD = 650;
+/** 换人后等待交接确认的宽限（tick）。 */
 const TRANSFER_GRACE = 220;
+/** 一次性建旗最多重试次数。 */
 const FLAG_ATTEMPT_LIMIT = 12;
 
 const range = (a: any, b: any): number => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
@@ -51,14 +53,14 @@ const position = (room: string, x: number, y: number): RoomPosition => new RoomP
 const terrainOpen = (x: number, y: number): boolean => !(Game.map.getRoomTerrain(POST).get(x, y) & TERRAIN_MASK_WALL);
 /** 控制房是否我方且未开 safe mode（未开才允许站岗）。 */
 const goalOpen = (): boolean => {
-    const room = Game.rooms[CONTROL];
-    return room?.controller?.my === true && !room.controller.safeMode;
+    const room = Game.rooms[controlRoom()];
+    return room?.controller?.my === true && !room.controller.safeMode && !room.memory?.stopCrossShardAid;
 };
 const fresh = (p: any): boolean => {
     const age = Date.now() - p?.observedAt;
     return age >= 0 && age <= FRESH_MS;
 };
-/** 旗必须名字、坐标都对得上，且落点可站立，才算有效岗。 */
+/** 旗名与坐标都必须对得上（落点可站立由 parseFlag 另行校验）才算有效岗。 */
 const exactPost = (slot: number, p: any): boolean => p && p.name === NAME + slot
     && Number.isInteger(p.x) && Number.isInteger(p.y)
     && p.x === POSTS[slot]?.[0] && p.y === POSTS[slot]?.[1];
@@ -231,7 +233,7 @@ const pro: any = {
             && exactPost(slot, plan.slots?.[slot]);
     },
 
-    /** 源片：按 plan 补员（每次只补缺的那一岗）。 */
+    /** 源片：按 plan 补员（逐岗检查，缺谁补谁）。 */
     ensure(plan: any): void {
         if (Game.shard.name !== SOURCE_SHARD || !fresh(plan) || plan.open !== true) return;
         const room = Game.rooms[SOURCE];
@@ -258,6 +260,7 @@ const pro: any = {
                 if (Game.time - entry.missingSince < TRANSFER_GRACE) continue;
             }
             if (dst.member && dst.ttl > LEAD) continue;
+            // 满编体型能量 6840（4*10 + 27*150 + 10*50 + 9*250），且要有空闲 spawn。
             if ((room.currentEnergyAvailable ?? room.energyAvailable ?? Infinity) < 6840
                 || (Array.isArray(room.spawn) && !room.spawn.some((s: any) => !s.spawning && !room.spawnedMap?.[s.id]))) continue;
             if (!StationLab.boostAble(room, BOOSTS_NEEDED)) continue;
@@ -339,7 +342,7 @@ const pro: any = {
         if (Game.shard.name !== TARGET_SHARD) return;
         const v = this.destinationView();
         const p = v.flags[t.slot];
-        if (!p && POSTS[t.slot] && t.flagName === NAME + t.slot && !Game.flags[t.flagName] && retire(c, CONTROL)) return;
+        if (!p && POSTS[t.slot] && t.flagName === NAME + t.slot && !Game.flags[t.flagName] && retire(c, controlRoom())) return;
         if (here === PORTAL) {
             if (v.open) travel(c, STAGE, t);
             return;

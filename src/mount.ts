@@ -161,11 +161,10 @@ global.LOCAL_SHARD_NAME = Game.shard.name;
 
 /**
  * 运行时自描述信息：用于线上版本核对（console / 看板 / codeHealth）。
- * 注意：uploadedModules / restoredSnapshotModules 只反映发布时的模块数量，
- * 移植到 TypeScript 单文件打包后这两个数值含义会变化，届时统一改这里。
+ * uploadedModules / restoredSnapshotModules 保留原版的发布统计值，仅作展示用途。
  */
 global.RUNTIME_PROFILE = {
-    version: "0.78.678-ts",
+    version: "0.78.811-ts",
     uploadedModules: 85,
     restoredSnapshotModules: 69,
     intentionallyExcluded: [],

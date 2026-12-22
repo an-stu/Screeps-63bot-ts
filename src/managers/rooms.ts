@@ -13,8 +13,11 @@ global.SPECIAL_ROOM = new Set<string>([
     "storageEmpty",
 ]);
 
+/** 房间记忆 TTL（tick）。 */
 const ROOM_MEMORY_TTL = 20000;
+/** TTL 巡检间隔（tick）。 */
 const ROOM_TTL_SWEEP_INTERVAL = 10;
+/** station 数据刷新间隔（tick）；shard3 降频到 61。 */
 const ROOM_REFRESH_INTERVAL = Game.shard?.name === SAVE_CPU_SHARD ? 61 : 31;
 
 /**
@@ -39,6 +42,7 @@ const managerRooms = {
     /** 脚本重载后优先刷新首个遇到的房间；其余仍走错峰周期。 */
     bootstrapRefreshPending: true,
 
+    /** 按 10 tick 错峰巡检 Memory.rooms 的 TTL，清理长期无视野的过期条目。 */
     init(): void {
         Memory.rooms = Memory.rooms || {};
         // 观测覆盖下记忆房间上百个，每 tick 巡检 TTL 是纯固定开销。
@@ -77,7 +81,7 @@ const managerRooms = {
         const gameAny = Game as any;
         if (!gameAny._normal_room) {
             const rooms: Room[] = gameAny._coreObjects ? gameAny._coreObjects.rooms : Object.values(Game.rooms);
-            gameAny._normal_room = rooms.filter(room => room.my && !room.flags().some((flag: Flag) => SPECIAL_ROOM.has(flag.getPrefix())));
+            gameAny._normal_room = rooms.filter(room => room.my && !global.StrategyResourceBalance?.exitFlag?.(room) && !room.flags().some((flag: Flag) => SPECIAL_ROOM.has(flag.getPrefix())));
         }
         return gameAny._normal_room;
     },
@@ -86,7 +90,7 @@ const managerRooms = {
     exec(room: Room): void {
         // 每 tick 推进一次 power 烧制（用户 2026-10-21：一 tick 一次，别等 8 tick 的批量循环）。
         // shard3 低桶/MIN_CPU 时整段跳过，省掉每房每 tick 的 powerSpawn 检查。
-        if (global.StationCarry && global.StationCarry.tryProcessPower) {
+        if (!global.StrategyResourceBalance?.exitFlag?.(room) && global.StationCarry && global.StationCarry.tryProcessPower) {
             const powerPaused = typeof isSaveCpu !== "undefined" && isSaveCpu
                 && Game.shard?.name === "shard3"
                 && ((typeof MIN_CPU !== "undefined" && MIN_CPU)
@@ -129,10 +133,11 @@ const managerRooms = {
 
         // 观察房/过道没有己方建筑，跳过这些 station pass，省掉每 tick 的
         // 敌对扫描与结构体 getter 构建（room.lab/tower 首次访问会建缓存）。
-        if (global.StationLab && room.lab && room.lab.length) {
+        const exit = global.StrategyResourceBalance?.exitFlag?.(room);
+        if ((!exit || room._boost_need?.length) && global.StationLab && room.lab && room.lab.length) {
             HelperError.catchError(() => StationLab.exec(room), room.name);
         }
-        if (global.StationFactory && room.factory) {
+        if (!exit && global.StationFactory && room.factory) {
             HelperError.catchError(() => StationFactory.exec(room), room.name);
         }
         if (room.tower && room.tower.length) {
@@ -142,12 +147,17 @@ const managerRooms = {
             HelperError.catchError(() => StationDefense.checkSafeMode(room), room.name);
         }
 
+        if (exit && StrategyResourceBalance.exitRun(room, exit)) return;
         // A live Power Bank attacker is unsafe without its healer. Dispatch
         // its queue before background worker/upgrader management can consume
         // the only newly-idle Spawn this tick.
-        const powerBankActive = !MIN_CPU && global.StrategyPowerBank
+        const powerBankActive = (!MIN_CPU || Game.shard?.name === "shard3") && global.StrategyPowerBank
             && isCpuFeatureEnabled("powerBank") && ManagerFlags.hasPrefix("powerBank");
-        if (powerBankActive) HelperError.catchError(() => StrategyPowerBank.exec(room), room.name);
+        if (powerBankActive) {
+            if (!(Game as any)._powerBankCleanFlag) HelperError.catchError(() => StrategyPowerBank.cleanFlag?.(), room.name);
+            if (!ManagerFlags.getFlagsByPrefixAndRoom || ManagerFlags.getFlagsByPrefixAndRoom("powerBank", room.name).length)
+                HelperError.catchError(() => StrategyPowerBank.exec(room), room.name);
+        }
 
         if (room.flags("blockRoom").length) return;
         if (global.StrategyGCLRoom && isCpuFeatureEnabled("GCLRoom") && room.flags("GCLRoom").length) {
@@ -174,7 +184,8 @@ const managerRooms = {
         if (!MIN_CPU && global.StationObserver && isCpuFeatureEnabled("observer") && Game.shard.name !== "shard1") {
             HelperError.catchError(() => StationObserver.obOverRooms(room), room.name);
         }
-        if (!MIN_CPU && global.StrategyDeposits && isCpuFeatureEnabled("deposits") && ManagerFlags.hasPrefix("deposit")) {
+        if ((!MIN_CPU || Game.shard?.name === "shard3") && global.StrategyDeposits && isCpuFeatureEnabled("deposits") && ManagerFlags.hasPrefix("deposit")
+            && (!ManagerFlags.getFlagsByPrefixAndRoom || ManagerFlags.getFlagsByPrefixAndRoom("deposit", room.name).length)) {
             HelperError.catchError(() => StrategyDeposits.exec(room), room.name);
         }
         if (global.StrategyDefenserHighWay && isCpuFeatureEnabled("combat") && room.flags("defenserHighWay").length) {

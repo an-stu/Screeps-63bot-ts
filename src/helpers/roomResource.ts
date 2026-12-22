@@ -327,5 +327,3 @@ global.RES_TREE = RES_TREE;
 global.roomResSvg = roomResSvg;
 global.roomResEcharts = roomResEcharts;
 global.HelperRoomResource = HelperRoomResourceApi;
-
-export { HelperRoomResourceApi, roomResSvg, roomResEcharts };

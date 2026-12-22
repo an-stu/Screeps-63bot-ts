@@ -60,7 +60,6 @@ const pro = {
     needRepairsRoomMap: {} as { [roomName: string]: string[] },
     towerRepairMap: {} as { [towerId: string]: string | undefined },
     lastUpdateMap: {} as { [roomName: string]: number },
-    lastActiveMap: {} as { [roomName: string]: number },
     /** 每房最后一次见到敌人的 tick。 */
     lastHostileTimeMap: {} as { [roomName: string]: number },
 
@@ -68,6 +67,11 @@ const pro = {
     update(room: any): void {
         pro.lastUpdateMap[room.name] = (pro.lastUpdateMap[room.name] || 0) - 1;
 
+        if (room.memory?.disableTowerRepair === true) {
+            delete pro.needRepairsRoomMap[room.name];
+            for (const tower of room.tower || []) delete pro.towerRepairMap[tower.id];
+            return;
+        }
         let roadNeedRepair: { [tile: number]: number } | undefined;
         if (room.memory.structMap && room.memory.structMap[STRUCTURE_ROAD]) { // 有缓存路只修缓存的路
             const roadPos = Utils.decodePosArray(room.memory.structMap[STRUCTURE_ROAD]);
@@ -86,6 +90,9 @@ const pro = {
         const repairs: { id: string; ratio: number }[] = [];
         for (const e of room.getStructures()) {
             if (e.structureType === STRUCTURE_WALL || e.structureType === STRUCTURE_RAMPART) continue;
+            // 中立的 StructureTerminalNode（2026-12-16 更新，每房墙格一个）：不可修理，
+            // 被敌人打伤时不能进维护表，否则塔的 repair 永远 ERR_INVALID_TARGET 卡在这里。
+            if (e.structureType === "terminalNode") continue;
             if (noRoadRepair && e.structureType === STRUCTURE_ROAD) continue;
             if (e.hits >= 10000000) continue;
             if (roadNeedRepair && e.structureType === STRUCTURE_ROAD
@@ -97,6 +104,7 @@ const pro = {
         pro.needRepairsRoomMap[room.name] = repairs.map((e) => e.id);
     },
 
+    /** 选本 tick 集中治疗的 sentry（Team 与塔共享同一患者）。 */
     priorityMeleeSentry(room: any): any {
         // Team combat runs before StationTower. Use the same tick-local patient for both
         // paths so an earlier attack intent cannot consume the sentry's healing towers.
@@ -120,6 +128,13 @@ const pro = {
 
     /** 每 tick 入口：战斗/维修。 */
     exec(room: any): void {
+        // Observe completion even when the next logistics pass is throttled.
+        if (room.memory?.refillingTowers) {
+            for (const id of Object.keys(room.memory.refillingTowers)) {
+                const tower: any = Game.getObjectById(id as any);
+                if (!tower || tower.store.getFreeCapacity(RESOURCE_ENERGY) === 0) delete room.memory.refillingTowers[id];
+            }
+        }
         const meleeDefense = typeof global !== "undefined" ? global.MeleeDefense : undefined;
         const meleeDefenseEnabled = meleeDefense?.enabled?.(room) === true;
         const strictMeleeTowerWindow = meleeDefenseEnabled || !!room._siege
@@ -127,6 +142,7 @@ const pro = {
             || !!Memory.crossShardGarrisons?.[room.name]?.active;
         if (!strictMeleeTowerWindow) delete room._meleeDefenseFocus;
         // Keep peaceful repair pacing (tower energy), separate from combat detection.
+        const repairEnabled = room.memory?.disableTowerRepair !== true;
         const maintenanceTick = !pro.lastUpdateMap[room.name] || pro.lastUpdateMap[room.name] <= 0;
         const gameAny: any = Game;
         const liveInjuredMark = gameAny._injuredRoomTick && gameAny._injuredRoomTick[room.name] === Game.time;
@@ -138,7 +154,8 @@ const pro = {
         const localSentry = meleeDefenseEnabled && pro.priorityMeleeSentry(room);
         // A marked defender needs an immediate hostile scan even on a
         // throttled shard; peaceful rooms keep the normal cadence.
-        const scanTick = global.taskDispatchThrottle === false || maintenanceTick
+        const emergencyRepair = room.memory?.combatTowerRepair && !room.controller?.safeMode;
+        const scanTick = emergencyRepair || global.taskDispatchThrottle === false || maintenanceTick
             || !!room._siege || !!localSentry || !!room._defenseHits || (strictMeleeTowerWindow && liveInjuredMark);
         let hostiles: any = scanTick ? room.getHostileCreeps() : undefined;
         if (global.taskDispatchThrottle === false || (Game.time + room.hashCode()) % SAFE_MODE_CHECK_INTERVAL === 0) {
@@ -174,7 +191,7 @@ const pro = {
                         pro.lastUpdateMap[room.name] = 1;
                         continue;
                     }
-                    if (!maintenanceTick) continue;
+                    if (!repairEnabled || !maintenanceTick) continue;
                     if (!pro.needRepairsRoomMap[room.name]) pro.needRepairsRoomMap[room.name] = [];
                     let id = pro.towerRepairMap[tower.id] = pro.towerRepairMap[tower.id] || pro.needRepairsRoomMap[room.name].shift();
                     let target: any = Game.getObjectById(id as any);
@@ -228,8 +245,10 @@ const pro = {
                     remaining -= heal;
                 }
             }
+            const invaderOnly = hostiles.length
+                && hostiles.every((c: any) => c.owner && c.owner.username === "Invader");
             const urgentMeleeCombatHeal = strictMeleeTowerWindow && hostiles.length
-                && injuredMark === Game.time && !squadAid;
+                && injuredMark === Game.time && !squadAid && !invaderOnly;
             if ((!hostiles.length
                 && (injuredMark === Game.time
                     || (pro.lastHostileTimeMap[room.name] || 0) + PEACEFUL_HEAL_WINDOW > Game.time))
@@ -415,6 +434,14 @@ const pro = {
                     holdFire = false;
                 }
             }
+            // Invader waves: keep every tower on a breakable target until it
+            // dies. Only when nothing can be broken (holdFire) may towers heal
+            // wounded friendlies instead of alternating attack/heal.
+            if (invaderOnly && !focus && injuredMark === Game.time) {
+                const damaged = room.find(FIND_MY_CREEPS, { filter: (e: any) => e.hits < e.hitsMax })
+                    .concat(room.find(FIND_MY_POWER_CREEPS, { filter: (e: any) => e.hits < e.hitsMax }) as any);
+                injured = damaged.minBy((e: any) => e.hits / e.hitsMax);
+            }
 
             // Do not spend a discretionary probe when the gate is about to fall.
             const criticalGate = room._siege?.targets?.some((t: any) => t.damage && t.ttl < 30);
@@ -434,6 +461,7 @@ const pro = {
                         focus = observed;
                         probeMode = "follow";
                     } else if (!criticalGate && readyWith(MELEE_PROBE_RESERVE)
+                        && (!room.storage || room.storage.store?.[RESOURCE_ENERGY] || room.terminal?.store?.[RESOURCE_ENERGY])
                         && (Game.time + room.hashCode()) % MELEE_PROBE_INTERVAL === 0) {
                         // Probe against the target's own heal only. Enemy
                         // support can make the normal model pessimistic even
@@ -459,7 +487,36 @@ const pro = {
                 else delete room._meleeDefenseFocus;
             }
 
+            // One repair intent for a confirmed hit. Preserve dedicated healing
+            // and kill volleys. A small extension cannot wait for a full 800.
+            let repairTower: any;
+            let casualty: any;
+            if (emergencyRepair && hostiles.length && (!focus || probeMode === "probe" || injured)) {
+                const available = room.tower.filter((t: any) => towerReady(t) && !healDuty?.has(t));
+                if (available.length > (injured ? 1 : 0)) {
+                    const types = ["spawn", "tower", "terminal", "storage", "extension", "rampart"];
+                    for (const event of room.getEventLog()) {
+                        if (event.event !== EVENT_ATTACK || !hostiles.some((c: any) => c.id === event.objectId)) continue;
+                        const s: any = Game.getObjectById(event.data.targetId);
+                        if (!s?.my || !types.includes(s.structureType)
+                            || (room.memory.deferNukeRebuild && global.StationWork?.inNukeBlast?.(room, s.pos))) continue;
+                        const hit = event.data.damage || 0;
+                        if (s.hitsMax - s.hits < Math.min(480, s.hitsMax * 0.4) && s.hits > hit * 3) continue;
+                        if (s.structureType === "rampart" && (s.hits > Math.max(20000, hit * 20)
+                            || global.StationSiege?.isWorkerCovering?.(room, s))) continue;
+                        if (!casualty || types.indexOf(s.structureType) < types.indexOf(casualty.structureType))
+                            casualty = s;
+                    }
+                    if (casualty) repairTower = available.minBy((t: any) => Math.max(
+                        Math.abs(t.pos.x - casualty.pos.x), Math.abs(t.pos.y - casualty.pos.y)));
+                }
+            }
             room.tower.filter((e: any) => !e._used).forEach((tower: any) => {
+                if (tower === repairTower) {
+                    tower.repair(casualty);
+                    return;
+                }
+
                 if (healDuty?.has(tower)) {
                     tower.heal(squadAid.patient);
                     return;
@@ -475,7 +532,7 @@ const pro = {
                         const ret = tower.attack(focus);
                         if (probeMode && ret === 0) measuredShots++;
                         lastAttackCreepMap[room.name] = focus;
-                    } else if (towerReady(tower) && typeof global !== "undefined" && global.StationSiege?.towerRepair(room, tower)) {
+                    } else if (repairEnabled && towerReady(tower) && typeof global !== "undefined" && global.StationSiege?.towerRepair(room, tower)) {
                         return;
                     } else if (holdFire) {
                         // 打不穿：留着电，等目标进入 ≤5 格（600 伤）或奶妈离开，
@@ -484,7 +541,7 @@ const pro = {
                     return;
                 }
 
-                if (!maintenanceTick) return;
+                if (!repairEnabled || !maintenanceTick) return;
                 if (!pro.needRepairsRoomMap[room.name]) pro.needRepairsRoomMap[room.name] = [];
                 let id = pro.towerRepairMap[tower.id] = pro.towerRepairMap[tower.id] || pro.needRepairsRoomMap[room.name].shift();
                 let target: any = Game.getObjectById(id as any);
@@ -494,7 +551,6 @@ const pro = {
                 }
                 if (target) {
                     tower.repair(target);
-                    // HelperVisual.commonText(tower.room.name,target.hits/target.hitsMax,target)
                     // Peaceful repairs do not need to run every tick. Hostile
                     // rooms set the interval back to zero above.
                     pro.lastUpdateMap[room.name] = 3 + PEACEFUL_REPAIR_EXTRA;
@@ -509,7 +565,7 @@ const pro = {
         pro.lastUpdateMap[room.name] -= 1;
     },
 
-    /** 房间当前是否有 Invader 活体（用户 2026-11-26：有敌时塔优先补能）。 */
+    /** 房间是否有需要优先补能的威胁（Invader 或带攻击/治疗的玩家爬）。 */
     invaderThreat(room: any): boolean {
         if (!room) return false;
         if (typeof global !== "undefined" && global.CrossShardGarrison?.towerSupplyUrgent?.(room)) return true;
@@ -522,10 +578,21 @@ const pro = {
                 p.hits > 0 && (p.type === "attack" || p.type === "ranged_attack" || p.type === "heal"))));
     },
 
+    needsRefill(room: any, tower: any): boolean {
+        const energy = tower.store[RESOURCE_ENERGY] || 0;
+        const threshold = room.memory?.towerRefillAt;
+        if (!Number.isFinite(threshold)) return energy + (room.used?.[tower.id] || 0) <= 600;
+        const capacity = tower.store.getCapacity?.(RESOURCE_ENERGY) || 1000;
+        const active = (room.memory.refillingTowers ||= {});
+        if (energy >= capacity) delete active[tower.id];
+        else if (energy <= threshold) active[tower.id] = true;
+        return !!active[tower.id] && !room.used?.[tower.id] && !tower._reliefDelivery;
+    },
+
     /** 给电量不足的塔生成补能任务（每塔一条 fillRes）。 */
     generatorFillEnergyTasks(roomName: any): any[] {
         const room = Game.rooms[roomName.name || roomName];
-        return room.tower.filter((e: any) => e.store[RESOURCE_ENERGY] + ((room.used && room.used[e.id]) || 0) <= 600).map((e: any) => [
+        return room.tower.filter((e: any) => pro.needsRefill(room, e)).map((e: any) => [
             UtilsTask.task(e, "fillRes", "registerTowerCarryInRoom", { resType: RESOURCE_ENERGY }),
         ]);
     },

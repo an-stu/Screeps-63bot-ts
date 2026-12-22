@@ -61,8 +61,8 @@ function queueRenewal(pc: any): void {
 
 /** MIN_CPU 下任务循环暂停：就地执行 renew / moveTo，不往栈里塞爬不动的续命任务。 */
 function renewDuringMinCpu(pc: any, powerSpawn: any): void {
-    // The ordinary PowerCreep task loop is paused under MIN_CPU. Keep its
-    // recoverable work on the stack, but do not queue a renew task it cannot run.
+    // 普通 PowerCreep 任务循环在 MIN_CPU 下暂停：可恢复的工作留在栈上，
+    // 但不排它执行不了的续命任务。
     if (pc.memory?.tasks?.some((task: any) => task?.taskName === "renewMainRoom"))
         pc.memory.tasks = pc.memory.tasks.filter((task: any) => task?.taskName !== "renewMainRoom");
     if (pc.pos?.isNearTo?.(powerSpawn) && typeof pc.renew === "function") {
@@ -109,7 +109,7 @@ const pro = {
         if (!context) return hint("OPF 旗子与本房 PowerCreep/PowerSpawn 不匹配");
         const { pc, room: mainRoom, powerSpawn, roomName } = context;
         const evacuating = !!global.StationDefense?.nukeEvacActive?.(mainRoom);
-        // spawnCooldownTime is the timestamp when spawning becomes available.
+        // spawnCooldownTime 是下次可孵化的时间戳。
         if (!pc.ticksToLive) {
             if (!evacuating && (!pc.spawnCooldownTime || pc.spawnCooldownTime <= Date.now()))
                 pc.spawnPowerCreep(powerSpawn, "OPF", roomName);
@@ -120,6 +120,15 @@ const pro = {
         if (!evacuating && typeof pc.needRenewInRoom === "function" && pc.needRenewInRoom()) {
             if (typeof MIN_CPU !== "undefined" && MIN_CPU) renewDuringMinCpu(pc, powerSpawn);
             else queueRenewal(pc);
+            return;
+        }
+        // MIN_CPU 暂停 PC 任务执行器：直接维护 storage，不覆盖挂起的
+        // source/boost 任务或撤离指令。
+        if (global.MIN_CPU && Game.shard?.name === "shard3" && !evacuating
+            && mainRoom.storage && pc.needOpStorage?.(mainRoom.storage)) {
+            const storage = mainRoom.storage;
+            if (pc.pos.inRangeTo(storage, 3)) pc.usePower(PWR_OPERATE_STORAGE, storage);
+            else pc.moveTo(storage, { range: 3, reusePath: 15, maxRooms: pc.room.name === mainRoom.name ? 1 : 2 });
             return;
         }
         // 先把免费的 ops 生成用了（瞬时、不占任务栈）：ops 归零的 PC 多半就是因为

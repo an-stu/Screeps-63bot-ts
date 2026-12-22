@@ -1,26 +1,11 @@
 /**
- * station_sources.js 的 pro 对象片段 1（原文件第 2137~2916 行）。
- *
- * 起点是 `let pro = {`（2137 行），终点是 `outerRoadSourceContainerPassThroughs`
- * 结束（2916 行）：请求范围 2137~2900，但 2900 行落在该方法中间，按约定继续
- * 读到方法结束。本段全部是 pro 对象自身的属性与方法，**没有**游离在 pro 之外的
- * 顶层 const/函数（`LARGE_*_KEEPER_GROUPS` 在 2133/2134 行、片段之前）。
- *
- * 依赖的模块作用域常量（现已落在 sources.ts 常量表，整合时必须同模块可见）：
- * OUTER_TERMINAL_RESERVE、SOURCE_REGEN_TICKS、KEEPER_TRAVEL_CAP、
- * KEEPER_SUCCESSION_MARGIN、OUTER_ROAD_SITE_BATCH、
- * LARGE_OUTER_KEEPER_GROUPS、LARGE_HOME_KEEPER_GROUPS。
- *
- * 本段没有使用 `this`（都是普通方法，不挂在 creep prototype 上）；对其它 pro
- * 方法的引用一律保持 `pro.xxx()` 形式，整合时 shadow 到真实对象。
+ * 原 modules/station_sources.js 的 pro 对象方法分片 1/7（共享 sourcesPro/srcConst）。
+ * 含 keeper 体型与接力、外矿搬运/防守体型、任务生成、路线编码与 source 容器选址等方法。
  */
 import { sourcesPro as pro, srcConst } from "./sources_shared";
 
 export const sourceMethods1: any = {
-    /**
-     * pro 对象自带的站点标识（源 2138 行），方法内部以 `pro.stationName` 读取，
-     * 随片段一起保留原值。
-     */
+    /** 站点登记表的 Memory 键名（Memory.rooms[room][pro.stationName]）。 */
     stationName: "stationSources",
     /**
      * 主房能量闸门：可支配能量低于阈值时判定外矿会饿死主房，外矿 keeper/carrier 缓生。
@@ -72,7 +57,16 @@ export const sourceMethods1: any = {
             if (need > maxGroups) { maxGroups = need; regenCarry = true; }
         }
         maxGroups = Math.max(1, Math.min(16, maxGroups));
-        const groupCost = BODYPART_COST[WORK] * 2 + BODYPART_COST[MOVE];
+        // 中九房矿工双倍 MOVE（8W/8M）：4 MOVE 的 8W 矿工 3 tick/格 (0.33/s)，
+        // 只比出窝 Keeper (0.25/s) 快一点点，2 格贴脸时跑不出射程 3 会在 13 击
+        // 内被打死（vlab 实测 t1048/1383/1722）；8 MOVE 可 1 格/tick 甩开。
+        const keeperMobility = !!(isOutRoom && data && data.keeperSource);
+        const movesPerGroup = keeperMobility ? 2 : 1;
+        // 中九房单守军循环已实测稳定（v0.78.747 连续 ~600t 三矿工全程 1900/1900 满血），
+        // 移除矿工 1 HEAL 及配套 1 MOVE，省造价。
+        const keeperHeal = 0;
+        const extraMove = keeperHeal; // HEAL 也计入移速重量：MOVE 数 = WORK+HEAL
+        const groupCost = BODYPART_COST[WORK] * 2 + BODYPART_COST[MOVE] * movesPerGroup;
         const carryFor = (groups: any) => !isOutRoom && groups === srcConst.LARGE_HOME_KEEPER_GROUPS
             ? 8
             : regenCarry && groups >= 5 ? Math.min(8, Math.max(3, Math.ceil(groups / 2)))
@@ -81,11 +75,18 @@ export const sourceMethods1: any = {
         let carry = 0;
         for (let groups = 1; groups <= maxGroups; groups++) {
             const nextCarry = carryFor(groups);
-            if (!(groups * groupCost + nextCarry * BODYPART_COST[CARRY] <= energy)) break;
+            const cost = groups * groupCost + nextCarry * BODYPART_COST[CARRY]
+                + keeperHeal * BODYPART_COST[HEAL] + extraMove * BODYPART_COST[MOVE];
+            if (!(cost <= energy)) break;
             num = groups;
             carry = nextCarry;
         }
-        return num ? ManagerCreeps.calcBodyPart({ [MOVE]: num, [WORK]: num * 2, [CARRY]: carry }) : [];
+        // 引擎从 body[0] 开始扣血（_recalc-body 从尾部填满 hits）：WORK 在前、
+        // MOVE 垫底；中九矿工配 1 HEAL 垫在 MOVE 前——每波被出窝 Keeper 咬掉
+        // 2~3 块 WORK 后，采集中自动回满血复原（HARVEST 16/tick > 再生 13.33）。
+        return num ? ManagerCreeps.calcBodyPart([[WORK, num * 2], [CARRY, carry],
+            ...(keeperHeal ? [[HEAL, keeperHeal]] : []),
+            [MOVE, num * movesPerGroup + extraMove]]) : [];
     },
     /**
      * 省 CPU：shard3 常驻的多拍节流。一只 keeper 一次 harvest 产出
@@ -144,7 +145,12 @@ export const sourceMethods1: any = {
         return Math.min(travel, srcConst.KEEPER_TRAVEL_CAP) + spawnTicks + margin + sharedSpawnBuffer;
     },
     /** 外矿矿物采集爬：固定 15M/30W/4C 满编体型（energy 只保留签名，不参与计算）。 */
-    getMineralHarvesterBodyConfig(_energy: any) {
+    getMineralHarvesterBodyConfig(_energy: any, keeperRoom?: any) {
+        if (keeperRoom) {
+            // 中九房矿爬：50 部件（3800E），1:1 MOVE 保证满载平原 1 格/tick，
+            // 1 HEAL 处理 Keeper 远程溅射，MOVE 垫底防受伤失速。
+            return ManagerCreeps.calcBodyPart([[WORK, 22], [CARRY, 2], [HEAL, 1], [MOVE, 25]]);
+        }
         return ManagerCreeps.calcBodyPart({ [MOVE]: 15, [WORK]: 30, [CARRY]: 4 });
     },
     /** claim 回转爬：CLAIM+MOVE 成对配平，最多 8 对，按预算逐个加。 */
@@ -188,12 +194,15 @@ export const sourceMethods1: any = {
      * 满载道路全速要求 `2×MOVE ≥ CARRY+WORK`，所以预算与部件上限允许时把末组升成
      * 2C2M；放不下就退回 2C1M+MOVE 尾组。50 部件满编 = 31C+17M+2W（1,550 容量）。
      */
-    getOuterHarCarrierBuildBodyConfig(energy: any, maxPart: any) {
+    getOuterHarCarrierBuildBodyConfig(energy: any, maxPart: any, targetCarry?: any) {
         const partLimit = Math.min(50, Math.max(0, Math.floor(maxPart || 0)));
         const budget = Math.max(0, energy || 0);
         const workCost = BODYPART_COST[WORK] * 2;
         const groupCost = BODYPART_COST[CARRY] * 2 + BODYPART_COST[MOVE];
         let triples = Math.max(0, Math.min(Math.floor((partLimit - 2) / 3), 16));
+        if (Number.isFinite(targetCarry) && targetCarry > 0) {
+            triples = Math.min(triples, Math.max(1, Math.ceil(targetCarry / 2)));
+        }
         while (triples > 0 && triples * groupCost + workCost > budget) triples--;
         if (triples === 0) return [];
         const body: any[] = [WORK, WORK];
@@ -202,7 +211,8 @@ export const sourceMethods1: any = {
             else body.push(CARRY, CARRY, MOVE);
         }
         const extraMoveCost = BODYPART_COST[MOVE];
-        if (body.length + 1 <= partLimit && triples * groupCost + workCost + extraMoveCost <= budget) {
+        const needFullLast = !Number.isFinite(targetCarry) || targetCarry <= 0 || triples * 2 - 1 < targetCarry;
+        if (needFullLast && body.length + 1 <= partLimit && triples * groupCost + workCost + extraMoveCost <= budget) {
             // 多出的 MOVE 把兜底尾组换成 2C2M 收尾。
             body.splice(body.length - 3, 3, CARRY, CARRY, MOVE, MOVE);
         }
@@ -272,10 +282,12 @@ export const sourceMethods1: any = {
      * @return {{body: string[], boostRes: Object}}
      */
     getOuterHarDefenseBodyConfig(isInvader: any, harRoom: any, roomName: any) {
-        // MOVE 先承伤，保住近战输出。Keeper 单挑保持 22 ATTACK；贴身攻击
-        // 那一拍本来也不能治疗，留 3 HEAL 用于接战前后，并把 25 MOVE 留足。
+        // 近战 reaper（Overmind zerglings.sourceKeeper 同源思路）：前 12 MOVE 承伤、
+        // ATTACK 居中保住输出、HEAL 放最后，后置 13 MOVE 保护到重伤阶段（仍 0.5 速
+        // 快过 Keeper 0.33 速可退到 range 4 自愈）。旧版 25 MOVE 全在前排，掉血超
+        // 2500 后 MOVE 全灭原地被 Keeper 磨死（vlab t723 首次派兵实测）。
         const meleeBody = () => ({
-            body: ManagerCreeps.calcBodyPart([[MOVE, 25], [ATTACK, 22], [HEAL, 3]]), boostRes: {}});
+            body: ManagerCreeps.calcBodyPart([[MOVE, 12], [ATTACK, 22], [HEAL, 3], [MOVE, 13]]), boostRes: {}});
         const smallBody = () => ({body: ManagerCreeps.calcBodyPart({[MOVE]: 10, [ATTACK]: 9, [HEAL]: 1}), boostRes: {}});
         if (!harRoom) {
             // 无视野：优先按最后目击画像选体型，不要动不动就回 50 部件近战。
@@ -537,6 +549,8 @@ export const sourceMethods1: any = {
     trimOuterRoadSourceApproach(path: any, data: any) {
         if (!path || path.length < 2 || !data || data.x === undefined || data.y === undefined)
             return {path, containerPos:undefined};
+        // 只在容器尚未落地前预留源旁第一格；以真实容器为起点的路线要保留第一步。
+        if (data.container) return {path, containerPos:undefined};
         let i = 0;
         while (i < path.length && path[i].roomName === data.roomName
             && Math.max(Math.abs(path[i].x - data.x), Math.abs(path[i].y - data.y)) <= 1) i++;
@@ -612,17 +626,21 @@ export const sourceMethods1: any = {
             || l.x - r.x || l.y - r.y);
         return {x:candidates[0].x, y:candidates[0].y, roomName:room.name};
     },
+    outerSourceContainerSite(room: any, source: any) {
+        if (!source) return;
+        const sites = (typeof FIND_MY_CONSTRUCTION_SITES != "undefined" && typeof room.find == "function")
+            ? room.find(FIND_MY_CONSTRUCTION_SITES) || []
+            : room.constructionSite || [];
+        return sites.find((site: any) => site.structureType === STRUCTURE_CONTAINER && site.pos.isNearTo(source.pos));
+    },
     /** 外矿 source 容器不存在时：把 keeper 定到优选格并在那里立容器工地（预留位优先）。 */
     ensureOuterKeeperContainerSite(creep: any, source: any) {
         if (!creep || !source || !creep.room) return;
         const room = creep.room;
-        const sites = (typeof FIND_MY_CONSTRUCTION_SITES != "undefined" && typeof room.find == "function")
-            ? room.find(FIND_MY_CONSTRUCTION_SITES) || []
-            : room.constructionSite || [];
-        const existing = sites.find((site: any) => site.structureType === STRUCTURE_CONTAINER && site.pos.isNearTo(source.pos));
+        const existing = pro.outerSourceContainerSite(room, source);
         if (existing) {
-            if (!creep.pos.isEqualTo(existing)) creep.moveTo(existing, {range:0});
-            return;
+            if (!creep.pos.isEqualTo(existing.pos)) creep.moveTo(existing, {range:0});
+            return existing;
         }
         let pos = pro.preferredOuterSourceContainerPosition(room, source);
         // 路书已经把 source 邻格定为 container 位（road 终点退到 2 格外），优先用它。
@@ -636,8 +654,9 @@ export const sourceMethods1: any = {
             }
             return;
         }
-        if (!creep.pos.isEqualTo(pos)) {
-            creep.moveTo(pos, {range:0});
+        // Both planned and inferred positions are plain coordinates.
+        if (!creep.pos.isEqualTo(pos.x, pos.y)) {
+            creep.moveTo(pos.x, pos.y, {range:0});
             return;
         }
         if (creep.ticksToLive % 7 === 0 && typeof room.createConstructionSite == "function") {
@@ -713,28 +732,4 @@ export const sourceMethods1: any = {
         room._outerRoadSourceContainerTileCache = {tick: Game.time, tiles};
         return tiles;
     },
-    /** 路线上穿过的可见容器工作格（排除本矿自己的起点容器），供修路爬避让。 */
-    outerRoadSourceContainerPassThroughs(path: any, data: any) {
-        const ownContainer = data && data.container && data.container.pos ? data.container
-            : (data && data.container && Game.getObjectById ? Game.getObjectById(data.container) : undefined);
-        const ownPos = ownContainer && ownContainer.pos;
-        const tilesByRoom: any = {};
-        const crossings = new Set();
-        for (let i = 0; i < path.length; i++) {
-            const p = path[i];
-            const room = Game.rooms[p.roomName];
-            if (!room) continue;
-            if (!tilesByRoom[p.roomName]) tilesByRoom[p.roomName] = pro.outerRoadSourceContainerTileSet(room);
-            const key = p.x + ":" + p.y;
-            if (!tilesByRoom[p.roomName].has(key)) continue;
-            let isOwnStart = i === 0 && ownPos && (ownPos.roomName || data.roomName) === p.roomName
-                && ownPos.x === p.x && ownPos.y === p.y;
-            // source 只有可见容器工地、还没登记容器 id 时，首格也可能就是起点。
-            if (!isOwnStart && !ownPos && i === 0 && data && p.roomName === data.roomName
-                && Math.max(Math.abs(p.x - data.x), Math.abs(p.y - data.y)) <= 1) isOwnStart = true;
-            if (!isOwnStart) crossings.add(p.roomName + ":" + key);
-        }
-        return Array.from(crossings).sort();
-    },
-    // ===== 片段结束（对应源文件 2916 行 outerRoadSourceContainerPassThroughs 结尾） =====
 };

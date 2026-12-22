@@ -1,13 +1,13 @@
 /**
  * 跨 shard 管理器（原 modules/manager_crossShard.js，global.ManagerCrossShard）。
  *
- * 用 InterShardMemory 做“邮箱”：出站请求写进本地 shard 数据，目标 shard 下次
- * 扫描时执行 missionFunc 并回写结果；5 阶段的状态机（req → res → c → 删除）
- * 见原文件注释。
+ * 用 InterShardMemory 做“邮箱”：出站请求写入本地 shard 数据，目标 shard 扫描时
+ * 执行 missionFunc 并写回结果。任务生命周期：req（待执行）→ 目标方记录响应 →
+ * 发起方写 c（关闭并执行 callBack）→ 双端各自清理；超过 CORSS_SHARD_TIME_OUT
+ * 的请求直接删除，防止目标 shard 长期不运行导致内存泄漏。
  *
- * 入站扫描按 CROSS_SHARD_SCAN_INTERVAL 错峰，出站请求仍每 tick 冲洗。
+ * 入站扫描按 CROSS_SHARD_SCAN_INTERVAL 错峰，出站请求仍每 tick 末冲洗。
  */
-import { SAVE_CPU_SHARD } from "../config/constants";
 
 global.LOCAL_SHARD_NAME = Game.shard.name;
 global.ALL_SHARD_NAME = ["shard0", "shard1", "shard2", "shard3"];
@@ -25,7 +25,7 @@ global.CORSS_SHARD_TIME_OUT = 5000;
 const REQUEST = "req";
 const CLOSE = "c";
 
-/** 跨 shard 路径推进（保留原状态机注释，见下）。 */
+/** 调试辅助：累计 Memory.test.start 并推进到下一个任务。 */
 Creep.prototype.testStart = function (this: any): void {
     Memory.test = Memory.test || {};
     Memory.test.start = Memory.test.start || 0;
@@ -33,6 +33,7 @@ Creep.prototype.testStart = function (this: any): void {
     this.popTask().execLastTask();
 };
 
+/** 调试辅助：累计 Memory.test.end 并推进到下一个任务。 */
 Creep.prototype.testEnd = function (this: any): void {
     Memory.test = Memory.test || {};
     Memory.test.end = Memory.test.end || 0;
@@ -80,7 +81,8 @@ Creep.prototype.moveCrossShardByPath = function (this: any): void {
         task.expectedDestRoom = guard.landingRoom || guard.landingRoute?.[0] || path[0].roomName;
     }
     const canEnterPortal = (portal: any): boolean => (!relief || (portal.destination?.shard === task.expectedDestShard
-        && portal.destination.room === task.expectedDestRoom && StrategyBuildCrossShard.reliefReady(reliefName)))
+        && portal.destination.room === task.expectedDestRoom && (StrategyBuildCrossShard.reliefPortal
+            ? StrategyBuildCrossShard.reliefPortal(this, portal) : StrategyBuildCrossShard.reliefReady(reliefName))))
         && (!task.garrisonPortal
         || global.CrossShardGarrison?.canEnterPortal?.(this, task, portal) === true)
         && (!task.raL6KeeperPortal || global.RaL6Keeper?.canEnterPortal?.(this, task, portal) === true);
@@ -253,6 +255,7 @@ const managerCrossShard = {
         managerCrossShard.dirty = true;
     },
 
+    /** 生成跨 shard 请求 id（tick + 自增序号）。 */
     getTaskId(): string {
         const gameAny = Game as any;
         gameAny._cross_shard_req_cnt = (gameAny._cross_shard_req_cnt || 0) + 1;
@@ -330,7 +333,10 @@ const managerCrossShard = {
         // 开销，而跨 shard 任务以数百上千 tick 计时，入站扫描错峰到每 5 tick
         // 一次没有可感知影响。出站请求不走这条路：addCrossShardRequest 写入
         // addDataList，仍由每 tick 的 afterWork 冲洗保存。
-        if (global.taskDispatchThrottle !== false && Game.time % CROSS_SHARD_SCAN_INTERVAL) return;
+        // shard2 的 taskDispatchThrottle 恒为 false，原来会绕过 5-tick 节流每 tick
+        // 解析本片 + 远端邮袋；入站任务以数百 tick 计时，统一错峰无感。
+        if (Game.time % CROSS_SHARD_SCAN_INTERVAL
+            && (global.taskDispatchThrottle !== false || Game.shard?.name === "shard2")) return;
         managerCrossShard.dirty = false;
         const parse = (value: string | null | undefined): any => {
             try { return JSON.parse(value || "{}") || {}; } catch (e) { return {}; }
@@ -352,7 +358,19 @@ const managerCrossShard = {
         ALL_SHARD_NAME.forEach((name: string) => {
             managerCrossShard.shardData[name] = managerCrossShard.shardData[name] || {};
             if (name !== LOCAL_SHARD_NAME) {
-                _.keys(managerCrossShard.shardData[name]).forEach((taskId: string) => {
+                // Keep unrelated mailbox operations in place. Prioritize
+                // primary routes among the pending keeper orders only.
+                const mailbox = managerCrossShard.shardData[name];
+                const ids: string[] = _.keys(mailbox);
+                const priority = (id: string): number => mailbox[id]?.data?.data?.keeperPriority || 0;
+                const pending: string[] = ids.filter((id: string) => priority(id) && mailbox[id].stat === REQUEST
+                    && id.startsWith(LOCAL_SHARD_NAME) && !managerCrossShard.localShardData[id]);
+                if (pending.length > 1) {
+                    const sorted = pending.slice().sort((a: string, b: string) => priority(b) - priority(a));
+                    const indices = pending.map((id: string) => ids.indexOf(id));
+                    indices.forEach((index: number, i: number) => { ids[index] = sorted[i]; });
+                }
+                ids.forEach((taskId: string) => {
                     if (taskId.startsWith(LOCAL_SHARD_NAME) && managerCrossShard.shardData[name][taskId].stat === REQUEST) {
                         managerCrossShard.applyRequest(taskId, managerCrossShard.shardData[name][taskId]);
                     } else if (taskId.startsWith(name)) {
@@ -402,5 +420,5 @@ const managerCrossShard = {
 
 global.ManagerCrossShard = managerCrossShard;
 
-// 保留 shard 常量导出，供其他模块判断“当前是否省 CPU 的 shard3”。
-export { managerCrossShard, SAVE_CPU_SHARD };
+// 导出管理对象作为模块入口。
+export { managerCrossShard };

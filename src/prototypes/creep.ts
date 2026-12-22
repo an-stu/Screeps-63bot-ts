@@ -1,12 +1,13 @@
 /**
- * Creep 扩展（原 modules/prototype_creep.js）——第 1 部分：任务栈与通用动作。
+ * Creep 扩展（原 modules/prototype_creep.js）：任务栈、通用动作与战斗数值估算。
  *
  * 任务栈约定：`creep.memory.tasks` 是一个“任务对象数组”，数组最后一个元素是
  * 当前正在执行的任务；每个任务带 `taskName`（对应 Creep.prototype 上的处理函数）
  * 与 `regFun`（初始化时批量注册的处理函数名）。popTask 只弹栈，execLastTask 执行
  * 新的栈顶。
  *
- * 移植说明：本文件分两段提交，全部完成后才会在 mount.ts 中挂载。
+ * 模块加载时还会包裹 Room.prototype.find / lookForAt / lookForAtArea，
+ * 让敌对查找自动排除白名单玩家。
  */
 
 /** 友军名单（打野/防守判定用）。 */
@@ -35,7 +36,7 @@ function isHostile(o: any): boolean {
 }
 
 // ---- 白名单过滤：包装 Room.find / lookForAt / lookForAtArea ----
-// 原模块（prototype.Whitelist）通过覆盖这些方法，让所有敌对查找自动排除缅军。
+// 包裹 Room 的查找方法，让敌对查找自动排除白名单玩家。
 
 const originFind = Room.prototype.find;
 (Room.prototype as any).find = function (this: Room, type: any, opts?: any): any {
@@ -142,11 +143,13 @@ Creep.prototype.popTask = function (this: any): any {
     return this;
 };
 
+/** 栈顶（当前正在执行）任务。 */
 Creep.prototype.lastTask = function (this: any): any {
     const tasks = this.memory.tasks;
     return tasks[tasks.length - 1];
 };
 
+/** 栈底（最先入栈）任务。 */
 Creep.prototype.headTask = function (this: any): any {
     return this.memory.tasks[0];
 };
@@ -159,6 +162,7 @@ Creep.prototype.lastTaskObj = function (this: any): any {
     return undefined;
 };
 
+/** 栈底任务的目标对象（id 解析）。 */
 Creep.prototype.headTaskObj = function (this: any): any {
     const head = this.memory.tasks[0];
     if (head) return Game.getObjectById(head.id);
@@ -201,8 +205,8 @@ Creep.prototype.addTaskAndExec = function (this: any, task: any): any {
  * `storeFull()` 恒真（`getFreeCapacity() <= 0` 对 0 容量成立），于是弹回
  * `fillHive`，`fillHive` 看 storage 有能量又加一条 `carryRes`……无限。
  *
- * 正常任务链一次 tick 最多展开两三层，10 层足够宽裕；撞上限就停下并记一条
- * 错误（HelperError 会写进 codeHealth），避免整个 tick 崩在栈溢出上。
+ * 正常任务链一次 tick 最多展开两三层，10 层足够宽裕；撞上限就停下，并把现场
+ * 节流记到 Memory._taskChainDeep 与日志，避免整个 tick 崩在栈溢出上。
  */
 const TASK_EXEC_MAX_DEPTH = 10;
 
@@ -263,6 +267,11 @@ Creep.prototype.execLastTask = function (this: any): any {
         // 任意己方房间被武装入侵时，平民撤进 rampart 核心区、worker 在区内修墙。
         if (depth === 1 && global.StationDefense
             && StationDefense.safeZoneTick && StationDefense.safeZoneTick(this)) return this;
+        if (depth === 1 && global.StationSources
+            && StationSources.outerHostileSafetyFlee
+            && StationSources.outerHostileSafetyFlee(this)) return this;
+        if (depth === 1 && memory.role === "worker" && this.room.name === memory.roomName
+            && this.room.memory?.downgradeReserveTicks && global.StrategyBuildCrossShard?.reserveUpgrade?.(this)) return this;
         // One nearby creep re-signs each owned controller after a sign-set update.
         // StationUpgrade caches the selected signer per room, so the other creeps
         // only pay for a couple of property checks after the room is signed.
@@ -336,7 +345,7 @@ Creep.prototype.getUnBoostPartCnt = function (this: any, bodyPart: string): numb
 };
 
 /** 走到目标（默认走栈顶任务目标），支持纯坐标任务。 */
-Creep.prototype.goTo = function (this: any, obj?: any, _opts?: any): void {
+Creep.prototype.goTo = function (this: any, obj?: any): void {
     if (!obj) obj = this.lastTask();
     if (!obj) return;
     if (obj.pos) {
@@ -434,7 +443,7 @@ Creep.prototype.goToPop = function (this: any): void {
         this.popTask();
         this.execLastTask();
     } else {
-        this.goTo(position, { visualizePathStyle: { stroke: "#67ffed" } });
+        this.goTo(position);
     }
 };
 
@@ -446,13 +455,21 @@ Creep.prototype.goToNearPop = function (this: any): void {
         this.memory.dontPullMe = true;
         this.popTask();
         this.execLastTask();
-    } else {
-        // reusePath 必须给：目标坐标是静态结构（storage/terminal/powerSpawn），
-        // 不给就会每 tick 重新寻路（实测 5 只 PC 时 1.1 → 0.11 CPU/tick）。
+    }
+    // A cached route to a crowded source can keep swapping workers two
+    // tiles away. Resolve the last few steps against actual occupancy.
+    else if (this.memory.role === "worker" && this.memory.tasks.at(-2)?.taskName === "harvestEnergy"
+        && this.room.name === obj.roomName && this.pos.inRangeTo(position, 3) && this.originMoveTo) {
+        if (!this.fatigue) this.originMoveTo(position, { range: 1, maxRooms: 1, ignoreCreeps: false, reusePath: 0 });
+    }
+    // reusePath 必须给：目标坐标是静态结构（storage/terminal/powerSpawn），
+    // 不给就会每 tick 重新寻路（实测 5 只 PC 时 1.1 → 0.11 CPU/tick）。
+    else {
         this.moveTo(position, { reusePath: 25, visualizePathStyle: { stroke: "#67ffed" } });
     }
 };
 
+/** 仓库是否为空。 */
 Creep.prototype.storeEmpty = function (this: any): boolean {
     return this.store.getUsedCapacity() === 0;
 };
@@ -498,14 +515,17 @@ Creep.prototype.dismantleAtPos = function (this: any): void {
     }
 };
 
+/** 已用仓库容量（所有资源）。 */
 Creep.prototype.storeUsed = function (this: any): number {
     return this.store.getUsedCapacity();
 };
 
+/** 能量仓是否已满。 */
 Creep.prototype.storeFull = function (this: any): boolean {
     return this.store.getFreeCapacity(RESOURCE_ENERGY) <= 0;
 };
 
+/** 剩余可装能量容量。 */
 Creep.prototype.freeCapacity = function (this: any): number {
     return this.store.getFreeCapacity(RESOURCE_ENERGY);
 };
@@ -661,6 +681,22 @@ Creep.prototype.carryEnergyAuto = function (this: any): void {
         if (!selected && task.allowStorage && room.storage && room.storage.store[RESOURCE_ENERGY] > 2000) {
             selected = { object: room.storage, available: room.storage.store[RESOURCE_ENERGY] - 2000, type: "storage" };
         }
+        // A depleted hive can consume every free carrier before the normal
+        // link shuttle runs. Drain the central link first, then accept a
+        // partial source load for critical refills only.
+        if (!selected && room.my && room.storage && !room.storage.store[RESOURCE_ENERGY]
+            && !(room.terminal?.store[RESOURCE_ENERGY] > 0) && !room._siege) {
+            const parent = this.memory.tasks.at(-2);
+            const tower = parent?.taskName === "fillRes" && parent.resType === RESOURCE_ENERGY
+                && (Game.getObjectById(parent.id) as any)?.structureType === STRUCTURE_TOWER;
+            if (tower || parent?.taskName === "fillHive") {
+                const id = room.memory.stationCarry?.link;
+                const link = id && !room.used[id] && Game.getObjectById(id);
+                if (link?.store?.[RESOURCE_ENERGY] > 0)
+                    selected = { object: link, available: link.store[RESOURCE_ENERGY], type: "link" };
+                else selected = candidates.find((item: any) => item.type === "container" && item.available >= Math.min(load, 200));
+            }
+        }
         if (!selected || selected.available <= 0) return this.popTask().execLastTask();
         target = selected.object;
         task.sourceId = target.id;
@@ -767,19 +803,22 @@ Creep.prototype.fillRes = function (this: any): void {
  */
 Creep.prototype.buildConst = function (this: any): void {
     let obj: any = this.lastTaskObj();
-    // 优先级可能在任务入队后变化：保留旧工地，只替换当前这条本房建造任务。
-    if (obj && this.memory?.role === "worker" && obj.pos?.roomName === this.room?.name) {
+    if (obj && global.StationWork?.deferredSite?.(this.room, obj)) return this.popTask();
+    // Drop completed sites before recoveryRepair can keep a stale build task alive.
+    if (!obj) return this.popTask().execLastTask();
+    if (this.room.memory?.deferNukeRebuild && global.StationWork?.inNukeBlast?.(this.room, obj.pos))
+        return this.popTask();
+    if (this.memory?.role === "worker" && this.room?.name === this.memory.roomName
+        && this.room?.memory?.safeRecovery && global.StationWork?.recoveryRepair?.(this)) return;
+    // Priorities can change after the task was queued. Keep the old site
+    // intact and replace only the current local construction task.
+    if (this.memory?.role === "worker" && obj.pos?.roomName === this.room?.name) {
         const preferred = global.StationWork?.recoverySite?.(this.room);
         if (preferred && preferred.id !== obj.id) {
             this.popTask().addTask(UtilsTask.task(preferred, "buildConst", "registerStationBuild"));
             obj = preferred;
         }
     }
-    // 目标消失（工地被别人建好 / 被撤销）→ **先弹任务再谈别的**，不要拿 null 去调
-    // this.build()：万一那条路径抛异常，异常会被外层 runEach 吞掉，而这个叶子任务
-    // 永远弹不掉 —— 爬就顶着一条死任务站在原地不动了。
-    // 通用规则：**叶子任务里凡是"目标可能已不存在"的，第一句就是判空退出。**
-    if (!obj) return this.popTask().execLastTask();
     const completesRampart = obj.structureType === STRUCTURE_RAMPART
         && obj.progress + this.getActiveBodyparts(WORK) * BUILD_POWER >= obj.progressTotal;
     const code = this.build(obj);
@@ -888,9 +927,15 @@ Creep.prototype.needUnBoost = function (this: any): number {
 Creep.prototype.recycleCreep = function (this: any): void {
     const task = this.headTask();
     if (this.mainRoom().name !== this.room.name) {
-        this.goTo(this.mainRoom().storage || this.mainRoom().controller);
+        const home = this.mainRoom();
+        const homeSpawn = home.spawn && typeof home.spawn.head === "function" ? home.spawn.head() : null;
+        this.goTo(homeSpawn || home.storage || home.controller);
     } else {
-        if (this.needUnBoost() && this.ticksToLive < 700) {
+        // directRecycle（如 20RA(XKHO2) SK Invader 专项防守）：
+        // TTL >= 500 时直接 spawn.recycleCreep 按比例退矿+能量且 0 lab 冷却，
+        // 避免单座 lab 被 5,700t unboost 冷却锁死（仅 TTL < 500 才考虑 unboost）。
+        const unboostMaxTtl = this.memory.directRecycle ? 500 : 700;
+        if (this.needUnBoost() && this.ticksToLive < unboostMaxTtl) {
             const taskUnboost = StationLab.generatorUnboostTask(this.mainRoom());
             if (taskUnboost.length) return this.addTask(taskUnboost).execLastTask();
         }
@@ -1015,14 +1060,17 @@ Creep.prototype.possiblePartTypeDamage = function (this: any, bodyType: string, 
     return power * _.sum(this.body, (part: any) => part.type === bodyType && (part.boost ? BOOST_POWER[part.boost] : 1));
 };
 
+/** 范围伤害（RANGED_ATTACK）。 */
 Creep.prototype.possibleRangeDamage = function (this: any, dis = 1, massAttack = false, checkHits = false): number {
     return this.possiblePartTypeDamage(RANGED_ATTACK, dis, massAttack, checkHits);
 };
 
+/** 近战伤害（ATTACK）。 */
 Creep.prototype.possibleAttackDamage = function (this: any, dis = 1, checkHits = false): number {
     return this.possiblePartTypeDamage(ATTACK, dis, false, checkHits);
 };
 
+/** 工作伤害（WORK，拆墙等）。 */
 Creep.prototype.possibleWorkDamage = function (this: any, dis = 1, checkHits = false): number {
     return this.possiblePartTypeDamage(WORK, dis, false, checkHits);
 };

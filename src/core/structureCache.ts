@@ -7,7 +7,8 @@
  *
  * 【重要】拆建筑会自动从缓存移除，新建建筑必须调用 `room.update()` 才会识别。
  *
- * 与旧实现的唯一差异：去掉 `// @ts-nocheck`，补了类型；逻辑逐行保持。
+ * 另提供：`room.my` / `room.level` 同 tick 缓存、按 tick 复用 `room.getStructures()`
+ * 的解析结果、`room[RESOURCE_XXX]` 按房间隔离的资源总量缓存。
  */
 
 /** 可能有多个的类型（缓存为 Set<id>）。 */
@@ -156,7 +157,7 @@ additionalList.forEach(type => {
 Room.prototype.update = function (this: any, type?: string): void {
     if (!type || !local[this.name]) {
         new Hub(this);
-    } else if (type) {
+    } else {
         const cache = local[this.name];
         if (additionalList.has(type)) {
             const objects = this.lookForAtArea(type, 1, 1, 49, 49, true);
@@ -243,3 +244,5 @@ for (const type of RESOURCES_ALL) {
         configurable: true,
     });
 }
+
+export {};

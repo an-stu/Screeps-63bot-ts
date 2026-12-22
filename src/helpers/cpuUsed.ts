@@ -450,4 +450,4 @@ const HelperCpuUsedApi: HelperCpuUsedApi = {
 global.cpuEcharts = cpuEcharts;
 global.HelperCpuUsed = HelperCpuUsedApi;
 
-export { HelperCpuUsedApi, cpuEcharts };
+export {};

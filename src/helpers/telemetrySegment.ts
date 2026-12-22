@@ -81,19 +81,32 @@ function exec(): void {
             global.__telSegmentOn = Game.time;
         }
         if (Game.time % INTERVAL !== 0) return;
-        const st = loadState();
+        const st: any = loadState();
         const h = Memory.codeHealth || ({} as any);
         const s = Memory.stats || {};
         // codeHealth.phases 来自 main 的 CPU profile（阶段/角色/房间拆分）。
         const phases = h.phases || {};
+        // Health snapshots arrive every 20 ticks, the segment every 10.
+        // Sample the current balance directly. A full or empty bucket clips
+        // the measured delta, so omit the estimate across either boundary.
+        const bucket = Game.cpu?.bucket ?? h.bucket;
+        const limit = Game.cpu?.limit;
+        let netCpu100: number | null = null;
+        if (Game.shard?.name === "shard3" && Number.isFinite(limit)) {
+            if (!st.window || st.window.limit !== limit || st.window.tick !== Game.time - INTERVAL
+                || !(bucket > 0 && bucket < 10000)) st.window = { limit, values: [] };
+            st.window.tick = Game.time;
+            const values = st.window.values;
+            if (bucket > 0 && bucket < 10000) values.push(bucket);
+            if (values.length > 10) netCpu100 = round(limit + (values.shift() - bucket) / 100, 2);
+            // Includes work after recordLongTerm and engine accounting.
+            if (netCpu100 !== null) Memory.resourceCpuWindow = { tick: Game.time, net: netCpu100, limit };
+        }
         const latest = {
             t: Game.time,
             ver: RUNTIME_PROFILE.version,
-            cpu: round(h.cpu, 2),
-            avg: round(h.averageCpu, 2),
-            bucket: h.bucket,
-            creeps: h.creeps,
-            pc: h.powerCreeps,
+            cpu: round(Game.cpu?.getUsed?.() ?? h.cpu, 2), avg: round(h.averageCpu, 2),
+            bucket, netCpu100, creeps: h.creeps, pc: h.powerCreeps,
             err: h.errorCount || 0,
             gcl: round(s.gcl, 2),
             gclL: s.gclLevel,
@@ -116,3 +129,5 @@ function exec(): void {
 
 const HelperTelemetrySegmentApi = { exec, SEGMENT_ID };
 global.HelperTelemetrySegment = HelperTelemetrySegmentApi;
+
+export {};

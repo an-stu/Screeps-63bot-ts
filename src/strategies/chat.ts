@@ -18,7 +18,7 @@ const creepMap: { [name: string]: { s: number; i: number; p: number } } = {};
 
 /**
  * 当前可用语料：优先 `global.TalkCustom`（运行时替换立即生效），
- * 未设置时加载随包发布的自定义语料；设为空数组时回到原版内置语料。
+ * 未设置时加载随包发布的自定义语料；设为空数组时回到内置语料。
  * 两种结构都吃：每首一个子数组，或扁平字符串数组（整体当作一首）。
  */
 let baseSongs: string[][] | undefined;
@@ -82,9 +82,9 @@ Creep.prototype.randomSay = function (this: any, chance: number): void {
 /**
  * 主循环里调用一次。
  *
- * **这个导出必须存在**（原版注释记录过一次事故）：2026-10-16 重写播放逻辑时整段
- * `global.TalkAll` 被切掉，文件语法仍合法，而 main.js 里 `global.TalkAll && …` 恒为假，
- * 闲聊静默不跑且没有任何报错 —— 所以 smoke 里专门断言它有定义。
+ * `global.TalkAll` 必须存在：2026-10-16 重写播放逻辑时曾整段漏挂该 global，
+ * 文件语法仍合法，但 main.js 里 `global.TalkAll && …` 恒为假，闲聊静默不跑且无报错
+ * —— smoke 里专门断言它有定义。
  *
  * `Memory.chatChance` 可调 0~1，含义是「哪些 creep 在唱」（1 = 全部都唱，默认）。
  */

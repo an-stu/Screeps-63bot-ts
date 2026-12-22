@@ -2,15 +2,15 @@
  * 战争小队移动模式控制（原 modules/war_teamControl.js，global.WarTeamControl）。
  *
  * 依据旗标记忆决定小队走位模式：
- *  · line：直线队列（仅在离目标很近、或已在自家 permit 区时启用）
+ *  · line：直线队列（房距 > 2 或已在自家 permit 区时启用）
  *  · move：直奔旗标；attack：搜敌歼灭；rash：激进不逃；flee：风筝保持距离
  * 旗标 `memory.forceStructs` 为 true 时专注拆建筑，false 时也打爬（工兵除外）。
  */
 
 const pro = {
     /**
-     * 距离目标足够近（≤2 格房距或自家 permit 区）时切到 line 队列模式。
-     * 返回被写入的 mode 字符串（表示已切换），否则返回 undefined。
+     * 房距 > 2，或房距 ≤ 2 且队首在自家 permit 区时，切到 line 队列模式。
+     * 返回被写入的 mode 字符串（表示已切换），否则返回 undefined（留给 exec 决定 attack 等模式）。
      */
     checkMoveMode(flag: any): string | undefined {
         const creeps = flag._creeps;
@@ -23,7 +23,7 @@ const pro = {
                     return 1;
                 },
             };
-            let dist = Game.map.getRoomLinearDistance(roomName1, roomName2, false);
+            let dist = Game.map.getRoomLinearDistance(roomName1, roomName2);
             if (dist < 2) dist = (Game.map.findRoute(roomName1, roomName2, ops) as any).length;
             return dist;
         };

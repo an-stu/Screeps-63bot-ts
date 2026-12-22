@@ -27,9 +27,9 @@ const maxCoolDown = (): number => {
     return knob > 0 ? knob : MAX_COOL_DOWM_DEFAULT;
 };
 
-/** 是否还值得给该 deposit 派队（MIST 的刻度上限减半）。 */
+/** 是否还值得给该 deposit 派队。 */
 function canHarvestDeposit(data: any): boolean {
-    const limit = data.depositType === RESOURCE_MIST ? maxCoolDown() / 2 : maxCoolDown();
+    const limit = maxCoolDown();
     return Game.time < data.disappearTime && data.lastCooldown < limit;
 }
 
@@ -198,9 +198,23 @@ Creep.prototype.concatDeposit = function (this: any): void {
 
 /** 开采爬主循环：走到 deposit 挖矿，首次抵达记 pathTime；掉血则给旗打「挨打」标记。 */
 Creep.prototype.harvestDeposit = function (this: any): void {
-    // bucket < 3500 时 deposit 采集暂停：比 MIN_CPU(2000) 高一档，先保住核心房间
-    if (global.isSaveCpu !== false && (Game.cpu ? Game.cpu.bucket : 10000) < 3500) return;
     const task = this.headTask();
+    if (Game.shard?.name === "shard3" && task?.flagName) {
+        const flag: any = Game.flags[task.flagName];
+        if (!flag) return pro.sendDepositCreepHome(this);
+        const target: any = Game.getObjectById(task.id);
+        if (target) flag.memory.lastCooldown = target.lastCooldown;
+        const noHauler = !flag.memory.carriers?.some((id: string) => Game.getObjectById(id as any));
+        const trip = flag.memory.pathTime || 50 * Game.map.getRoomLinearDistance(this.memory.roomName, task.roomName);
+        if (this.room.name !== task.roomName && this.ticksToLive < trip + 30 && !this.memory.concated)
+            return pro.sendDepositCreepHome(this);
+        if ((this.room.name === task.roomName && !target) || (noHauler && this.storeUsed() > 0
+            && (this.freeCapacity() < this.getPartCnt(WORK) || this.ticksToLive <= trip + 50)))
+            return pro.sendDepositCreepHome(this);
+        // 节点冷却期间原地待命，方便搬运爬接货；登记流程另行运行，仍会追踪这只爬。
+        if (target?.cooldown > 0 && this.pos.isNearTo(target) && this.memory.concated
+            && this.hits === this.hitsMax) return;
+    }
     if (this.hits < this.hitsMax - 1000 && this.lastTask().flagName) {
         const flag: any = Game.flags[this.lastTask().flagName];
         if (flag && !this.memory.attacked) {
@@ -228,7 +242,6 @@ Creep.prototype.harvestDeposit = function (this: any): void {
 
 /** 搬运爬主循环：从开采爬/墓碑接货，攒够或该回家时回收卸货。 */
 Creep.prototype.carryDeposit = function (this: any): void {
-    if (global.isSaveCpu !== false && (Game.cpu ? Game.cpu.bucket : 10000) < 3500) return;
     const task = this.headTask();
     // ⚠️ 旗子没了就**无论在哪都直接回家**：原来只在「已到目标房」那支里查旗，
     // 在途的爬会一直朝已经没有任务的目标房赶，到了才发现没活干、站着老死。
@@ -247,10 +260,14 @@ Creep.prototype.carryDeposit = function (this: any): void {
         flag.memory.harvesters = flag.memory.harvesters || [];
         const deposit: any = Game.getObjectById(task.id);
         if (deposit) flag.memory.lastCooldown = deposit.lastCooldown;
-        // 开采爬全走了之后给最后一只搬运爬一个有界收货窗口
+        // 开采爬全走了之后给最后一只搬运爬一个有界收货窗口（含到达采集上限或 deposit 衰减后）
         if (flag.memory.harvesters.length) flag.memory.waitTime = 0;
         else if (!deposit || !canHarvestDeposit(flag.memory)) flag.memory.waitTime = (flag.memory.waitTime || 0) + 1;
-        if (this.ticksToLive < (flag.memory.pathTime || 600) * 1.2 || this.storeFull() || flag.memory.waitTime > 100) {
+        // concatDeposit 减掉了 30 tick 并记录最快采集爬的用时；
+        // 这里补回该偏移，并留出赶回仓库卸货的时间。
+        const trip = flag.memory.pathTime;
+        const returnAt = trip ? Math.max(Math.ceil(trip * 1.2), trip + 50) : 720;
+        if (this.ticksToLive <= returnAt || this.storeFull() || flag.memory.waitTime > 100) {
             flag.memory.carriers = flag.memory.carriers || [];
             // 「把自己摘掉」：原写法 `if (!contains) without` 恒为空操作
             flag.memory.carriers = flag.memory.carriers.without(this.id);
@@ -395,7 +412,7 @@ const pro: any = {
     },
 
     /** 观察到的 deposit 建立/更新对应旗（避免去 AVOID_ROOMS）。 */
-    createOrUpdateDepositMission(targetRoomName: string, depositData: any): void {
+    createOrUpdateDepositMission(targetRoomName: string, depositData: any): any {
         if (AVOID_ROOMS.indexOf(targetRoomName) !== -1) return;
         // 用户 2026-12-09：小一体机还活着 → 不建任务；且放弃过的房间在本次 deposit
         // 消失前不再重建（否则它回家补能/短暂离开时又派一批采集爬去送）。
@@ -403,17 +420,24 @@ const pro: any = {
         const abandon = Memory.depositAbandon && Memory.depositAbandon[targetRoomName];
         if (abandon > Game.time) return;
         const spawnRoomName = StationObserver.getClosedMyRoomName(targetRoomName);
-        if (!spawnRoomName) return;
+        if (!spawnRoomName || Memory.rooms?.[spawnRoomName]?.pauseDeposit) return;
         const flagName = "deposit_" + spawnRoomName + "_" + targetRoomName + "_" + depositData.x + "_" + depositData.y;
         const existing = Game.flags[flagName];
         // observer 可以退役一个已有任务，但绝不重建已经关掉的任务（含恰好等于上限）
         if (!existing && !canHarvestDeposit(depositData)) return;
-        if (!Memory.flags[flagName]) Memory.flags[flagName] = {};
-        const flagMemory = Memory.flags[flagName];
-        Object.assign(flagMemory, depositData, { flagName, roomName: targetRoomName });
-        if (!existing) {
-            new RoomPosition(depositData.x, depositData.y, targetRoomName).createFlag(flagName);
-        }
+        const data = {...depositData, flagName, roomName: targetRoomName};
+        const create = (): boolean => {
+            if (!existing) {
+                const result = new RoomPosition(data.x, data.y, targetRoomName).createFlag(flagName);
+                if (typeof result === "number" && result < 0 && !Game.flags[flagName]) return false;
+                if (!Game.flags[flagName]) data.depositCreatedAt = Game.time;
+            }
+            Object.assign(Memory.flags[flagName] ||= {}, data);
+            return true;
+        };
+        if (!existing && global.ResourceDispatch)
+            return ResourceDispatch.offer("deposit", flagName, spawnRoomName, data, create);
+        return create();
     },
 
     /** 派开采爬（22W/6C/22M，可选 1 级采集+容量强化）。 */
@@ -445,8 +469,8 @@ const pro: any = {
         if (game._depositCleanFlag) return;
         game._depositCleanFlag = true;
         ManagerFlags.getFlagsByPrefix("deposit").forEach((flag: any) => {
-            const home = Game.rooms[flag.getRoomName()];
-            if (!home || !home.my) return flag.remove();
+            const home: any = Game.rooms[flag.getRoomName()];
+            if (!home || !home.my || home.memory?.pauseDeposit) return flag.remove();
             // 用户 2026-12-09：小一体机（远程+奶、带强化）还活着 → 放弃该 deposit：
             // 不采集、不防守，撤旗并把在岗/在途爬全部送回家。
             const target = Game.rooms[(flag.memory && flag.memory.roomName) || (flag.pos && flag.pos.roomName)];
@@ -563,8 +587,7 @@ const pro: any = {
     /** 每房每 3 tick 的 deposit 派兵 pass。 */
     exec(room: any): void {
         pro.cleanFlag();
-        // 低桶只推迟派兵（已在岗的爬照常干）；结束/空闲的旗上面已处理
-        if (global.isSaveCpu !== false && (Game.cpu ? Game.cpu.bucket : 10000) < 5000) return;
+        if (room.memory?.pauseDeposit) return;
         if (global.taskDispatchThrottle !== false && (Game.time + room.hashCode()) % 3 !== 0) return;
         ManagerFlags.getFlagsByPrefixAndRoom("deposit", room.name).forEach((flag: any) => {
             flag.memory.flagName = flag.name;

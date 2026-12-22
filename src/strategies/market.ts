@@ -83,6 +83,16 @@ function activeMarketTerminal(room: any): boolean {
     return room.my && room.terminal?.my && room.terminal.isActive();
 }
 
+/**
+ * Terminal Node 连通性（2026-12-16 游戏更新）：非相邻房的 market.deal 需要活跃
+ * 节点链，断链订单 deal 会返回 ERR_NO_PATH。选单时先剔除不可达订单，避免
+ * 最便宜/出价最高的断链订单一直挡在前面。旧引擎/测试环境没有该 API 时视为连通。
+ */
+function marketTerminalLinked(roomName: any, otherRoomName: any): boolean {
+    return typeof Utils === "undefined" || !Utils.terminalLinked
+        ? true : Utils.terminalLinked(roomName, otherRoomName);
+}
+
 /** 矿物每房保留量（默认 2 万；用户 2026-11-07：超出的 mineral 直接挂卖）。 */
 function mineralSellReserve(): number {
     return Number(Memory.marketSettings?.mineralKeep) || 20000;
@@ -245,6 +255,84 @@ const pro: any = {
         return rooms.reduce((all: any, room: any) => pro.addStore(all, pro.getStorageTerminalRes(room)), {});
     },
 
+    // 链条成本要计入「中间产物也可直接卖掉」的机会成本：
+    // 每个节点取两者中更贵者，绝不相加。
+    chainCost(key: string, cycles = 1): any {
+        const prices = StrategyMarketPrice;
+        const energy = prices.getResTypeHistory(RESOURCE_ENERGY);
+        const ops = prices.getResTypeHistory(RESOURCE_OPS);
+        if (!(energy > 0 && ops > 0 && cycles >= 1)) return;
+        const memo = new Map<any, any>();
+        function input(k: string): number {
+            if (memo.has(k)) return memo.get(k);
+            memo.set(k, Infinity);
+            let value = prices.getResTypeHistory(k) || 0;
+            if ((COMMODITIES as any)[k]?.level || global.LEVEL0_DEPOSITS?.includes(k)) {
+                for (const o of pro.getAllOrdersCacheList(k, ORDER_BUY))
+                    if (o.amount > 0 && o.price > 0 && isTerminalMarketOrder(o)
+                        && !Game.market.orders[o.id] && !Game.rooms[o.roomName]?.my) value = Math.max(value, o.price);
+            }
+            if ((COMMODITIES as any)[k] && !BASE_TERMINAL_SET.has(k)) {
+                const r: any = (COMMODITIES as any)[k];
+                value = Math.max(value, make(r, Math.max(1, Math.floor(1000 / r.cooldown))));
+            }
+            memo.set(k, value > 0 ? value : Infinity);
+            return memo.get(k);
+        }
+        function make(r: any, n: number): number {
+            let sum = r.level ? 100 * ops / n : 0;
+            for (const [k, amount] of Object.entries(r.components) as [string, number][]) {
+                // 每个外购中间产物保守预留一次进口跳的运费。
+                sum += amount * (input(k) + (k !== RESOURCE_ENERGY && (COMMODITIES as any)[k] && !BASE_TERMINAL_SET.has(k) ? energy : 0));
+            }
+            return sum / r.amount;
+        }
+        return make((COMMODITIES as any)[key], cycles);
+    },
+    // 按可成交的买单（而非最低卖价）给一批货估值；
+    // 缺价原料不能算免费，也不计入自家订单。
+    factoryQuote(room: any, key: string, cycles = 1): any {
+        const recipe: any = (COMMODITIES as any)[key];
+        const prices = global.StrategyMarketPrice;
+        if (!(cycles >= 1) || !Number.isFinite(cycles)) return;
+        if (!recipe?.level || !prices?.calculateAllCommoditiesProfit || !Game.market?.getAllOrders) return;
+        const info = prices.calculateAllCommoditiesProfit().commodities[key];
+        const energy = prices.getResTypeHistory(RESOURCE_ENERGY);
+        const ops = prices.getResTypeHistory(RESOURCE_OPS);
+        if (!(info?.totalCost > 0 && info.marketPrice > 0 && energy > 0 && ops > 0)) return;
+        if (Object.values(info.componentDetails || {}).some((part: any) => !(part.price > 0))) return;
+        const bid = (k: string): any[] => pro.getAllOrdersCacheList(k, ORDER_BUY).filter((o: any) => o.amount > 0 && o.price > 0
+            && isTerminalMarketOrder(o) && !Game.market.orders[o.id] && !Game.rooms[o.roomName]?.my
+            && marketTerminalLinked(room.name, o.roomName));
+        let cost = 100 * ops / cycles;
+        for (const [k, n] of Object.entries(recipe.components) as [string, number][]) {
+            let value = prices.getResTypeHistory(k);
+            if ((COMMODITIES as any)[k]?.level)
+                for (const o of bid(k)) value = Math.max(value || 0, o.price);
+            if (!(value > 0)) return;
+            // 每个外购部件最多计 1 单位能量的运费。
+            cost += n * (value + (k === RESOURCE_ENERGY ? 0 : energy));
+        }
+        cost = Math.max(cost / recipe.amount, info.totalCost);
+        if (Game.shard.name === "shard2" && recipe.level >= 3) {
+            cost = Math.max(cost, pro.chainCost(key, cycles));
+            if (!Number.isFinite(cost)) return;
+        }
+        const margin = Math.max(15, Number(Memory.marketSettings?.commodityMinMargin) || 15);
+        const floor = cost * (1 + margin / 100);
+        let net = 0;
+        let depth = 0;
+        for (const o of bid(key)) {
+            const amount = Math.min(o.amount, recipe.amount * cycles);
+            const unit = o.price - Game.market.calcTransactionCost(amount, room.name, o.roomName) * energy / amount;
+            if (unit > net) { net = unit; depth = o.amount; }
+        }
+        // 个别量小但异常高的买单不足以成为囤货理由。
+        const conservative = Math.min(net, info.marketPrice);
+        return { floor, net, depth, cost, profit: conservative - cost,
+            viable: conservative >= floor && depth >= recipe.amount };
+    },
+
     /** 建议售价表（最佳商品价 + ON_SALE 强制价），带 MARKET_SELL_PRICE_TTL 缓存。 */
     getOnSellPrice(): any {
         if (Game.time - sellPriceCache.updateTime < MARKET_SELL_PRICE_TTL) return sellPriceCache.prices;
@@ -302,7 +390,8 @@ const pro: any = {
     getAllOrdersCacheList(resourceType: any, type: any): any[] {
         const key = type + ":" + resourceType;
         const cached = orderCache[key];
-        if (cached && Game.time - cached.time < MARKET_ORDER_TTL) return cached.orders;
+        const ttl = Game.shard.name === "shard2" && type === ORDER_BUY && (COMMODITIES as any)[resourceType]?.level >= 3 ? 10 : MARKET_ORDER_TTL;
+        if (cached && Game.time - cached.time < ttl) return cached.orders;
         const orders: any[] = Game.market.getAllOrders({ type, resourceType }) || [];
         orderCache[key] = { time: Game.time, orders };
         return orders;
@@ -538,6 +627,7 @@ const pro: any = {
         const energyPrice = StrategyMarketPrice.getResTypeHistory(RESOURCE_ENERGY);
         for (const order of sellList) {
             if (market.dealed[order.id]) continue;
+            if (!marketTerminalLinked(room.name, order.roomName)) continue;
             const energyNeed = market.calcTransactionCost(order.amount, room.name, order.roomName);
             const totalPrice = energyNeed * energyPrice + order.amount * order.price;
             const price = totalPrice / order.amount;
@@ -637,9 +727,19 @@ const pro: any = {
         const energyOrderRooms = new Set<any>(_.values(ownOrders)
             .filter((o: any) => o.remainingAmount > 0 && o.resourceType === RESOURCE_ENERGY && o.type === ORDER_BUY)
             .map((o: any) => o.roomName));
+        const fortressEnergyTarget = (room: any): number => {
+            const stFree = room.storage?.store?.getFreeCapacity?.();
+            const tmFree = room.terminal?.store?.getFreeCapacity?.();
+            const curE = StationCarry.roomMassStoreCnt(room, RESOURCE_ENERGY);
+            if (stFree == null && tmFree == null) return 900000;
+            const totalFree = (stFree ?? 0) + (tmFree ?? 0);
+            return Math.max(300000, Math.min(1150000, curE + Math.max(0, totalFree - 100000)));
+        };
         const rooms: any[] = ManagerRooms.getNormalRoom().filter((e: any) => e.my && e.terminal?.my && e.terminal.isActive()
             && ((e.level < 8 && e.controller && e.controller.progress < e.controller.progressTotal)
                 || StationCarry.roomMassStoreCnt(e, RESOURCE_ENERGY) < 50000
+                || (e.memory?.meleeDefense?.enabled === true && Game.market.credits >= 50000000
+                    && StationCarry.roomMassStoreCnt(e, RESOURCE_ENERGY) < fortressEnergyTarget(e))
                 || energyOrderRooms.has(e.name)));
         if (!rooms.length) return;
         // getAllOrders 也包含我们自己的单；比自家单高 5% 会在每次缓存刷新时自我抬价。
@@ -649,16 +749,53 @@ const pro: any = {
         const avg = StrategyMarketPrice.getResTypeHistory(RESOURCE_ENERGY);
         // 挂单价要有竞争力才有人卖：跟到最高买价×1.05 或最低卖价×1.02，取较高者，
         // 再与历史均价取大（信用点 83.8B 远超门槛，能量才是升级瓶颈）。
-        const sellLow = StrategyMarket.getAllOrdersCacheList(RESOURCE_ENERGY, ORDER_SELL)
-            .reduce((min: number, o: any) => isExternalQuote(o) ? Math.min(min, o.price) : min, Infinity);
+        const sellOrders: any[] = StrategyMarket.getAllOrdersCacheList(RESOURCE_ENERGY, ORDER_SELL)
+            .filter(isExternalQuote);
+        const sellLow = sellOrders.reduce((min: number, o: any) => Math.min(min, o.price), Infinity);
         const desiredPrice = Math.max(
             Math.max(maxBuy * 1.05, isFinite(sellLow) ? sellLow * 1.02 : 0),
             avg);
+        // **RCL<8 升级中房间 target = 120k**（用户 11-05：能量不要买太多，容器都满了；
+        // 减少量，确保正常运营）。启用了 meleeDefense 的要塞房（如断链后刚恢复终端节点
+        // 的 W31N51）且信用点充裕（≥50M）时按 storage+terminal 剩余容量尽量囤满（预留 100k
+        // 给 boost/矿物/终端周转，上限 1.15M），并直接吃进大额连通卖单（单笔最多 100k）。
         rooms.forEach((room: any) => {
+            const isFortress = room.memory?.meleeDefense?.enabled === true;
             const activelyUpgrading = room.level < 8 && room.controller
                 && room.controller.progress < room.controller.progressTotal;
-            const target = activelyUpgrading ? 120000 : (room.name === HIGH_ENERGY_UPGRADE_ROOM && room.level < 8 ? 800000 : 100000);
-            const energyCnt = StationCarry.roomMassStoreCnt(room, RESOURCE_ENERGY);
+            const target = (isFortress && Game.market.credits >= 50000000) ? fortressEnergyTarget(room)
+                : (activelyUpgrading ? 120000 : (room.name === HIGH_ENERGY_UPGRADE_ROOM && room.level < 8 ? 800000 : 100000));
+            let energyCnt = StationCarry.roomMassStoreCnt(room, RESOURCE_ENERGY);
+            // 终端节点连通且 terminal 有付运费底火时，直接 deal 价格合理的卖单加速恢复。
+            if ((isFortress || energyCnt < 50000) && Game.market.credits >= 50000000
+                && !room.terminal.cooldown && (room.terminal.store?.[RESOURCE_ENERGY] || 0) >= 1000
+                && energyCnt < target) {
+                const maxDealPrice = Math.max((avg || 0) * 1.35, 100);
+                const freeCap = room.terminal.store?.getFreeCapacity?.() ?? 0;
+                const maxDealAmt = isFortress ? 100000 : 25000;
+                const reachable: any[] = sellOrders
+                    .filter((o: any) => o.amount >= 1000 && isTerminalMarketOrder(o)
+                        && o.price <= maxDealPrice && marketTerminalLinked(room.name, o.roomName))
+                    .sort((a: any, b: any) => a.price - b.price);
+                if (freeCap >= 1000 && reachable.length) {
+                    const tmE = room.terminal.store?.[RESOURCE_ENERGY] || 0;
+                    for (const o of reachable.slice(0, 10)) {
+                        let amt = Math.min(o.amount, target - energyCnt, Math.floor(freeCap * 0.9), maxDealAmt);
+                        const cost = Game.market.calcTransactionCost ? Game.market.calcTransactionCost(amt, room.name, o.roomName) : 0;
+                        if (cost > 0 && cost >= amt) continue;
+                        if (cost > tmE && cost > 0) amt = Math.floor(amt * tmE / cost * 0.95);
+                        if (amt >= 1000) {
+                            const code = Game.market.deal(o.id, amt, room.name);
+                            if (code === OK) {
+                                const actualCost = Game.market.calcTransactionCost
+                                    ? Game.market.calcTransactionCost(amt, room.name, o.roomName) : 0;
+                                energyCnt += Math.max(0, amt - actualCost);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
             const orders = _.values(ownOrders).filter((e: any) => e.remainingAmount > 0
                 && e.resourceType === RESOURCE_ENERGY && e.type === ORDER_BUY && e.roomName === room.name);
             // 同房间只保留一个 energy buy 单；历史遗留/重复单会互相干扰计价。
@@ -873,6 +1010,7 @@ const pro: any = {
         const energyPrice = StrategyMarketPrice.getResTypeHistory(RESOURCE_ENERGY);
         for (const order of sellList) {
             if (market.dealed[order.id]) continue;
+            if (!marketTerminalLinked(room.name, order.roomName)) continue;
             const energyNeed = market.calcTransactionCost(order.amount, room.name, order.roomName);
             const totalPrice = energyNeed * energyPrice + order.amount * order.price;
             const price = totalPrice / order.amount;
@@ -1337,7 +1475,8 @@ const pro: any = {
      * 节流：doCommodityDeal 每房约 100 tick 一次、能量挂单 280 tick、买入 100 tick
      * （bucket 低时再由 shouldRunMarketRoom 压一层）。
      */
-    exec(room: any): void {
+    exec(room: any, salesOnly = false): void {
+        if (global.StrategyResourceBalance?.exitFlag?.(room)) return;
         // main.js 已按批（shouldRun(10)+batch）调度；只有 shard3 再加一层 bucket 节流。
         if (!pro.shouldRunMarketRoom()) return;
 
@@ -1350,10 +1489,9 @@ const pro: any = {
         if (!market._dealedOrder) market._dealedOrder = {}; // 如果已经交易过了
         const dealed: any = market._dealedOrder;
 
-        // 卖东西 - 只卖最佳商品。deal 扫描是 CPU 大头（遍历市场买单 + 交易成本计算），
-        // 价格缓存 1000 tick 刷新一次，deal 检查也按房间错开节流到约 100 tick 一次。
+        // shard2 有高阶商品时每 10 tick 检查一次，其他交易仍按房间轮转。
         // 注意：此节流只包住商品 deal 段，后面的能量/矿物挂单与买入不受影响。
-        const doCommodityDeal = marketSlowPass(room);
+        const doCommodityDeal = !room.terminal._send && !room.terminal.cooldown && (Game.shard.name === "shard2" || marketSlowPass(room));
         const sellPrice = pro.getOnSellPrice();
         const bestCommodities = sellPriceCache.bestCommodities || {};
         const energyPrice = StrategyMarketPrice.getResTypeHistory(RESOURCE_ENERGY);
@@ -1377,12 +1515,16 @@ const pro: any = {
         for (const item of sortedCommodities) {
             if (!doCommodityDeal) break;
             const resType = item.resType;
-            const available = room.terminal.store[resType] || 0;
-            // L5 商品的买单量通常只有 1~18 个（单价几千万），用 100 的下限会让
-            // organism/machine/device/essence 永远吃不到单（实测 0 成交）；
-            // L0~L4 仍保留 100 的下限，避免低价商品被拆成碎片交易。
+            let available = room.terminal.store[resType] || 0;
+            // L5 商品的买单量通常只有 1~18 个（单价几千万），用 100 个的最小成交量
+            // 会让 organism / machine / device / essence 永远吃不到单（实测 0 成交）。
+            // L3/L4 先给下游留料，剩余的允许匹配小额高价买单。
             const commodityLevel = ((COMMODITIES as any)[resType] && (COMMODITIES as any)[resType].level) || 0;
-            const minDeal = commodityLevel >= 5 ? 1 : MARKET_MIN_COMMODITY_DEAL;
+            const minDeal = commodityLevel >= 3 ? 1 : MARKET_MIN_COMMODITY_DEAL;
+            if (commodityLevel === 3 || commodityLevel === 4) {
+                // 卖中间产物前先预留两个下游批次。
+                available -= 2 * (global.FACTORY_RES_MAX_NEED?.[resType] || 0);
+            }
             if (available < minDeal) continue;
 
             let maxPrice = sellPrice[resType];
@@ -1391,6 +1533,11 @@ const pro: any = {
             // 容忍系数从 0.96 提到 1.0：买单价必须 ≥ 近日日高，宁可压库存也不贱卖。
             // 历史缺失时退回「均价×(1+dealPremium)」的旧底线。
             const historyAvg = StrategyMarketPrice.getResTypeHistory(resType);
+            if (commodityLevel >= 3) {
+                const quote = pro.factoryQuote(room, resType);
+                if (!quote || !(historyAvg > 0) || !quote.depth) continue;
+                maxPrice = Math.max(maxPrice, quote.floor, historyAvg);
+            }
             const dealPremium = Number(Memory.marketSettings && Memory.marketSettings.dealPremium || 0.1);
             let dailyHigh = 0;
             let dailyTolerance = 0;
@@ -1404,6 +1551,14 @@ const pro: any = {
             } else if (historyAvg > 0) {
                 maxPrice = Math.max(maxPrice, historyAvg * (1 + dealPremium));
             }
+            if (commodityLevel >= 3 && Game.shard.name === "shard2") {
+                // 保留日高门槛；再用近几日的软高点兜底，
+                // 避免单日低成交量把底价拉回去。
+                const days: number[] = (StrategyMarketPrice.getHistory?.(resType) || [])
+                    .filter((d: any) => d.volume > 0 && d.avgPrice > 0 && d.stddevPrice <= d.avgPrice)
+                    .slice(-7).map((d: any) => d.avgPrice).sort((a: number, b: number) => a - b);
+                if (days.length >= 4) maxPrice = Math.max(maxPrice, days[Math.floor((days.length - 1) * 0.75)]);
+            }
             if (commodityLevel >= 3) {
                 Memory.diagSell = {
                     t: Game.time, r: resType, hi: Math.round(dailyHigh),
@@ -1416,10 +1571,11 @@ const pro: any = {
 
             // 寻找最佳购买订单
             for (const order of buyList) {
-                if (!order.amount || !order.roomName || Game.market.orders[order.id]) continue;
+                if (!(order.amount > 0) || !isTerminalMarketOrder(order) || Game.market.orders[order.id] || Game.rooms[order.roomName]?.my
+                    || !marketTerminalLinked(room.name, order.roomName)) continue;
                 const amount = Math.min(order.amount, available, MARKET_MAX_COMMODITY_DEAL);
                 if (amount < minDeal) continue;
-                const energyNeed = txCost(amount, order.roomName);
+                const energyNeed = Game.market.calcTransactionCost(amount, room.name, order.roomName);
                 const totalPrice = -energyNeed * energyPrice + amount * order.price;
                 const price = totalPrice / amount;
 
@@ -1430,24 +1586,42 @@ const pro: any = {
             }
 
             // 如果找到合适的订单且价格可接受
+            if (Game.shard.name === "shard2" && commodityLevel >= 3) {
+                const watch = Memory.commodityWatch ||= {};
+                const previous = watch[resType];
+                const top = buyList.filter((o: any) => o.amount > 0 && isTerminalMarketOrder(o) && !Game.market.orders[o.id]
+                    && !Game.rooms[o.roomName]?.my && marketTerminalLinked(room.name, o.roomName)).sort((a: any, b: any) => b.price - a.price)[0];
+                watch[resType] = { tick: Game.time, room: room.name, floor: Math.ceil(maxPrice),
+                    bid: top?.price, depth: top?.amount, buyer: top?.roomName, id: top?.id, lastDeal: previous?.lastDeal,
+                    changed: previous?.id !== top?.id || previous?.bid !== top?.price ? Game.time : previous?.changed };
+            }
             if (maxOrder && bestPrice >= maxPrice) {
                 let sellAmount = Math.min(
                     maxOrder.amount,
-                    room.terminal.store[resType],
+                    available,
                     MARKET_MAX_COMMODITY_DEAL
                 );
+                if (commodityLevel >= 3) {
+                    const live: any = Game.market.getOrderById(maxOrder.id);
+                    if (!live || live.type !== ORDER_BUY || live.resourceType !== resType || live.roomName !== maxOrder.roomName
+                        || Game.market.orders[live.id] || !(live.price >= maxOrder.price) || !(live.amount >= minDeal)) continue;
+                    sellAmount = Math.min(sellAmount, live.amount);
+                }
                 let transactionEnergy = txCost(sellAmount, maxOrder.roomName);
                 const terminalEnergy = room.terminal.store[RESOURCE_ENERGY] || 0;
                 if (transactionEnergy > terminalEnergy && transactionEnergy > 0) {
                     sellAmount = Math.floor(sellAmount * terminalEnergy / transactionEnergy * 0.95);
                 }
                 if (sellAmount < minDeal) continue;
-                transactionEnergy = txCost(sellAmount, maxOrder.roomName);
+                transactionEnergy = Game.market.calcTransactionCost(sellAmount, room.name, maxOrder.roomName);
+                if (transactionEnergy > terminalEnergy || commodityLevel >= 3 && terminalEnergy - transactionEnergy < 2000) continue;
                 bestPrice = (maxOrder.price * sellAmount - transactionEnergy * energyPrice) / sellAmount;
                 if (bestPrice < maxPrice) continue;
 
                 const code = Game.market.deal(maxOrder.id, sellAmount, room.name);
                 if (code === OK) {
+                    if (Game.shard.name === "shard2" && Memory.commodityWatch?.[resType])
+                        Memory.commodityWatch[resType].lastDeal = { tick: Game.time, net: bestPrice, amount: sellAmount, room: maxOrder.roomName };
                     if (commodityLevel >= 5) {
                         Memory.diagSell.ok = true;
                         Memory.diagSell.amt = sellAmount;
@@ -1464,7 +1638,8 @@ const pro: any = {
             }
         }
 
-        // sell energy or battery
+        if (salesOnly) return;
+        // 卖能量或电池
         // 原来的 `Game.time % 290 == 0` 只落在 exec 的第 1 个 batch 上，实际每个房间要
         // 4*290 tick 才轮一次；改用 marketSlowPass(280) 后每房稳定 280 tick 一次，
         // 并按 hash 分散到 7 个相位。
@@ -1487,6 +1662,7 @@ const pro: any = {
                     let minOrder: any;
                     for (const order of sellList) {
                         if (dealed[order.id]) continue;
+                        if (!marketTerminalLinked(room.name, order.roomName)) continue;
                         const energyNeed = txCost(order.amount, order.roomName);
                         const totalPrice = energyNeed * energyPrice + order.amount * order.price;
                         const price = totalPrice / order.amount;
@@ -1521,7 +1697,7 @@ pro.getBestCommoditiesToSell = function (showDetail: any = false): any {
     const bestCommodities: any = {};
 
     const minimumMargin = Number(Memory.marketSettings && Memory.marketSettings.commodityMinMargin || 15);
-    // 按系列选出利润率最高的两种高级商品
+    // 按系列筛选有利润的高级商品
     for (const seriesName in seriesMap) {
         const series: any = seriesMap[seriesName];
         const seriesItems: any[] = [];
@@ -1545,12 +1721,14 @@ pro.getBestCommoditiesToSell = function (showDetail: any = false): any {
         // 按利润率降序排序
         seriesItems.sort((a: any, b: any) => b.profitMargin - a.profitMargin);
 
-        // 取前两种（如果有利润的话）。可用 Memory.marketSettings.minSellCommodityLevel 调（默认 3）。
+        // shard2 覆盖该系列全部三个高阶产品，其他分片保留前两种。
+        // 可用 Memory.marketSettings.minSellCommodityLevel 调（默认 3）。
         const minLevel = Number(Memory.marketSettings && Memory.marketSettings.minSellCommodityLevel || 3);
-        const topTwo = seriesItems.filter((item: any) => item.level >= minLevel && item.profit > 0 && item.profitMargin >= minimumMargin).slice(0, 2);
+        const selected = seriesItems.filter((item: any) => item.level >= minLevel && item.profit > 0
+            && item.profitMargin >= minimumMargin).slice(0, Game.shard.name === "shard2" ? 3 : 2);
 
         // 添加到最佳商品列表
-        topTwo.forEach((item: any) => {
+        selected.forEach((item: any) => {
             bestCommodities[item.resType] = {
                 price: item.minimumSellPrice,
                 profitMargin: item.profitMargin,

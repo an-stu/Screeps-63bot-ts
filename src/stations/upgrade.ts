@@ -1,7 +1,8 @@
 /**
  * 升级站（原 modules/station_upgrade.js，global.StationUpgrade）。
  *
- * 职责：upgrader 的补员与站位、控制器签名、link/container 取能、降级保护。
+ * 职责：upgrader 的补员与站位、控制器签名、link/container 取能、降级保护，
+ * 以及升级通道/交付格维护与卸强化交接。模块挂载 global.StationUpgrade，并导出 stationUpgrade。
  */
 
 /** GCL 升级目标上限。 */
@@ -12,6 +13,8 @@ const MAX_GCL = 150;
  * 从 spawn 走到控制器 + 落位选格。
  */
 const UPGRADER_REPLACE_PRESPAWN = 50;
+/** RCL<8 硬上限：升级爬超过 4 只只会挤占 link/容器，多余转 worker 修建筑。 */
+const MAX_UPGRADERS_LOW_RCL = 4;
 const CONTROLLER_SIGN_VERSION = 2;
 /** 低库存时只有控制器进入该降级余量内才允许继续孵 upgrader。 */
 const UPGRADER_LOW_STOCK_DOWNGRADE_TICKS = 5000;
@@ -43,18 +46,9 @@ const CONTROLLER_SIGNS = [
     "The moon was a ghostly galleon.",
 ];
 
-/** 升级站对外接口（第 2 部分补全 getUpgradePosition/exec/update）。 */
+/** 升级站接口对象；其余方法在文件下方分块挂载。 */
 const pro: any = {
     stationName: "stationUpgrade",
-    /** 交通格（避开升级站位），第 2 部分补全。 */
-    getTransitTiles(room: any): any {
-        return room.memory && room.memory[pro.stationName] ? room.memory[pro.stationName].transitTiles : undefined;
-    },
-    /** 选升级站位（第 2 部分补全）。 */
-    getUpgradePosition(creep: any, obj: any): RoomPosition | undefined {
-        void creep; void obj;
-        return undefined;
-    },
 };
 
 /** 字符串哈希（与 Utils.hashCode 不同的 31 进制版本，用于选签名）。 */
@@ -89,9 +83,6 @@ function isWalkableUpgradePosition(position: any, controller: any): boolean {
         structure.structureType === STRUCTURE_CONTROLLER
         || ((OBSTACLE_OBJECT_TYPES as unknown as string[]).includes(structure.structureType) && structure.structureType !== STRUCTURE_RAMPART));
 }
-
-/** 本升级站的跨站引用占位（第 2 部分挂到 global）。 */
-export type UpgradeApi = typeof pro;
 
 /** 该 creep 当前任务是不是“升级这个 controller”。 */
 function isControllerUpgradeTask(creep: any, controller: any): boolean {
@@ -233,6 +224,11 @@ Creep.prototype.upgrade = function (this: any): void {
 Creep.prototype.upgradeKeeper = function (this: any): void {
     const obj: any = this.lastTaskObj();
     const mainRoom = this.mainRoom();
+    if (global.StationDefense?.conserving?.(mainRoom) && mainRoom.controller.ticksToDowngrade > 160000) {
+        this.popTask().addTask(UtilsTask.taskData("recycleCreep"));
+        if (this.store[RESOURCE_ENERGY]) this.fillAllMainRoomStorage();
+        return;
+    }
     const ms = mainRoom.memory[pro.stationName];
     // 记忆被清/房间易主瞬间 ms 为 undefined：裸取 ms["link"] 抛 TypeError
     // 让整只 upgrader 每 tick 中断。无记忆时只做升级本体。
@@ -289,7 +285,7 @@ Creep.prototype.upgradeKeeper = function (this: any): void {
         && pro.waitOffUpgradeSupply(this, obj, upgradePosition, container, link)) return;
 
     if (this.store[RESOURCE_ENERGY] > 0) {
-        // 存储 <1w 不再阻止升级：总能量闸门已由 main 的 shouldRunCreep(30k/60k) 控制
+        // 存储 <1w 不再阻止升级：总能量闸门已取消（见 main.ts shouldRunCreep）
         const code = this.upgradeController(obj);
         if (code === ERR_NOT_IN_RANGE && (global.taskDispatchThrottle === false || this.ticksToLive % 3 === 0)) {
             if (upgradePosition) this.moveTo(upgradePosition, { range: 0, reusePath: 20 });
@@ -917,8 +913,26 @@ Object.assign(pro, {
         return stock < floor && !(downgrade !== undefined && downgrade < UPGRADER_LOW_STOCK_DOWNGRADE_TICKS);
     },
 
+    demoteExcessUpgraders(room: any): number {
+        if (!room || room.level >= 8 || typeof room.creeps !== "function") return 0;
+        const list = room.creeps("upgrader", false).filter((c: any) => c && !c.spawning && c.memory);
+        if (list.length <= MAX_UPGRADERS_LOW_RCL) return 0;
+        list.sort((a: any, b: any) => (b.ticksToLive || 0) - (a.ticksToLive || 0));
+        let demoted = 0;
+        for (const creep of list.slice(MAX_UPGRADERS_LOW_RCL)) {
+            if (creep.memory.role !== "upgrader") continue;
+            creep.memory.role = "worker";
+            creep.memory.tasks = [];
+            delete creep.memory.upgradeWaitTile;
+            delete creep.memory.needUnboost;
+            demoted++;
+        }
+        return demoted;
+    },
+
     /** upgrader 补员总闸门（含 RCL8 与 RCL<8 两套公式）。 */
     spawnUpgrader(room: any): void {
+        if (global.StationDefense?.conserving?.(room) && room.controller.ticksToDowngrade > 156000) return;
         // 用户 2026-12-04：房间到达 RCL8 后删除「upgrader 个数旗」（RCL8 不再按个数
         // 控制升级爬，只按降级计时/GCL 补一只）。放在所有早退之前，穷房/无容器时也能清掉。
         if (room.level >= 8 && typeof room.flags === "function") {
@@ -932,6 +946,8 @@ Object.assign(pro, {
         pro.rescueIdleUpgraders(room);
         if (!sm) return; // 等 stationUpgrade.update 建好站点，再派升级爬。
         if (!sm.creeps) sm.creeps = [];
+        pro.demoteExcessUpgraders(room);
+        if (room.level < 8 && room.creeps("upgrader", false).length >= MAX_UPGRADERS_LOW_RCL) return;
         // 容器被拆/退化时，只要升级 link 还在，upgradeKeeper 仍能取能量升级；
         // 只有 container 和 link 都没了才放弃本 tick，等 stationUpgrade.update 重建。
         if (!Game.getObjectById(sm.container) && !Game.getObjectById(sm.link)) return;
@@ -953,11 +969,21 @@ Object.assign(pro, {
         const checkGCL = (): boolean => (Game.shard.name.startsWith("shard") || Game.gcl.level < MAX_GCL);
         // RCL<8 动态 upgrader 数量：storage 盈余每 3 万加一只（55k⇒2、100k⇒3、150k⇒4）；
         // RCL8 仍按 1M 的旧公式（行为不变）。
-        const upgradeDivisor = (room.level as number) < 8 ? 30000 : 1000000;
+        // 用户 2026-12-17：非满级房能量多 → 多 upgrade（把多余能量转成升级进度）。
+        // 原式固定每 3 万盈余 +1 只；storage 能量充足时收紧除数：
+        // ≥15 万 → 每 1.5 万 +1 只，≥8 万 → 每 2 万 +1 只，其余维持 3 万。
+        const storageEnergy = room.storage ? (room.storage.store[RESOURCE_ENERGY] || 0) : 0;
+        const upgradeDivisor = (room.level as number) < 8
+            ? (storageEnergy >= 150000 ? 15000 : storageEnergy >= 80000 ? 20000 : 30000)
+            : 1000000;
         const liveUpgraderCnt = pro.upgraderCoverageCount(room);
         // 特殊房：和平期至少 minUpgraderCount 只（武装入侵时 trySpawnUpgrader 已挡住）。
         const specialMin = global.StationDefense?.minUpgraderCount?.(room) || 0;
+        const specialMax = global.StationDefense?.maxUpgraderCount?.(room) || 0;
         if ((room.level as number) < 8 || !room.storage) {
+            if (specialMax > 0 && liveUpgraderCnt >= specialMax && room.controller.ticksToDowngrade >= 500) {
+                return;
+            }
             let minUpgraderCnt = 0;
             if (upgradeFlag) {
                 const split = upgradeFlag.getNameSplit();
@@ -980,9 +1006,11 @@ Object.assign(pro, {
         }
         // RCL8 只在降级计时器 < 80000 时补 1 只 —— 既不闲置在职者，也不为
         // 还很久才降级的控制器持续供养新爬（E41S23/E41S32 降到 51k 的教训）。
+        // 用户 2026-12-20：shard2 的 RCL8 房常驻 1 只 15W（贴合 RCL8 15 e/t 上限）持续升级刷 GCL；
+        // shard3 仍只在降级计时器 < 80000 时补 1 只。
         else if (checkGCL()
             && room.energyAvailable >= (room.controller.ticksToDowngrade < 5000 ? 2000 : 2500)
-            && room.controller.ticksToDowngrade < 80000
+            && (Game.shard?.name === "shard2" || room.controller.ticksToDowngrade < 80000)
             && (room.creeps("upgrader", false).length === 0 || Game.time - sm.spawnTime + unboostTime > 1500)) {
             spawn();
             if (upgradeFlag) upgradeFlag.remove();
@@ -999,8 +1027,9 @@ Object.assign(pro, {
         return [UtilsTask.task(room.controller, "upgradeKeeper", "registerStationUpgrade")];
     },
 
+    /** 生命周期占位（当前无额外逻辑）。 */
     exec(room: any): void {
-        void room.memory[pro.stationName];
+        void room;
     },
 
     /** refreshRoom：记录 controller/container/upgrade link。 */
@@ -1012,13 +1041,31 @@ Object.assign(pro, {
         const objs = room.memory[pro.stationName] || {};
         if (!room.controller) return;
         objs.creeps = objs.creeps || [];
-        const container: any = room.controller.pos.findInRange(FIND_STRUCTURES, 1, {
+        // 定期校验缓存建筑是否仍然存活有效，失效即清空并重新发现（修复重建后一直指向旧 ID 的问题）。
+        let cachedContainer: any = objs[STRUCTURE_CONTAINER] && Game.getObjectById(objs[STRUCTURE_CONTAINER]);
+        if (!cachedContainer || cachedContainer.structureType !== STRUCTURE_CONTAINER
+            || cachedContainer.room?.name !== room.name) {
+            delete objs[STRUCTURE_CONTAINER];
+            cachedContainer = null;
+        }
+        const container: any = cachedContainer || room.controller.pos.findInRange(FIND_STRUCTURES, 1, {
             filter: (e: any) => e.structureType === STRUCTURE_CONTAINER,
         }).head();
-        if (container && !Game.getObjectById(objs.container)) objs.container = container.id;
-        if (container) {
-            const link = room[STRUCTURE_LINK].filter((e: any) => container.pos.isNearTo(e)).head();
+        if (container) objs[STRUCTURE_CONTAINER] = container.id;
+        else delete objs[STRUCTURE_CONTAINER];
+
+        const allLinks: any[] = (room[STRUCTURE_LINK] || []).filter((e: any) => e && (!e.isActive || e.isActive()));
+        let cachedLink: any = objs[STRUCTURE_LINK] && Game.getObjectById(objs[STRUCTURE_LINK]);
+        if (!cachedLink || cachedLink.structureType !== STRUCTURE_LINK
+            || cachedLink.room?.name !== room.name || (cachedLink.isActive && !cachedLink.isActive())) {
+            delete objs[STRUCTURE_LINK];
+            cachedLink = null;
+        }
+        if (!cachedLink) {
+            const link = (container && allLinks.filter((e: any) => container.pos.isNearTo(e))[0])
+                || allLinks.filter((e: any) => room.controller.pos.inRangeTo(e, 3))[0];
             if (link) objs[STRUCTURE_LINK] = link.id;
+            else delete objs[STRUCTURE_LINK];
         }
         objs[STRUCTURE_CONTROLLER] = {
             id: room.controller.id,
@@ -1053,7 +1100,7 @@ Object.assign(pro, {
     },
 });
 
-// 更新版接口：把 name 常量也暴露出去，供外部 read-only 使用。
-(pro as any).MAX_GCL = MAX_GCL;
+// 暴露常量供外部只读使用（如 GCL 升级上限）。
+pro.MAX_GCL = MAX_GCL;
 
 global.StationUpgrade = pro;

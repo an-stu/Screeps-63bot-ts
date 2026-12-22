@@ -1,17 +1,7 @@
 /**
- * station_sources.js 的 pro 对象片段 4（原文件第 4159~5003 行）。
- *
- * 请求范围是 4300~5000，但 4300 行落在 `outerRetreatMove` 方法内部，按约定从该方法
- * 起点 4159 行开始；5000 行落在 `generatorReleaseAbleHarTask` 内部，按约定读到该方法
- * 结束 5003 行。本段共 31 个方法，全部是 `let pro = { ... }` 对象自身的属性与方法，
- * **没有**游离在 pro 之外的顶层 const/独立函数，也没有硬编码房间名字面量列表
- * （只在注释里出现 E48S29 这类实测房间），分片名判断本段不涉及。
- *
- * 依赖的模块级常量：sources.ts 里都已有定义，但 srcConst 常量表尚未导出下列 7 个 ——
- * OUTER_KEEPER_FLEE_RANGE、OUTER_INVADER_LIFE_FALLBACK、OUTER_INVADER_EXPIRE_MARGIN、
- * OUTER_ROAD_FAIL_TOLERANCE、OUTER_ROAD_KEEP_HITS、OUTER_ROAD_STUCK_FALLBACK、
- * OUTER_ROAD_STUCK_INVALIDATE。本文件按 `srcConst.常量名` 引用（未自行声明），
- * 整合时把它们补进 sources.ts 的 srcConst 即可。
+ * 原 modules/station_sources.js 的 pro 对象方法分片 4/7（共享 sourcesPro/srcConst）。
+ * 含外矿撤退移动、transit/沿路移动与路径失效处理、外矿路完成度与修路辅助、
+ * 外矿搬运取放与任务生成方法。
  */
 import { sourcesPro as pro, srcConst } from "./sources_shared";
 
@@ -188,18 +178,19 @@ export const sourceMethods4: any = {
         return -1;
     },
     /**
-     * 外矿路上的「下一房」缓存（Game 每 tick 重建，天然按 tick 失效）。
-     * 源文件写 `Game._outerNextRoomCache`，Game 类型没有索引签名，故按 any 访问。
+     * 外矿路上的「下一房」缓存：只缓存静态地图拓扑，Invader 与撤退指令每次实时检查。
+     * Game 类型没有索引签名，故按 any 访问。
      */
     outerNextRoomToward(fromRoom: any, toRoom: any) {
         if (!fromRoom || !toRoom || fromRoom === toRoom) return null;
-        const game: any = Game;
-        const cache = game._outerNextRoomCache || (game._outerNextRoomCache = {});
+        const cache = pro._outerHops || (pro._outerHops = new Map());
         const key = fromRoom + ">" + toRoom;
-        if (key in cache) return cache[key];
+        const hit = cache.get(key);
+        if (hit && Game.time < hit.until) return hit.next;
         const route = Game.map && Game.map.findRoute ? Game.map.findRoute(fromRoom, toRoom) : null;
         const next = route && route !== ERR_NO_PATH && route.length ? route[0].room : null;
-        cache[key] = next;
+        if (cache.size >= 256 && !hit) cache.delete(cache.keys().next().value);
+        cache.set(key, { next, until: Game.time + (next ? 50 : 1) });
         return next;
     },
     /** 战斗爬（防守/清怪）不拦：它们就是去处理敌人的。 */
@@ -460,17 +451,14 @@ export const sourceMethods4: any = {
     nearestOuterRoadSite(roadPath: any, pos: any) {
         const room = Game.rooms[pos.roomName];
         if (!room) return undefined;
-        const routeIndex: any = {};
-        roadPath.forEach((point: any, index: any) => {
-            if (point.roomName === pos.roomName) routeIndex[point.x + ":" + point.y] = index;
-        });
+        const routeIndex = pro.outerRoadRoomIndex(roadPath, pos.roomName)?.last;
+        if (!routeIndex) return;
         let best: any;
-        room.find(FIND_MY_CONSTRUCTION_SITES).forEach(site => {
+        room.find(FIND_MY_CONSTRUCTION_SITES).forEach((site: any) => {
             if (site.structureType !== STRUCTURE_ROAD) return;
             // 容器格不需要路（用户 2026-11-29）：残留的修路工地也不接活，让旧路自然衰减。
-            if (pro.outerRoadContainerTile(room, site.pos.x, site.pos.y)) return;
-            const index = routeIndex[site.pos.x + ":" + site.pos.y];
-            if (index === undefined) return;
+            const index = routeIndex.get(site.pos.x * 50 + site.pos.y);
+            if (index === undefined || pro.outerRoadContainerTile(room, site.pos.x, site.pos.y)) return;
             const range = pos.getRangeTo(site);
             if (!best || range < best.range || (range === best.range && index < best.index)) {
                 best = {site, index, range};
@@ -605,6 +593,82 @@ export const sourceMethods4: any = {
             filter: (e: any) => e.resourceType === RESOURCE_ENERGY && e.amount > 0
         }).maxBy((e: any) => e.amount);
     },
+    // Assign by lair -> nearest energy source, never by container position.
+    // Room objects expire each tick. Recompute only once, so a dead, loaded
+    // or returning hauler cannot leave a persistent reservation behind.
+    keeperLootAssignments(room: any) {
+        if (room._keeperLoot) return room._keeperLoot;
+        const jobs = room._keeperLoot = new Map();
+        const lairs = pro.defenseLairs(room);
+        if (!lairs.length) return jobs;
+        const tombs = room.find(FIND_TOMBSTONES).filter((t: any) => t.store[RESOURCE_ENERGY] > 0);
+        const drops = room.find(FIND_DROPPED_RESOURCES).filter((d: any) => d.resourceType === RESOURCE_ENERGY && d.amount > 0);
+        if (!tombs.length && !drops.length) return jobs;
+        const sources = room.find(FIND_SOURCES);
+        const stations = Memory.rooms[room.name][pro.stationName];
+        const threats = pro.defenseHostiles(room).filter(pro.outerHostileIsThreat);
+        const carriers = pro.defenseAllies(room).filter((c: any) => !c.spawning
+            && c.memory?.tasks?.at(-1)?.taskName === "harvestEnergyOuterCarry"
+            && c.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && !c.memory.keeperFleeing
+            && !threats.some((h: any) => c.pos.getRangeTo(h.pos) <= srcConst.OUTER_KEEPER_FLEE_RANGE));
+        const nearest = (pos: any, list: any) => {
+            let best: any; let distance = Infinity;
+            for (const obj of list) {
+                const range = pos.getRangeTo(obj.pos);
+                if (range < distance || (range === distance && obj.id < best.id)) {
+                    best = obj;
+                    distance = range;
+                }
+            }
+            return best;
+        };
+        const assignedTiles = new Set();
+        const byLair = new Map<any, any>(lairs.map((l: any) => [l, nearest(l.pos, sources)]));
+        // The Keeper name includes the lair id. A ground pile has no owner,
+        // so use the closest lair and ignore unrelated distant road spills.
+        for (const loot of [...tombs.sort((a: any, b: any) => a.ticksToDecay - b.ticksToDecay),
+                             ...drops.sort((a: any, b: any) => b.amount - a.amount)]) {
+            const pos = loot.pos; const tile = pos.x * 50 + pos.y;
+            if (assignedTiles.has(tile)) continue;
+            const origin = loot.creep?.owner?.username === "Source Keeper"
+                && lairs.find((l: any) => loot.creep.name === "Keeper" + l.id);
+            const lair = origin || nearest(pos, lairs);
+            const source: any = byLair.get(lair);
+            const station = source && stations[source.id];
+            if (!station || lair.pos.getRangeTo(source.pos) > 6) continue; // mineral-only lair
+            const container = station.container && Game.getObjectById(station.container);
+            const atDock = container && pos.isNearTo(container.pos);
+            if (!origin && !atDock && pos.getRangeTo(lair.pos) > 6) continue;
+            if (threats.some((h: any) => pos.getRangeTo(h.pos) <= srcConst.OUTER_KEEPER_FLEE_RANGE)) continue;
+            let best: any; let distance = Infinity;
+            for (const c of carriers) {
+                const task = c.memory.tasks.at(-1);
+                if (jobs.has(c.name) || task.id !== source.id || task.roomName !== room.name) continue;
+                const range = c.pos.getRangeTo(pos); const walk = Math.max(0, range - 1);
+                if (walk && ((!atDock && (container?.store[RESOURCE_ENERGY] || 0) >= 1500)
+                    || (loot.store ? loot.store[RESOURCE_ENERGY] : loot.amount) < 100)) continue;
+                if (loot.ticksToDecay <= walk || (Number.isFinite(lair.ticksToSpawn) && lair.ticksToSpawn <= walk + 5)
+                    || c.ticksToLive < pro.outerCarryReturnTicks(station) + srcConst.OUTER_CARRIER_LOAD_RETURN_MARGIN + walk) continue;
+                if (range < distance || (range === distance && c.name < best.name)) {
+                    best = c;
+                    distance = range;
+                }
+            }
+            if (best) {
+                jobs.set(best.name, loot);
+                assignedTiles.add(tile);
+            }
+        }
+        return jobs;
+    },
+    outerCarryKeeperLoot(creep: any) {
+        const loot = pro.keeperLootAssignments(creep.room).get(creep.name);
+        if (!loot) return false;
+        if (creep.pos.isNearTo(loot.pos)) {
+            return (loot.store ? creep.withdraw(loot, RESOURCE_ENERGY) : creep.pickup(loot)) === OK;
+        }
+        return creep.moveTo(loot.pos, {range:1, maxRooms:1, reusePath:4}) === OK;
+    },
     /**
      * 干涸矿点上「空手等货」的待命格：离容器 2~4 格、**不在矿区路线上**、没人占。
      *
@@ -651,6 +715,57 @@ export const sourceMethods4: any = {
         return true;
     },
     /**
+     * 两只及以上外矿搬运爬同时盯住同一个 container、且容器能量不够喂饱前面的车时，
+     * 返回 true 表示当前爬应当退到路线外待命格让路，杜绝来回换位与堵路。
+     *
+     * 排序严格单调（防抖、不可能互换）：
+     *   1. 已贴身（range <= 1）的优先（正在装货的不赶走）；
+     *   2. 身上已有能量多的优先（半车先装满走人，尽快腾位置）；
+     *   3. 名字字典序小的优先（稳定全序，绝不来回翻）。
+     *
+     * 容器能量 > 前序所有车辆剩余容量总和时返回 false，两边正常并行装货、不损失吞吐。
+     */
+    outerCarryYieldToLoader(creep: any, container: any, task: any) {
+        if (!creep || !creep.pos || !creep.room || !creep.store || !container || !container.pos || !container.store) return false;
+        if (!task || !task.id || !task.roomName) return false;
+        if (typeof FIND_MY_CREEPS === "undefined" || typeof creep.room.find !== "function") return false;
+        const containerEnergy = container.store[RESOURCE_ENERGY] || 0;
+        const allies = pro.defenseAllies(creep.room) || [];
+        const peers: any[] = [];
+        for (const c of allies) {
+            if (!c || c.spawning || !c.pos || !c.store || !c.memory) continue;
+            const t = typeof c.lastTask === "function" ? c.lastTask()
+                : (Array.isArray(c.memory.tasks) ? c.memory.tasks[c.memory.tasks.length - 1] : null);
+            if (!t || t.taskName !== "harvestEnergyOuterCarry") continue;
+            if (t.id !== task.id || t.roomName !== task.roomName) continue;
+            if (c.pos.getRangeTo(container.pos) > 6) continue;
+            const free = typeof c.store.getFreeCapacity === "function"
+                ? (c.store.getFreeCapacity(RESOURCE_ENERGY) || 0) : 0;
+            if (free <= 0) continue;
+            peers.push({
+                creep: c,
+                near: c.pos.getRangeTo(container.pos) <= 1 ? 0 : 1,
+                used: c.store[RESOURCE_ENERGY] || 0,
+                free,
+                name: c.name || "",
+            });
+        }
+        if (peers.length < 2) return false;
+        peers.sort((a: any, b: any) => {
+            if (a.near !== b.near) return a.near - b.near;
+            if (a.used !== b.used) return b.used - a.used;
+            return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+        });
+        let reserved = 0;
+        for (let i = 0; i < peers.length; i++) {
+            if (peers[i].creep === creep) {
+                return i > 0 && containerEnergy <= reserved;
+            }
+            reserved += peers[i].free;
+        }
+        return false;
+    },
+    /**
      * 把「等货的空车」挪到 `outerCarryHoldTile` 选出的待命格；已经在待命格就不动。
      * 待命格缓存在 `creep.memory.holdPos`（60 tick 有效）：选格要扫一片区域，
      * 不该每 tick 重算，60 tick 刷新又能跟上「别人先占了这格」的变化。
@@ -660,7 +775,14 @@ export const sourceMethods4: any = {
         if (!creep || !creep.pos || !creep.room || !container) return false;
         const here = creep.pos;
         const mem = creep.memory.holdPos;
-        if (mem && mem.room === here.roomName && Game.time - mem.t < 60) {
+        // A tile reserved by an approaching carrier is still physically empty.
+        // Claim cached and new destinations alike, including during handoffs.
+        const holds = creep.room._outerHoldClaims ||= new Map();
+        const key = mem && mem.x * 50 + mem.y;
+        if (mem && mem.room === here.roomName && Game.time - mem.t < 60
+            && Math.max(Math.abs(container.pos.x - mem.x), Math.abs(container.pos.y - mem.y)) <= 4
+            && (!holds.has(key) || holds.get(key) === creep.name)) {
+            holds.set(key, creep.name);
             if (mem.x === here.x && mem.y === here.y) return true;   // 已经站好了：不再寻路
             creep.moveTo(new RoomPosition(mem.x, mem.y, mem.room), {reusePath: 20});
             return true;
@@ -686,9 +808,15 @@ export const sourceMethods4: any = {
             if (st && OBSTACLE_OBJECT_TYPES.indexOf(st) >= 0) taken[o.x + "," + o.y + "#wall"] = true;
         });
         const terrain = creep.room.getTerrain();
+        for (const other of pro.defenseAllies(creep.room)) {
+            const p = other.memory?.holdPos;
+            if (other !== creep && p?.room === here.roomName && Game.time - p.t < 60)
+                taken[p.x + "," + p.y] = true;
+        }
         const tile = pro.outerCarryHoldTile(here, container.pos, roadSet, (x: any, y: any) =>
-            terrain.get(x, y) !== TERRAIN_MASK_WALL && !taken[x + "," + y] && !taken[x + "," + y + "#wall"]);
+            !holds.has(x * 50 + y) && terrain.get(x, y) !== TERRAIN_MASK_WALL && !taken[x + "," + y] && !taken[x + "," + y + "#wall"]);
         if (!tile) return false;
+        holds.set(tile.x * 50 + tile.y, creep.name);
         creep.memory.holdPos = {x: tile.x, y: tile.y, room: tile.roomName, t: Game.time};
         if (here.x === tile.x && here.y === tile.y) return true;
         creep.moveTo(new RoomPosition(tile.x, tile.y, tile.roomName), {reusePath: 20});
@@ -771,5 +899,4 @@ export const sourceMethods4: any = {
             UtilsTask.taskOutView(data.id, data.roomName, data.x, data.y, "harvestEnergy")
         ]
     },
-    // ===== 片段结束（对应源文件 5003 行 generatorReleaseAbleHarTask 结尾） =====
 };

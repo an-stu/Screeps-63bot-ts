@@ -46,11 +46,9 @@ const CLEAN_BUILD_FLAG_PREFIX = "cleanBuild";
         }
         const cs = this.pos.findClosestByPath(FIND_MY_CONSTRUCTION_SITES, { filter: (e: any) => e, range: 3, ignoreCreeps: true });
         if (cs) return this.addTaskAndExec(UtilsTask.task(cs, "buildConst"));
-        // 只修蓝图内的路：原来的版本不做任何蓝图过滤，只要附近有血 <50% 的路就修，
-        // 于是「不该存在」的废路被一直续命、永远消失不掉（W33N55 实测 31 条，如 (2,22)）。
-        // 判据复用 StationSources.blueprintWalkableSet，与防御塔修路的口径是同一份。
-        // 注意这里必须用 this.room：原来写的是裸 `room`（本作用域没有），清理收尾阶段
-        // 每 tick 抛 ReferenceError，修路/回填/升级全部失效。
+        // 只修蓝图内的路：蓝图外的废路会被无限续命、永远消失不掉
+        // （W33N55 实测 31 条，如 (2,22)）。判据复用 StationSources.blueprintWalkableSet，
+        // 与防御塔修路的口径是同一份。
         const plannedRoad = (this.room && this.room.memory && this.room.memory.structMap && this.room.memory.structMap[STRUCTURE_ROAD])
             ? StationSources.blueprintWalkableSet(this.room)
             : null;

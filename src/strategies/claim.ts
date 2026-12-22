@@ -140,6 +140,40 @@ function aidPlan(room: any): any {
     }
 }
 
+// 路线变危险不是销毁 worker 的理由：绕开被封锁的房间重新规划，
+// 实在不行再把它送回出兵房回收。
+function divertAid(creep: any, t: any, flag: any, blocked?: any): void {
+    const current = creep.room.name;
+    const origin = t.route[0];
+    const donor = Game.rooms[origin];
+    if (flag?.pos.roomName === t.roomName && Game.rooms[t.roomName]?.controller?.my && !t.diverted) {
+        const avoid = BetterMove.getAvoidRoomsMap();
+        const route = Game.map.findRoute(current, t.roomName, { routeCallback(name: string) {
+            if (Game.rooms[name]?.my) return 1;
+            const seen = flag.memory.claimPassages?.[name];
+            if (name === blocked || avoid[name] || Game.rooms[name]?.controller?.owner ||
+                (seen && Game.time - seen.tick < 1500 && ["owned", "armed"].includes(seen.state))) return Infinity;
+            return /^([WE]\d*0[NS]\d+|[WE]\d+[NS]\d*0)$/.test(name) ? 1 : 2;
+        } });
+        if (Array.isArray(route) && route.length && route.length * 50 + 100 < creep.ticksToLive) {
+            t.origin = origin;
+            t.route = [current, ...route.map((v: any) => v.room)];
+            t.diverted = true;
+            t.failures = 0;
+            delete t.steps;
+            delete t.here;
+            return;
+        }
+    }
+    const home = Game.rooms[t.origin] || donor;
+    if (flag) flag.memory.aidRetry = Game.time + 100;
+    const fallback = home?.my ? home : (Object.values(Game.rooms) as any[]).find((r: any) => r.my && r.spawn?.length);
+    if (!fallback) return;
+    creep.memory.roomName = fallback.name;
+    creep.memory.tasks = [UtilsTask.taskData("recycleCreep")];
+    creep.memory.dontPullMe = false;
+}
+
 /** claimRoute 任务的执行器：侦察/占领共用，按旗标去重并记录走廊观测。 */
 function travelClaim(creep: any): any {
     const t = creep.lastTask(); const flag = Game.flags[t.id];
@@ -147,7 +181,8 @@ function travelClaim(creep: any): any {
         creep.popTask();
         return;
     }
-    if (!flag || flag.pos.roomName !== t.roomName) return creep.suicide();
+    if (!flag || flag.pos.roomName !== t.roomName)
+        return t.aid ? divertAid(creep, t, undefined) : creep.suicide();
     const room = creep.room; const ctrl = room.controller; const name = room.name;
     const atTarget = name === t.roomName; const state = passage(room);
     if (!atTarget && !room.my && state === "reserved") {
@@ -155,10 +190,7 @@ function travelClaim(creep: any): any {
         flag.memory.claimPassages[name] = { tick: Game.time, state };
     }
     const fail = (reason: string): any => {
-        if (t.aid) {
-            flag.memory.aidRetry = Game.time + 150;
-            return creep.suicide();
-        }
+        if (t.aid) return divertAid(creep, t, flag, t.route[t.route.indexOf(name) + 1]);
         delete flag.memory.claimRouteActive;
         flag.memory.claimRetry = Game.time + 250;
         delete flag.memory.claimSurvey;

@@ -1,19 +1,6 @@
 /**
- * station_sources.js 的 pro 对象片段 5（原文件第 5004~5884 行）。
- *
- * 请求范围 5000~5900：5000 行落在 `generatorReleaseAbleHarTask` 内部，而该方法已被
- * 片段 4 覆盖到 5003 行，所以本段从下一个方法的 JSDoc 起点 5004 行开始；5900 行正好是
- * 下一方法的声明行 `trySpawnReservers`，所以本段止于上一方法 `trySpawnOuterOccupier`
- * 的结尾 5884 行。共 29 个方法，全部是 `let pro = { ... }` 对象自身的属性与方法，
- * 没有游离在 pro 之外的顶层 const/独立函数；也没有房间名字面量列表（W26N59 这类实测
- * 房间号只出现在注释里），因此不需要 SOURCES_SPECIAL_ROOMS。
- *
- * 依赖的模块作用域常量：OUTER_CARRIER_COST、OUTER_CARRIER_TRIP、OUTER_CARRIER_PRESPAWN、
- * SOURCE_REGEN_TICKS —— 四个都已在 sources.ts 的 srcConst 表里，本文件按约定写
- * `srcConst.常量名`。HOME_MINING_PAUSE_ENERGY 只在注释里被引用，代码不取值。
- *
- * 本段方法都不使用 `this`；对象内互相调用一律走 `pro.xxx()`，站点/管理器走
- * StationSources / StationHive / StationMineral / StationWork / ManagerCreeps 等全局。
+ * 原 modules/station_sources.js 的 pro 对象方法分片 5/7（共享 sourcesPro/srcConst）。
+ * 含 keeper 清理与补员、外矿矿物链、外矿搬运补员/配额/改绑、占矿爬补员方法。
  */
 import { sourcesPro as pro, srcConst } from "./sources_shared";
 
@@ -269,7 +256,9 @@ export const sourceMethods5: any = {
                 return t && t.roomName === harRoom.name;
             });
             if (harCreeps.length === 0) {
-                const harBody = pro.getMineralHarvesterBodyConfig(spawnRoom.getEnergyCapacityAvailable());
+                const harBody = pro.getMineralHarvesterBodyConfig(
+                    spawnRoom.getEnergyCapacityAvailable(),
+                    pro.isKeeperRoom(harRoom, harRoom.name));
                 const tasks = pro.generatorOuterMineTask(data);
                 StationHive.trySpawn(spawnRoom, spawnRoom.name, harBody, "harvestMineralOuterKeeper", tasks);
             }
@@ -391,7 +380,9 @@ export const sourceMethods5: any = {
         });
         if (builders.length) return;
         if (!spawnRoom.storage) return;   // 没有 storage 就没有取能量的地方
-        let body = ManagerCreeps.calcBodyPart({ [WORK]: 16, [CARRY]: 17, [MOVE]: 17 });
+        let body = pro.isKeeperRoom(undefined, targetName)
+            ? ManagerCreeps.calcBodyPart([[WORK, 12], [CARRY, 13], [MOVE, 25]])
+            : ManagerCreeps.calcBodyPart({ [WORK]: 16, [CARRY]: 17, [MOVE]: 17 });
         if (Utils.getBodyEnergyNeed(body) > spawnRoom.getEnergyCapacityAvailable()) {
             body = StationWork.getMiddleLevelWorkerBodyConfig(spawnRoom);
         }
@@ -564,11 +555,15 @@ export const sourceMethods5: any = {
         const body = pro.getHarvesterBodyConfig(home.getEnergyCapacityAvailable(), true, home.level, data);
         const harvestRate = body.filter((p: any) => p === WORK).length * HARVEST_POWER;
         const source: any = Game.getObjectById(data.id);
-        const regenRate = source ? source.energyCapacity / srcConst.SOURCE_REGEN_TICKS : harvestRate;
-        const rate = Math.max(1, Math.min(harvestRate, regenRate) || 10);
-        // 用实测的满载往返时间，含修路前的 fatigue。
+        if (source && source.energyCapacity > 0) data.sourceCap = source.energyCapacity;
+        const fallbackCap = Number.isFinite(data.sourceCap) && data.sourceCap > 0
+            ? data.sourceCap : (data.keeperSource ? 4000 : 3000);
+        const regenRate = (source ? source.energyCapacity : fallbackCap) / srcConst.SOURCE_REGEN_TICKS;
+        const lootBonus = data.keeperSource ? 1.5 : 0;
+        const rate = Math.max(1, Math.min(harvestRate, regenRate) || 10) + lootBonus;
+        // 用实测的满载往返时间，另加一点装卸周转余量。
         const pathTime = Math.max(10, Math.min(data.pathTime || 300, 400));
-        return { carryParts: Math.ceil(pathTime * 2 * rate / 50), pathTime };
+        return { carryParts: Math.ceil((pathTime * 2 + 4) * rate / 50), pathTime };
     },
     /**
      * 只有「看得见的普通矿点 + 容器确实是空 + 没有任何在岗/在途 keeper」才算真的无货可运；
@@ -576,7 +571,7 @@ export const sourceMethods5: any = {
      */
     outerCarrierMineHasNoSupply(home: any, targetName: any, data: any) {
         if (targetName === home.name || !Game.rooms[targetName]?.controller) return false;
-        const container: any = Game.getObjectById(data.container);
+        const container: any = data.container && Game.getObjectById(data.container);
         if (!container?.store || container.store[RESOURCE_ENERGY] > 0) return false;
         if (home._outerKeepersQueued?.has(data.id)) return false;
         const assigned = (c: any) => {
@@ -756,5 +751,4 @@ export const sourceMethods5: any = {
         if (!name) mem.occupierRetryAt = Game.time + (occ.armed > 0 ? 100 : 50);
         return name;
     },
-    // ===== 片段结束（对应源文件 5884 行 trySpawnOuterOccupier 结尾） =====
 };
