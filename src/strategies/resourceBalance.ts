@@ -642,19 +642,33 @@ const pro: any = {
         const trade = room.flags("trade").length > 0 || room.name === TRADE_ROOM_NAME;
         if (level && room.factory && room.terminal && room.storage && !room.terminal.cooldown && (!room.factory.level || room.factory.level === level)) {
             const stock = (r: any, k: string): number => (r.terminal.store[k] || 0) + (r.storage?.store[k] || 0) + (r.factory?.store[k] || 0);
-            const require: any = BALANCE_POWER_FACTORY_LIST[level].concat(trade ? BALANCE_POWER_FACTORY_LIST[6] : [])
-                .filter((e: any) => (room.terminal.store[e[0]] || 0) + (room.storage.store[e[0]] || 0) < Math.min(3000, e[1] * 2)) // 少于2倍进行require
-                .reduce((all: any, e: any) => {
-                    all[e[0]] = Math.max(Math.min(3000, e[1] * 2) - stock(room, e[0]), all[e[0]] || 0);
-                    return all;
-                }, {} as any);
+            const plan = Game.shard.name === "shard2" && Memory.factoryChain?.v === 2 ? Memory.factoryChain : undefined;
+            let require: any = {};
+            if (plan) {
+                // shard2 低频计划 v2：需求与供货保留共用同一 localTargets 目标线（reserve == 本房 require 目标），
+                // 避免“本房留货线 < 别房需求线”造成的循环倒运吃光每 10 tick 一次的发货名额（E2E 实测 liquid/zbar 往返饿死 frame）。
+                const lt = plan.localTargets?.[room.name] || {};
+                for (const k of Object.keys(lt)) {
+                    if (k === RESOURCE_ENERGY || !(lt[k] > 0)) continue;
+                    const targetK = Math.min(20000, lt[k]);
+                    const gap = targetK - stock(room, k);
+                    if (gap > 0) require[k] = gap;
+                }
+            } else {
+                require = BALANCE_POWER_FACTORY_LIST[level].concat(trade ? BALANCE_POWER_FACTORY_LIST[6] : [])
+                    .filter((e: any) => (room.terminal.store[e[0]] || 0) + (room.storage.store[e[0]] || 0) < Math.min(3000, e[1] * 2)) // 少于2倍进行require
+                    .reduce((all: any, e: any) => {
+                        all[e[0]] = Math.max(Math.min(3000, e[1] * 2) - stock(room, e[0]), all[e[0]] || 0);
+                        return all;
+                    }, {} as any);
+            }
             const rooms = ManagerRooms.getNormalRoom().filter((e: any) => e.my && e.name !== room.name && e.terminal && !e.terminal.cooldown)
                 .map((e: any) => [e, StrategyFactoryPowerCreep.getPowerFactoryLevel(e) || 0])
                 .sort((a: any[], b: any[]) => a[1] - b[1]); // 按等级从小到大排序
             // 稀缺中间产物优先补给（单个高级配方可能只需要 1~6 个），普通大宗货不抢。
             const tier = (k: string): number => global.COMMODITIES?.[k]?.level || 0;
-            const priority = Game.shard.name === "shard2" && Game.time - Memory.factoryChain?.tick < 100
-                ? Memory.factoryChain.score : undefined;
+            const priority = plan ? plan.score : (Game.shard.name === "shard2" && Game.time - Memory.factoryChain?.tick < 100
+                ? Memory.factoryChain.score : undefined);
             const ordered: string[] = Object.keys(require).filter((k: string) => k !== RESOURCE_ENERGY)
                 .sort((a: string, b: string) => (priority?.[b] || 0) - (priority?.[a] || 0) || tier(b) - tier(a));
             for (const resType of ordered) {
@@ -666,11 +680,67 @@ const pro: any = {
                     if (fromRoom.terminal._send) continue;
                     const terminal = fromRoom.terminal;
                     const fromCnt = (terminal.store[resType] || 0) + (fromRoom.storage?.store[resType] || 0);
-                    const reserve = 2 * Math.max(BALANCE_POWER_FACTORY_MAP[fromLevel]?.[resType] || 0,
+                    let reserve = 2 * Math.max(BALANCE_POWER_FACTORY_MAP[fromLevel]?.[resType] || 0,
                         fromRoom.flags?.("trade")?.length ? BALANCE_POWER_FACTORY_MAP[6][resType] || 0 : 0);
+                    // 与上方 require 同一目标线：OPF 房对本房 localTargets 中的资源保留 targetK（等于自己的 require 目标，
+                    // 因此自己绝不会反过来求购刚送出的量）；非本房链物料不囤积；非 OPF 房对 L0 bar 留少量底仓。
+                    if (plan) {
+                        if (fromLevel <= 0) {
+                            const rDef = global.COMMODITIES?.[resType];
+                            reserve = rDef && !rDef.level ? 500 : 0;
+                        } else {
+                            const ltFrom = plan.localTargets?.[fromRoom.name];
+                            if (ltFrom && ltFrom[resType] !== undefined) {
+                                // 只为自己“当前其它原料也凑得齐”的批次保留该料：若本房某条链配方缺 liquid 等关键料根本做不起来，
+                                // 就不为那条死配方囤 fixtures/tube 而饿死 L5（E2E 实测 L4 缺 liquid 却囤 6 fixtures 不放）。
+                                const capLt = Math.min(20000, ltFrom[resType]);
+                                let keepUnits = 0;
+                                for (const pKey of Object.keys(global.HIGH_LEVEL_COMMODITIES?.[fromLevel] || {})) {
+                                    const rp = global.COMMODITIES?.[pKey];
+                                    const cq = rp?.components?.[resType] || 0;
+                                    if (!cq) continue;
+                                    // 只统计本房计划会做的链产品（L5 为 l5Order，其余按 ltFrom 是否含该品其它主组件判断太绕，直接用配方本地产出标记）
+                                    const onP = fromLevel === 5 ? (plan.l5Order || []).includes(pKey) : !!(plan.chainInputs?.[pKey]);
+                                    if (!onP) continue;
+                                    let canB = Math.floor(capLt / cq);
+                                    for (const [o, q] of Object.entries(rp.components) as [string, number][]) {
+                                        canB = Math.min(canB, Math.floor(stock(fromRoom, o) / q));
+                                        if (canB <= 0) { canB = 0; break; }
+                                    }
+                                    keepUnits = Math.max(keepUnits, canB * cq);
+                                }
+                                reserve = Math.min(capLt, keepUnits);
+                            } else {
+                                reserve = 0;
+                            }
+                        }
+                    }
                     const active = fromRoom.memory?.stationFactory;
                     const committed = active?.stat === "fill" ? active.produce?.needs?.find((p: any) => p[0] === resType)?.[1] || 0 : 0;
                     const surplus = fromCnt - Math.max(reserve, committed);
+                    // terminal.send 只能发 terminal 里的货：若供货方 surplus 在 storage 而 terminal 现货不足，
+                    // 派一只空闲本地 carrier 把 storage 余货搬进 terminal（不 return，本轮继续找 terminal 有货的来源）。
+                    if (surplus > 0) {
+                        const sc = fromRoom.storage?.store[resType] || 0;
+                        const tc = terminal.store[resType] || 0;
+                        const freeTerm = terminal.store.getFreeCapacity?.(resType) ?? Infinity;
+                        const needInTerm = Math.min(surplus, resCnt) - tc;
+                        if (needInTerm > 0 && sc > 0 && freeTerm > 0 && !fromRoom._termCarryFeed
+                            && typeof fromRoom.creeps === "function" && typeof Utils !== "undefined") {
+                            const carrier = fromRoom.creeps("carrier").filter((c: any) => c && c.isFree?.() && c.storeEmpty?.() && c.ticksToLive > 40).head();
+                            if (carrier) {
+                                const capRaw = carrier.store?.getCapacity ? carrier.store.getCapacity(resType) : 2000;
+                                const cap = Math.floor(Math.min(capRaw > 0 ? capRaw : 2000, sc, needInTerm, freeTerm));
+                                if (cap >= 1) {
+                                    carrier.addTask([
+                                        UtilsTask.task(terminal, "fillRes", undefined, { resType, resCount: cap }),
+                                        UtilsTask.task(fromRoom.storage, "carryRes", undefined, { resType, resCount: cap }),
+                                    ]);
+                                    fromRoom._termCarryFeed = true; // room 为每 tick 实例：本 tick 本房最多派一笔 storage→terminal 补位
+                                }
+                            }
+                        }
+                    }
                     const free = room.terminal.store.getFreeCapacity?.() ?? Infinity;
                     let amount = Math.floor(Math.min(surplus, resCnt, terminal.store[resType] || 0, free));
                     if (!(amount > 0)) continue;

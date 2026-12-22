@@ -1,0 +1,822 @@
+#!/usr/bin/env node
+/**
+ * shard2 工厂低频选品与 metal/alloy 净收益比价回归测试（在 TS 打包产物上运行真实函数）。
+ *
+ * 背景（线上实测根因）：
+ *  1. `chainPlan` 每 10 tick 重算且把卡在 factory.store 的尾货计入全 shard 库存、中间品有零散库存就截断递归，
+ *     导致 plan.need 漏掉 frame 等缺口，L5 房本地 frame=1 时 rankedBatch 返回空、L5 停产 machine 退压 bar；
+ *  2. 链中间品 frame/hydraulics 被 getBestCommoditiesToSell 拿去市场外卖，而 hydraulics 单卖 factoryQuote
+ *     又不 viable，上游不造/下游不够；
+ *  3. `highLevel.ts carrierManager` 里工厂进料/清货任务包在 `if (StorageCarryEnergyTasks.length)` 内且排在
+ *     核弹之后，前面把车用完或能量任务为空就派不出车，E51S29 3 个 frame 在 factory.store 躺 135+ tick；
+ *  4. `STAT_PRODUCE` 用 `store[type] === components[type]` 提前清厂，2 批料做 1 批就 clear 重来；
+ *  5. `alloy` 低于 3000 才产、不挂卖、metal 原矿溢出直接卖，不看 alloy 与 metal 谁净收益高。
+ *
+ * 用法：先 npm run build，再 node scripts/test-factory-market-chain.cjs [bundlePath]
+ */
+const fs = require('node:fs');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+
+const root = path.resolve(__dirname, '..');
+const bundlePath = process.argv[2] ? path.resolve(process.argv[2]) : path.join(root, 'dist', 'main.js');
+const mockSandbox = require('./mock-sandbox.cjs');
+
+if (!Array.prototype.head) Object.defineProperty(Array.prototype, 'head', { value: function () { return this[0]; }, configurable: true });
+if (!Array.prototype.last) Object.defineProperty(Array.prototype, 'last', { value: function () { return this[this.length - 1]; }, configurable: true });
+if (!Array.prototype.sum) Object.defineProperty(Array.prototype, 'sum', { value: function () { return this.reduce((a, b) => a + b, 0); }, configurable: true });
+if (!Array.prototype.maxBy) Object.defineProperty(Array.prototype, 'maxBy', { value: function (fn) { return this.reduce((best, x) => (best === undefined || fn(x) > fn(best) ? x : best), undefined); }, configurable: true });
+if (!Array.prototype.minBy) Object.defineProperty(Array.prototype, 'minBy', { value: function (fn) { return this.reduce((best, x) => (best === undefined || fn(x) < fn(best) ? x : best), undefined); }, configurable: true });
+
+const env = mockSandbox.createSandbox({ otherShard: true, extraConstants: mockSandbox.loadOfficialConstants() });
+const { sandbox } = env;
+const code = fs.readFileSync(bundlePath, 'utf8');
+const fn = vm.runInContext(`(function(require, module, exports, __filename, __dirname) {\n${code}\n})`, env.context, { filename: bundlePath });
+const mod = { exports: {} };
+fn(sandbox.require, mod, mod.exports, bundlePath, path.dirname(bundlePath));
+
+const S = sandbox;
+Object.assign(S, {
+    ORDER_BUY: S.ORDER_BUY || 'buy', ORDER_SELL: S.ORDER_SELL || 'sell',
+    OK: S.OK || 0, ERR_INVALID_TARGET: S.ERR_INVALID_TARGET !== undefined ? S.ERR_INVALID_TARGET : -7,
+    ERR_NOT_ENOUGH_RESOURCES: S.ERR_NOT_ENOUGH_RESOURCES !== undefined ? S.ERR_NOT_ENOUGH_RESOURCES : -6,
+    ERR_BUSY: S.ERR_BUSY !== undefined ? S.ERR_BUSY : -4,
+    ERR_TIRED: S.ERR_TIRED !== undefined ? S.ERR_TIRED : -11,
+    FIND_FLAGS: S.FIND_FLAGS || 107,
+});
+S.Memory.rooms = S.Memory.rooms || {};
+S.Utils = S.Utils || {};
+S.Utils.terminalLinked = () => true;
+S.StationDefense = S.StationDefense || {};
+S.StationDefense.conserving = () => false;
+
+// 内置市场外部状态（所有测试共享同一 VM 沙箱，用 resetMarket 隔离）
+const state = {
+    hist: {},
+    info: {},          // calculateAllCommoditiesProfit 返回的 commodities 表
+    marketPriceMap: {},
+    basePriceMap: {},
+    externalOrders: [],
+    createdOrders: [],
+    deals: [],
+    canceled: [],
+    orderSeq: 1,
+    roomLevels: {},    // roomName -> OPF PC 等级（0 = 非 OPF 普通房）
+    rooms: [],
+};
+
+function makeStore(initial = {}, cap = 300000) {
+    const st = Object.assign({}, initial);
+    Object.defineProperties(st, {
+        getUsedCapacity: { value: function (res) { return res === undefined ? Object.keys(st).reduce((s, k) => s + (st[k] || 0), 0) : (st[res] || 0); }, enumerable: false },
+        getFreeCapacity: { value: function (res) { return Math.max(0, cap - st.getUsedCapacity(res)); }, enumerable: false },
+        getAllResTypeCount: { value: function () { return Object.keys(st).filter(k => (st[k] || 0) > 0).reduce((s, k) => s + st[k], 0); }, enumerable: false },
+        getResTypeList: { value: function () { return Object.keys(st).filter(k => (st[k] || 0) > 0); }, enumerable: false },
+        getCapacity: { value: function () { return cap; }, enumerable: false },
+    });
+    return st;
+}
+
+function makeRoom(name, opts = {}) {
+    const stInitial = opts.storage || {};
+    const teInitial = opts.terminal || {};
+    const faInitial = opts.factoryStore || {};
+    const st = makeStore(stInitial, opts.storageCap || 900000);
+    const te = makeStore(teInitial, 300000);
+    const fa = makeStore(faInitial, 50000);
+    const room = {
+        name, my: true, level: 8, _L: opts.L || 0, hashCode: () => (opts.hash || 7),
+        storage: { id: name + '_storage', pos: { x: 20, y: 20, roomName: name }, store: st },
+        terminal: { id: name + '_terminal', pos: { x: 24, y: 24, roomName: name }, my: true, store: te, cooldown: 0, _send: false, isActive: () => true },
+        factory: opts.noFactory ? null : {
+            id: name + '_factory', pos: { x: 25, y: 25, roomName: name },
+            level: opts.factoryLevel !== undefined ? opts.factoryLevel : (opts.L || 0),
+            cooldown: 0, store: fa, effects: [],
+            produce: (resType) => {
+                const c = S.COMMODITIES[resType];
+                for (const k in c.components) if ((fa[k] || 0) < c.components[k]) return S.ERR_NOT_ENOUGH_RESOURCES;
+                for (const k in c.components) fa[k] -= c.components[k];
+                fa[resType] = (fa[resType] || 0) + c.amount;
+                room.factory.cooldown = c.cooldown;
+                return S.OK;
+            },
+        },
+        _opf: (opts.L || 0) > 0,
+        find: (type) => (type === S.FIND_FLAGS && room._opf ? [{ name: 'OPF_PC_' + name, pos: { x: 10, y: 10 }, getNameSplit: () => ['OPF', 'PC'] }] : []),
+        flags: () => [],
+        link: [],
+        container: [],
+        energyCapacityAvailable: 20000,
+        energyAvailable: 20000,
+        getEnergyAvailable: () => 20000,
+        creeps: (role) => {
+            if (role && role !== 'carrier') return [];
+            return room._creeps || [];
+        },
+        _creeps: opts.creeps || [],
+        memory: opts.memory || {},
+    };
+    return room;
+}
+
+function buildProfitInfo(key) {
+    const r = S.COMMODITIES[key];
+    const override = state.info[key] || {};
+    const totalCost = override.totalCost !== undefined ? override.totalCost : 1000;
+    const marketPrice = override.marketPrice !== undefined ? override.marketPrice : totalCost * 2;
+    const level = r?.level || 0;
+    const componentDetails = {};
+    if (r?.components) for (const k of Object.keys(r.components)) componentDetails[k] = { amount: r.components[k], price: state.hist[k] || 10, cost: r.components[k] * (state.hist[k] || 10) };
+    const profit = marketPrice - totalCost;
+    return {
+        level, totalCost, marketPrice, profit,
+        profitMargin: totalCost > 0 ? profit / totalCost * 100 : 0,
+        minimumSellPrice: totalCost * 1.15, suggestedPrice: marketPrice,
+        components: r?.components || {}, componentDetails,
+    };
+}
+
+let clock = 100000;
+function resetMarket() {
+    clock += 100000; // 单调递增时钟，避免模块内缓存 TTL 跨用例残留
+    // 给全部资源一个正的默认历史价，避免 chainCost/factoryQuote 因 0 价返回 Infinity/undefined
+    const allRes = S.RESOURCES_ALL || Object.keys(S.COMMODITIES || {});
+    state.hist = { energy: 50, ops: 5, G: 1000 };
+    for (const r of allRes) if (!(r in state.hist)) state.hist[r] = 100;
+    state.hist.metal = 100; state.hist.alloy = 2000; state.hist.zynthium_bar = 800; state.hist.Z = 100;
+    state.marketPriceMap = {}; state.basePriceMap = {};
+    state.info = {};
+    for (const k of Object.keys(S.COMMODITIES || {})) state.info[k] = buildProfitInfo(k);
+    state.externalOrders = [];
+    state.createdOrders = [];
+    state.deals = [];
+    state.canceled = [];
+    state.roomLevels = {};
+    state.rooms = [];
+    S.Game.rooms = {};
+    S.Game.market.orders = {};
+    S.Game.market.credits = 100000000000;
+    S.Game.time = 100000;
+    S.Memory.marketSettings = { slowPassTicks: 40 };
+    delete S.Memory.factoryChain;
+    delete S.Memory.commodityWatch;
+    delete S.Game._factoryPlan;
+    S.Memory.cpuFeatures = S.Memory.cpuFeatures || {};
+}
+
+S.StrategyMarketPrice.getResTypeHistory = (k) => state.hist[k] || 0;
+S.StrategyMarketPrice.getMarketPriceMap = () => {
+    if (!Object.keys(state.marketPriceMap).length) {
+        for (const k of Object.keys(state.info)) state.marketPriceMap[k] = state.info[k].marketPrice;
+        for (const k of Object.keys(state.hist)) if (!(k in state.marketPriceMap)) state.marketPriceMap[k] = state.hist[k];
+    }
+    return state.marketPriceMap;
+};
+S.StrategyMarketPrice.getBaseResTypeHistory = () => {
+    if (!Object.keys(state.basePriceMap).length) for (const k of Object.keys(state.hist)) state.basePriceMap[k] = state.hist[k];
+    return state.basePriceMap;
+};
+S.StrategyMarketPrice.getRecentDailyHigh = (k) => (state.info[k] ? state.info[k].marketPrice : 0);
+S.StrategyMarketPrice.getHistory = () => [];
+S.StrategyMarketPrice.calculateAllCommoditiesProfit = () => ({ commodities: state.info, minimumMargin: 15 });
+
+S.Game.market.getAllOrders = (filter) => {
+    const all = state.externalOrders.concat(Object.values(S.Game.market.orders));
+    return all.filter(o => (!filter || (!filter.type || o.type === filter.type) && (!filter.resourceType || o.resourceType === filter.resourceType)));
+};
+S.StrategyMarket.getAllOrdersCacheList = (res, type) =>
+    S.Game.market.getAllOrders({ resourceType: res, type });
+S.Game.market.calcTransactionCost = () => 0;
+S.Game.market.createOrder = (spec) => {
+    const id = 'myorder_' + (state.orderSeq++);
+    const o = Object.assign({ id, remainingAmount: spec.totalAmount, type: spec.type }, spec);
+    S.Game.market.orders[id] = o;
+    state.createdOrders.push(o);
+    return S.OK;
+};
+S.Game.market.cancelOrder = (id) => {
+    if (S.Game.market.orders[id]) {
+        delete S.Game.market.orders[id];
+        state.canceled.push(id);
+        return S.OK;
+    }
+    return S.ERR_INVALID_TARGET;
+};
+S.Game.market.getOrderById = (id) => S.Game.market.orders[id] || state.externalOrders.find(o => o.id === id) || null;
+S.Game.market.deal = (id, amount, roomName) => {
+    const o = S.Game.market.orders[id] || state.externalOrders.find(x => x.id === id);
+    if (!o || o.amount < amount) return S.ERR_INVALID_TARGET;
+    state.deals.push({ id, amount, roomName, resourceType: o.resourceType, price: o.price, type: o.type });
+    o.amount -= amount;
+    if (o.remainingAmount !== undefined) o.remainingAmount -= amount;
+    return S.OK;
+};
+
+S.ManagerRooms.getNormalRoom = () => state.rooms;
+S.StrategyFactoryPowerCreep.getPowerFactoryLevel = (r) => state.roomLevels[r.name] || r._L || 0;
+S.StrategyFactoryPowerCreep.getPowerCreep = (r) => ({
+    ticksToLive: 1000, store: { ops: 500 }, mainRoom: () => r, name: 'PC_' + r.name,
+});
+if (S.StationHive) S.StationHive.isEnergyAbundant = () => true;
+if (S.ManagerFlags) S.ManagerFlags.getFlagsByPrefix = () => Object.values(S.Game.rooms)
+    .filter(r => (S.StrategyFactoryPowerCreep.getPowerFactoryLevel(r) || 0) > 0)
+    .map(r => ({ name: 'OPF_PC_' + r.name, pos: { roomName: r.name } }));
+
+function addExternalOrder(resourceType, type, price, amount, roomName = 'W50N50') {
+    const o = { id: 'ext_' + (state.orderSeq++), resourceType, type, price, amount, remainingAmount: amount, roomName };
+    state.externalOrders.push(o);
+    return o;
+}
+
+function refreshInfo() {
+    state.marketPriceMap = {};
+    state.basePriceMap = {};
+    for (const k of Object.keys(S.COMMODITIES)) {
+        const prev = state.info[k] || {};
+        state.info[k] = buildProfitInfo(k);
+        if (prev.profitMargin !== undefined && !(state.info[k]._manual)) state.info[k] = prev;
+    }
+}
+
+let passed = 0;
+function test(name, fnBody) {
+    try { fnBody(); passed++; console.log('PASS', name); }
+    catch (e) { console.error('FAIL', name, '\n ', e.stack || e.message); process.exitCode = 1; }
+}
+
+// ---------------------------------------------------------------------------
+test('depositL0Quote：alloy 净收益高时 makeL0=true，全链成本含原矿机会成本与 bar/能量投入（精确口径）', () => {
+    resetMarket();
+    // metal 买单 100、alloy 买单 2000、zynthium_bar 卖单 800、Z 买单 100、能量历史 50
+    state.hist.metal = 100; state.hist.alloy = 2000; state.hist.Z = 100; state.hist.energy = 50;
+    addExternalOrder('metal', 'buy', 100, 10000);
+    addExternalOrder('alloy', 'buy', 2000, 10000);
+    addExternalOrder('zynthium_bar', 'sell', 800, 5000);
+    addExternalOrder('Z', 'buy', 100, 5000);
+    const room = makeRoom('E41S19', { L: 0 });
+    const q = S.StrategyMarket.depositL0Quote(room, 'metal');
+    assert.equal(q.valid, true);
+    assert.equal(q.rawNetUnit, 100, 'rawNetUnit = 买单净价 100');
+    assert.equal(q.l0NetUnit, 2000, 'l0NetUnit = 买单净价 2000');
+    // 自压 bar：5*Z(100) + 2*energy(50) = 600，低于买 bar 800 → 用自压成本 600
+    assert.equal(q.barCostPerUnit, 600);
+    // 每批 20 alloy：bar 20*600=12000 + energy 40*50=2000 = 14000
+    assert.equal(q.otherCostPerBatch, 14000);
+    assert.equal(q.rawBatchRevenue, 100 * 100); // 10000
+    assert.equal(q.l0BatchRevenue, 20 * 2000);  // 40000
+    assert.equal(q.netProfitPerBatch, 40000 - (10000 + 14000)); // +16000
+    assert.equal(q.unitCost, 1200);
+    assert.equal(q.floorUnit, 1200);
+    assert.equal(q.makeL0, true);
+});
+
+test('depositL0Quote：metal 直卖更赚时 makeL0=false（alloy 售价低于 metal+投入全成本）', () => {
+    resetMarket();
+    state.hist.metal = 600; state.hist.alloy = 1500; state.hist.Z = 100; state.hist.energy = 50;
+    addExternalOrder('metal', 'buy', 600, 10000);
+    addExternalOrder('alloy', 'buy', 1500, 10000);
+    addExternalOrder('zynthium_bar', 'sell', 800, 5000);
+    addExternalOrder('Z', 'buy', 100, 5000);
+    const room = makeRoom('E41S19', { L: 0 });
+    const q = S.StrategyMarket.depositL0Quote(room, 'metal');
+    assert.equal(q.rawNetUnit, 600);
+    assert.equal(q.l0NetUnit, 1500);
+    assert.equal(q.rawBatchRevenue, 60000);
+    assert.equal(q.l0BatchRevenue, 30000);
+    assert.equal(q.netProfitPerBatch, 30000 - (60000 + 14000));
+    assert.equal(q.makeL0, false);
+});
+
+test('autoSellDeposit：L0 更赚时撤 metal 卖单并挂 alloy 卖单（>=floorUnit，保留周转底仓）', () => {
+    resetMarket();
+    state.hist.metal = 100; state.hist.alloy = 2000; state.hist.Z = 100; state.hist.energy = 50;
+    addExternalOrder('metal', 'buy', 100, 10000);
+    addExternalOrder('alloy', 'buy', 2000, 10000);
+    addExternalOrder('zynthium_bar', 'sell', 800, 5000);
+    addExternalOrder('Z', 'buy', 100, 5000);
+    const room = makeRoom('E41S19', { L: 0, storage: { metal: 103740, alloy: 4000 }, terminal: { energy: 50000 } });
+    S.StrategyMarket.autoSellDeposit(room);
+    // 第一次调用：metal 卖单尚无 -> 本次挂 alloy；再预置一个 metal 卖单验证下一次被撤
+    S.StrategyMarket.autoSellDeposit(room);
+    assert.equal(Object.values(S.Game.market.orders).filter(o => o.resourceType === 'metal' && o.type === 'sell').length, 0, 'L0 模式下不得有 metal 原矿卖单');
+    const aOrders = Object.values(S.Game.market.orders).filter(o => o.resourceType === 'alloy' && o.type === 'sell');
+    assert.equal(aOrders.length, 1, 'L0 模式下挂 1 张 alloy 卖单');
+    assert.ok(aOrders[0].price >= 1200, 'alloy 挂单价不低于全成本 floorUnit');
+    assert.ok(aOrders[0].totalAmount <= 4000 - 1200 + 1, 'alloy 挂卖量不超过扣除周转底仓后的余量');
+
+    // 放入一张旧的 metal 卖单，验证被撤
+    const mOrd = { id: 'old_metal_sell', type: 'sell', resourceType: 'metal', roomName: room.name, price: 100, totalAmount: 500, remainingAmount: 500 };
+    S.Game.market.orders[mOrd.id] = mOrd;
+    S.StrategyMarket.autoSellDeposit(room);
+    assert.equal(S.Game.market.orders[mOrd.id], undefined, '切到 alloy 模式后旧 metal 卖单被撤掉');
+});
+
+test('autoSellDeposit：metal 更赚时撤 alloy 卖单、卖溢出 metal，低于 keep 自动撤旧 metal 单', () => {
+    resetMarket();
+    state.hist.metal = 600; state.hist.alloy = 1500; state.hist.Z = 100; state.hist.energy = 50;
+    addExternalOrder('metal', 'buy', 600, 10000);
+    addExternalOrder('alloy', 'buy', 1500, 10000);
+    addExternalOrder('zynthium_bar', 'sell', 800, 5000);
+    addExternalOrder('Z', 'buy', 100, 5000);
+    const aOrd = { id: 'old_alloy_sell', type: 'sell', resourceType: 'alloy', roomName: 'E41S19', price: 1500, totalAmount: 2000, remainingAmount: 2000 };
+    S.Game.market.orders[aOrd.id] = aOrd;
+    const room = makeRoom('E41S19', { L: 0, storage: { metal: 100000, alloy: 4800 }, terminal: { metal: 5000, energy: 50000 } });
+    S.StrategyMarket.autoSellDeposit(room);
+    assert.equal(S.Game.market.orders[aOrd.id], undefined, 'raw 模式下 alloy 卖单被撤');
+    const mOrders = Object.values(S.Game.market.orders).filter(o => o.resourceType === 'metal' && o.type === 'sell' && o.roomName === room.name);
+    assert.equal(mOrders.length, 1);
+    assert.equal(mOrders[0].totalAmount, 105000 - 100000, 'metal 挂卖量 = 超 keep(10万) 的溢出量 5000');
+
+    // metal 跌破 keep → 撤掉残留卖单（旧代码无此撤单逻辑）
+    room.storage.store.metal = 80000;
+    room.terminal.store.metal = 0;
+    S.StrategyMarket.autoSellDeposit(room);
+    assert.equal(Object.values(S.Game.market.orders).filter(o => o.resourceType === 'metal' && o.type === 'sell' && o.roomName === room.name).length, 0, '低于 keep 撤掉 metal 卖单');
+});
+
+function setupOpfChainRooms(opts = {}) {
+    resetMarket();
+    state.hist = Object.assign(state.hist, { energy: 50, ops: 2, U: 2, L: 2, K: 2, Z: 2, O: 2, H: 2, X: 2, G: 10 });
+    for (const k of Object.keys(S.COMMODITIES)) {
+        const r = S.COMMODITIES[k];
+        const lv = r.level || 0;
+        state.info[k] = buildProfitInfo(k);
+        // 默认设高价使其它 L5 商品不进入 viable，只让指定目标 viable（下方显式加买单与市价）
+        if (lv >= 1) state.info[k] = Object.assign(buildProfitInfo(k), { marketPrice: 100, totalCost: 1000 });
+    }
+    // 指定 viable 商品及单价
+    const viable = opts.viable || { machine: { bid: 50000000, market: 45000000, cost: 8000000, depth: 10 }, essence: { bid: 65000000, market: 60000000, cost: 15000000, depth: 8 } };
+    for (const [k, v] of Object.entries(viable)) {
+        state.info[k] = Object.assign(state.info[k] || buildProfitInfo(k), { marketPrice: v.market, totalCost: v.cost });
+        addExternalOrder(k, 'buy', v.bid, v.depth || 20, 'W50N50');
+    }
+    // machine/essence 链的中间品 marketPrice 很低（不单独触发其它系列无谓消费）但不必进 viable
+    const levels = { E34S29: 1, E41S29: 2, E51S29: 3, E58S26: 4, E51S26: 5 };
+    const rooms = {};
+    for (const [name, L] of Object.entries(levels)) {
+        const r = makeRoom(name, Object.assign({ L, storage: { energy: 150000, Z: 20000, U: 20000, O: 20000, H: 20000, X: 20000 }, terminal: {} }, (opts.roomOpts && opts.roomOpts[name]) || {}));
+        state.roomLevels[name] = L;
+        rooms[name] = r;
+        S.Game.rooms[name] = r;
+    }
+    state.rooms = Object.values(rooms);
+    return rooms;
+}
+
+test('chainPlan：低频缓存（间隔内不重算不换目标）+ 链需求不被零散中间品或卡厂 factory.store 尾货截断', () => {
+    const rooms = setupOpfChainRooms();
+    // 在 L4 房 factory.store 塞 30 个 hydraulics 尾货（未搬进 storage/terminal）+ 别处零散 tube/fixtures
+    rooms.E58S26.factory.store.hydraulics = 30;
+    rooms.E41S29.storage.store.tube = 500; // 一些零散 tube（不足抵扣目标）
+    S.Game.time = clock;
+    const plan = S.StationFactory.chainPlan();
+    assert.ok(plan && plan.v === 2, '返回 v2 低频计划');
+    assert.ok(plan.sell.includes('machine'), 'plan.sell 包含 machine');
+    assert.ok(plan.sell.includes('essence'), 'plan.sell 包含 essence');
+    assert.ok(plan.needUnits.machine > 0, 'machine 有净需求单位数');
+    assert.ok(plan.needUnits.hydraulics > 0, 'hydraulics 有净需求（未被卡在 factory.store 的 30 个尾货抵扣）');
+    assert.ok(plan.needUnits.frame > 0, 'frame 需求被展开出来（旧逻辑此处漏 frame）');
+    assert.ok(plan.needUnits.tube > 0 || plan.needUnits.fixtures > 0, '上游 tube/fixtures 链需求被展开');
+    assert.ok(plan.localTargets.E51S26.frame >= 2, 'L5 房 frame 本地缓冲目标 >= 一批用量(2)');
+
+    // 间隔内改市场报价也不重算（模拟「隔很远时间测一次」）
+    const firstTick = plan.tick;
+    S.Game.time = firstTick + 2000; // 默认间隔 3000，仍在窗口内
+    for (const o of state.externalOrders) if (o.resourceType === 'machine') o.price = 1;
+    const plan2 = S.StationFactory.chainPlan();
+    assert.equal(plan2.tick, firstTick, '间隔内 plan.tick 不变');
+    assert.ok(plan2.sell.includes('machine'), '间隔内主卖商品列表不抖动');
+
+    // 超过间隔后重算，新行情生效（machine 已降到 1，viable 变 false → 掉出 sell）
+    S.Game.time = firstTick + 3000;
+    for (const o of state.externalOrders) if (o.resourceType === 'machine') o.amount = 0;
+    const plan3 = S.StationFactory.chainPlan();
+    assert.equal(plan3.tick, S.Game.time, '超过间隔重新评估一次');
+    assert.ok(!plan3.sell.includes('machine'), '重评后无利可图的 machine 不再列入主卖');
+});
+
+test('shard2 L5 选产：本地凑齐 machine 料就产 machine；frame 只有 1 个缺料时优先做本房能产的其他 viable L5 填缝', () => {
+    const rooms = setupOpfChainRooms({
+        viable: {
+            machine: { bid: 50000000, market: 45000000, cost: 8000000, depth: 10 },
+            essence: { bid: 65000000, market: 60000000, cost: 15000000, depth: 8 },
+            device: { bid: 30000000, market: 25000000, cost: 8000000, depth: 5 },
+        },
+        roomOpts: {
+            E51S26: { storage: { energy: 150000, hydraulics: 4, frame: 4, fixtures: 12, tube: 48 } },
+        },
+    });
+    S.Game.time = clock;
+    const r5 = rooms.E51S26;
+    const out1 = S.StationFactory.highLevel(r5);
+    assert.ok(out1, 'L5 选出了生产批次');
+    // essence 缺 emanation/spirit 本房做不了 → machine 可产且计划内优先于非主目标
+    assert.equal(out1.produceResType, 'machine', 'essence 本房缺料时选本房料齐的 machine');
+    for (const [k, n] of out1.needs) {
+        assert.ok(S.StationCarry.roomMassStoreCnt(r5, k) >= n, `needs 中 ${k}(${n}) 本房现货足够`);
+    }
+
+    // machine 本房 frame 只有 1（不足一批 2 个）→ 不产 machine，改产本房料齐的 viable device 填缝（不停工）
+    r5.storage.store.frame = 1;
+    // 给 device 备料：circuit:1, microchip:3, crystal:110, ghodium_melt:150, energy:64
+    Object.assign(r5.storage.store, { circuit: 5, microchip: 20, crystal: 500, ghodium_melt: 500, energy: 150000 });
+    const out2 = S.StationFactory.highLevel(r5);
+    assert.ok(out2, 'machine 缺 frame 时 L5 仍有填缝生产不空转');
+    assert.equal(out2.produceResType, 'device', '改产本房可做的 viable 商品 device');
+
+    // device 也做不了时（清空 circuit/microchip/crystal）→ highLevel 返回 undefined，退回 noLevel 填缝（不卡死报错）
+    r5.storage.store.circuit = 0; r5.storage.store.microchip = 0; r5.storage.store.crystal = 0;
+    const out3 = S.StationFactory.highLevel(r5);
+    assert.equal(out3, undefined, '本房任何 L5 都凑不齐一批时 highLevel 返回 undefined 交由 noLevel 填缝');
+});
+
+test('shard2 L4/L3 链中间品：即使单品 factoryQuote.viable=false（如 hydraulics 单卖亏），只要主链需要且本房料齐就生产', () => {
+    const rooms = setupOpfChainRooms({
+        viable: {
+            machine: { bid: 50000000, market: 45000000, cost: 8000000, depth: 10 },
+        },
+        roomOpts: {
+            E51S26: { storage: { energy: 150000 } }, // L5 无 hydraulics 库存
+            E58S26: { L: 4, storage: { energy: 150000, liquid: 600, fixtures: 12, tube: 60, purifier: 2000 } },
+        },
+    });
+    S.Game.time = clock;
+    const r4 = rooms.E58S26;
+    // hydraulics 给一个极低买价使单品 factoryQuote.viable = false
+    addExternalOrder('hydraulics', 'buy', 1000, 50, 'W50N50');
+    state.info.hydraulics = Object.assign(state.info.hydraulics, { marketPrice: 1000, totalCost: 5000 });
+    const qHy = S.StrategyMarket.factoryQuote(r4, 'hydraulics');
+    assert.equal(qHy.viable, false, '前置条件：hydraulics 单独卖确实不 viable');
+
+    const plan = S.StationFactory.chainPlan();
+    assert.ok(plan.needUnits.hydraulics > 0, 'machine 主链需要 hydraulics（needUnits > 0）');
+
+    const out = S.StationFactory.highLevel(r4);
+    assert.ok(out && out.produceResType === 'hydraulics', 'L4 房为链生产 hydraulics，不受单品 viable=false 拦截');
+    for (const [k, n] of out.needs) {
+        assert.ok(S.StationCarry.roomMassStoreCnt(r4, k) >= n, `hydraulics 批次进料 ${k} 本房现货足够`);
+    }
+});
+
+test('getProduceType：shard2 能量未低到救急线（<8万）时不让电池解压插队抢占高级链工厂', () => {
+    const rooms = setupOpfChainRooms({
+        viable: { machine: { bid: 50000000, market: 45000000, cost: 8000000, depth: 10 } },
+        roomOpts: {
+            E34S29: { L: 1, storage: { energy: 120000, battery: 500, alloy: 10000, zynthium_bar: 5000 }, terminal: {} },
+        },
+    });
+    S.Game.time = clock;
+    const r1 = rooms.E34S29;
+    // 覆盖 energyCheck 返回解压电池，确保测的是 getProduceType 的排序策略
+    const origEnergyCheck = S.StationFactory.energyCheck;
+    S.StationFactory.energyCheck = () => ({ produceResType: 'energy', needs: [['battery', 300]] });
+    try {
+        const prod = S.StationFactory.getProduceType(r1);
+        assert.ok(prod && prod.produceResType !== 'energy', '能量 12 万时不优先解压电池，先干工厂生产/链货');
+    } finally {
+        S.StationFactory.energyCheck = origEnergyCheck;
+    }
+});
+
+test('noLevel：L0 净收益更高时突破旧 3000 alloy 上限继续合成；原矿更赚时不造 alloy', () => {
+    resetMarket();
+    state.hist = Object.assign(state.hist, { energy: 50, Z: 100 });
+    addExternalOrder('metal', 'buy', 100, 100000);
+    addExternalOrder('alloy', 'buy', 3000, 100000);
+    addExternalOrder('zynthium_bar', 'sell', 800, 5000);
+    addExternalOrder('Z', 'buy', 100, 5000);
+    state.info.alloy = Object.assign(buildProfitInfo('alloy'), { marketPrice: 3000, totalCost: 2000 });
+    const room = makeRoom('E41S19', { L: 0, storage: { metal: 100000, alloy: 5000, zynthium_bar: 20000, energy: 100000 }, terminal: {} });
+    room.find = () => [];
+    const outL0 = S.StationFactory.noLevel(room);
+    assert.ok(outL0 && outL0.produceResType === 'alloy', 'alloy 已有 5000（>旧上限 3000）但 alloy 比 metal 赚时继续产 alloy');
+
+    // 切到 metal 更赚行情 → 不造 alloy（zynthium_bar 充足也不靠压 alloy 消耗 metal）
+    S.Game.time += 500;
+    state.hist.metal = 600; state.hist.alloy = 1500;
+    state.info.alloy = Object.assign(state.info.alloy, { marketPrice: 1500 });
+    for (const o of state.externalOrders) {
+        if (o.resourceType === 'metal' && o.type === 'buy') o.price = 600;
+        if (o.resourceType === 'alloy' && o.type === 'buy') o.price = 1500;
+    }
+    const room2 = makeRoom('E41S19', { L: 0, storage: { metal: 100000, alloy: 0, zynthium_bar: 20000, energy: 100000 }, terminal: {} });
+    room2.find = () => [];
+    // Memory.marketSettings.compressBars 不设 → 也不压 bar → noLevel 直接 undefined
+    const outRaw = S.StationFactory.noLevel(room2);
+    assert.ok(!outRaw || outRaw.produceResType !== 'alloy', 'metal 直卖更赚时不把 metal 合成 alloy');
+});
+
+test('STAT_PRODUCE 状态机：2 批 machine 进料第 1 批做完（恰好剩 1 批）不误切 clear，第 2 批做完才 clear', () => {
+    resetMarket();
+    const room = makeRoom('E51S26', {
+        L: 5,
+        storage: { energy: 150000 },
+        factoryStore: { hydraulics: 2, frame: 4, fixtures: 6, tube: 24, energy: 128 },
+    });
+    S.Memory.rooms.E51S26 = { stationFactory: { stat: 'produce', produce: { produceResType: 'machine', needs: [['hydraulics', 2], ['frame', 4], ['fixtures', 6], ['tube', 24], ['energy', 128]] }, powered: true, lastCooldown: S.Game.time } };
+    room.memory = S.Memory.rooms.E51S26;
+    const m = room.memory.stationFactory;
+
+    S.StationFactory.exec(room);
+    assert.equal(room.factory.store.hydraulics, 1, '第 1 批消耗 1 hydraulics 后剩 1');
+    assert.equal(room.factory.store.machine, 1, '产出第 1 个 machine');
+    assert.equal(m.stat, 'produce', '还剩 1 整批直接料，状态保持 produce 不切 clear');
+
+    // 推进 600 tick 冷却结束做第 2 批
+    S.Game.time += 600;
+    room.factory.cooldown = 0;
+    S.StationFactory.exec(room);
+    assert.equal(room.factory.store.machine, 2, '连续产出第 2 个 machine');
+    assert.equal(m.stat, 'clear', '两批料用完（不足下一批）才进入 clear');
+});
+
+test('generatorFillTask：clear 把工厂货物清往 terminal（供 terminal.send/deal 直接用）且已有 carrier 领任务时不重复派车', () => {
+    resetMarket();
+    const room = makeRoom('E51S29', { L: 3, factoryStore: { frame: 3 }, memory: { stationFactory: { stat: 'clear' } } });
+    room._creeps = [];
+    const tasks = S.StationFactory.generatorFillTask(room);
+    assert.equal(tasks.length, 2);
+    assert.equal(tasks[0].taskName, 'fillAllTask');
+    assert.equal(tasks[0].id, room.terminal.id, 'fillAllTask 目标为 terminal 而非 storage');
+
+    room._creeps = [{ memory: { tasks: [{ taskName: 'carryRes', regFun: 'registerFactoryCarry' }] } }];
+    assert.equal(S.StationFactory.generatorFillTask(room).length, 0, '已有 carrier 任务栈含 registerFactoryCarry 时返回空不重复派');
+});
+
+test('carrierManager：StorageCarryEnergyTasks 为空且没多余 carrier 时，工厂 clear/fill 任务依然能派给空闲 carrier', () => {
+    resetMarket();
+    const room = makeRoom('E51S29', { L: 3, factoryStore: { frame: 3 }, storage: { energy: 0 }, memory: { stationFactory: { stat: 'clear' } } });
+    // 造一只符合 carrierManager 过滤条件的假 carrier
+    const c = {
+        name: 'c_test', ticksToLive: 200,
+        store: makeStore({}, 1000),
+        memory: { tasks: [] },
+        isFree() { return (this.memory.tasks || []).length === 0; },
+        storeEmpty() { return this.store.getUsedCapacity() === 0; },
+        addTask(t) { if (!t) return; if (t.taskName) this.memory.tasks.push(t); else if (Array.isArray(t)) t.forEach(x => this.addTask(x)); },
+        popTask() { return this.memory.tasks.pop(); },
+    };
+    room._creeps = [c];
+
+    // 用桩隔离 carrierManager 中非本测试关心的子步骤，走真实 carrierManager 主链
+    const H = S.StrategyHighLevel;
+    const stubbed = [
+        [H, 'dumpNonEnergyCargo'], [H, 'relieveSourceOverflow'], [H, 'carrierOperatorBoost'],
+        [H, 'cleanDirtyContainers'], [H, 'attachPickupForEmptyFill'], [H, 'refuelWaitingBoost'],
+        [H, 'dispatchBoostCarrier'], [H, 'carrierOperatorBoost'],
+    ];
+    const saved = stubbed.map(([o, k]) => [o, k, o[k]]);
+    const savedFns = [
+        [S.StationHive, 'HiveNeedToFill', S.StationHive.HiveNeedToFill],
+        [S.StationTower, 'generatorFillEnergyTasks', S.StationTower.generatorFillEnergyTasks],
+        [S.StationTower, 'invaderThreat', S.StationTower.invaderThreat],
+        [S.StationSources, 'generatorCarryEnergyFromLinkTask', S.StationSources.generatorCarryEnergyFromLinkTask],
+        [S.StationCarry, 'generatorFillPowerSpawnTask', S.StationCarry.generatorFillPowerSpawnTask],
+        [S.StationCarry, 'generatorFillNukerTask', S.StationCarry.generatorFillNukerTask],
+        [S.StationCarry, 'generatorPickTask', S.StationCarry.generatorPickTask],
+        [S.StationMineral, 'generatorCarryMineralTask', S.StationMineral.generatorCarryMineralTask],
+        [S.StationUpgrade, 'generatorFillEnergyTask', S.StationUpgrade.generatorFillEnergyTask],
+    ];
+    try {
+        stubbed.forEach(([o, k]) => { o[k] = () => {}; });
+        S.StationHive.HiveNeedToFill = () => false;
+        S.StationTower.generatorFillEnergyTasks = () => [];
+        S.StationTower.invaderThreat = () => false;
+        S.StationSources.generatorCarryEnergyFromLinkTask = () => [];
+        S.StationCarry.generatorFillPowerSpawnTask = () => [];
+        // 核弹任务故意留一个“贪心桩”：若走到旧尾部代码且前面有车会被核弹吃掉
+        S.StationCarry.generatorFillNukerTask = () => [{ taskName: 'fillNuker', id: 'nuker1' }];
+        S.StationCarry.generatorPickTask = () => [];
+        S.StationMineral.generatorCarryMineralTask = () => [];
+        S.StationUpgrade.generatorFillEnergyTask = () => [];
+
+        H.carrierManager(room);
+        const fTasks = c.memory.tasks.filter(t => t.regFun === 'registerFactoryCarry');
+        assert.ok(fTasks.length > 0, 'StorageCarryEnergyTasks 为空且只有 1 只 carrier 时仍成功派出了工厂任务');
+    } finally {
+        saved.forEach(([o, k, v]) => { o[k] = v; });
+        savedFns.forEach(([o, k, v]) => { o[k] = v; });
+    }
+});
+
+test('getBestCommoditiesToSell：链急需的 frame/hydraulics 不被列入外卖，低频主卖 machine 确保进售价表', () => {
+    setupOpfChainRooms({
+        viable: { machine: { bid: 50000000, market: 45000000, cost: 8000000, depth: 10 } },
+    });
+    S.Game.time = 100000;
+    // 给 frame/hydraulics 构造很高单品毛利率（模仿线上 frame 110%、hydraulics 129%）
+    state.info.frame = Object.assign(buildProfitInfo('frame'), { level: 3, profit: 3000000, profitMargin: 110, minimumSellPrice: 5000000 });
+    state.info.hydraulics = Object.assign(buildProfitInfo('hydraulics'), { level: 4, profit: 12000000, profitMargin: 129, minimumSellPrice: 18000000 });
+    const plan = S.StationFactory.chainPlan();
+    assert.ok(plan.needUnits.frame > 0 && plan.needUnits.hydraulics > 0, '前置：frame/hydraulics 均为链急需');
+    assert.equal(S.StrategyMarket.chainReservedForSale('frame'), true);
+    assert.equal(S.StrategyMarket.chainReservedForSale('machine'), false);
+    const best = S.StrategyMarket.getBestCommoditiesToSell(false);
+    assert.equal(best.frame, undefined, '链急需 frame 不在最佳售卖表');
+    assert.equal(best.hydraulics, undefined, '链急需 hydraulics 不在最佳售卖表');
+    assert.ok(best.machine && best.machine.price > 0, 'machine 进入最佳售卖表可正常出售');
+});
+
+test('链补料买入：maxBuyPrice 预算内的小批量高价 frame 能被买入，超过预算则不买入', () => {
+    const rooms = setupOpfChainRooms({
+        viable: { machine: { bid: 50000000, market: 45000000, cost: 8000000, depth: 10 } },
+    });
+    S.Game.time = clock;
+    const plan = S.StationFactory.chainPlan();
+    assert.ok(plan.maxBuyPrice.frame > 0, 'plan.maxBuyPrice 给 frame 算出了正买价上限');
+    // 给 L5 房挂低于 maxBuyPrice 的 frame 卖单，L5 房本地无 frame → gap > 0 应触发 buySome(deal)
+    addExternalOrder('frame', 'sell', Math.floor(plan.maxBuyPrice.frame * 0.8), 10, 'W50N50');
+    const r5 = rooms.E51S26;
+    S.StrategyMarket.autoBuyChainComponents([r5]);
+    const frameDeals = state.deals.filter(d => d.resourceType === 'frame');
+    assert.ok(frameDeals.length > 0, '预算内便宜的 frame 卖单被 deal 吃进 L5 房');
+
+    // 行情变贵（超过 maxBuyPrice）→ 不再买
+    state.deals.length = 0;
+    addExternalOrder('frame', 'sell', Math.ceil(plan.maxBuyPrice.frame * 1.5), 10, 'W50N50');
+    r5.storage.store.frame = 0; r5.terminal.store.frame = 0;
+    S.StrategyMarket.autoBuyChainComponents([r5]);
+    assert.equal(state.deals.filter(d => d.resourceType === 'frame').length, 0, '到手价高于 maxBuyPrice 时不乱买');
+});
+
+test('exec 商品 deal：低频主卖 machine 买单净价高于全成本底线即成交（不被日高溢价 0.5% 差值卡住）', () => {
+    setupOpfChainRooms({ viable: { machine: { bid: 50000000, market: 45000000, cost: 8000000, depth: 5 } } });
+    // machine 全链 chainCost 较大时 floor 上升：将 chainCost 相关原料价抬高使 q.cost 约 33.5M，floor 约 38.5M，
+    // 而历史均价/日高设为 49.7M、最高买价设为 49.45M（精确复刻线上 floor=49.71M vs bid=49.46M 卡单场景）。
+    state.hist.metal = 350; state.hist.Z = 120; state.hist.energy = 78;
+    for (const r of Object.keys(S.COMMODITIES)) {
+        const lv = S.COMMODITIES[r].level || 0;
+        if (lv >= 1) state.info[r] = Object.assign(state.info[r], { marketPrice: r === 'machine' ? 45400000 : state.info[r].marketPrice });
+    }
+    state.info.machine = Object.assign(state.info.machine, { marketPrice: 45407788, totalCost: 8436535 });
+    state.externalOrders = state.externalOrders.filter(o => o.resourceType !== 'machine');
+    addExternalOrder('machine', 'buy', 49456196, 5, 'E10N20');
+    // 直接桩 chainCost 让 q.cost 可控（chainCost 是 pure 成本函数，不影响 exec 逻辑本身）
+    const origChainCost = S.StrategyMarket.chainCost;
+    S.StrategyMarket.chainCost = (k) => (k === 'machine' ? 33532901 : 1000);
+    const q = S.StrategyMarket.factoryQuote(S.Game.rooms.E51S26, 'machine');
+    assert.ok(q && q.viable, '前置：machine factoryQuote viable');
+    assert.ok(q.floor < 49456196 && 49456196 - q.floor > 1e6, `前置：q.floor(${Math.round(q.floor)}) < 买单净价`);
+
+    const room = S.Game.rooms.E51S26;
+    room.terminal.store.machine = 2;
+    room.terminal.store.energy = 100000;
+    room.terminal.store.getUsedCapacity('machine');
+    S.StrategyMarket.shouldRunMarketRoom = () => true;
+    const origGetPrice = S.StrategyMarketPrice.getResTypeHistory;
+    S.StrategyMarketPrice.getResTypeHistory = (k) => (k === 'machine' ? 45407788 : state.hist[k] || 0);
+    // 日高设为 49713703（> 最高买价），旧逻辑 maxPrice >= 49.71M 不成交
+    S.StrategyMarketPrice.getRecentDailyHigh = (k) => (k === 'machine' ? 49713703 : 0);
+    try {
+        S.StrategyMarket.exec(room, true);
+        const deals = state.deals.filter(d => d.resourceType === 'machine');
+        assert.ok(deals.length > 0, 'machine 成功 deal 成交卖给市场买单');
+        assert.equal(deals[0].type, 'buy');
+        assert.equal(deals[0].roomName, 'E51S26', 'deal 第三参为本房（卖方）房名 E51S26');
+        assert.ok(deals[0].amount >= 1);
+    } finally {
+        S.StrategyMarket.chainCost = origChainCost;
+        S.StrategyMarketPrice.getResTypeHistory = origGetPrice;
+    }
+});
+
+test('autoBuyHighProfitComponents：1000% 单品门槛下 candidates=[] 时仍执行低频链补料买 frame', () => {
+    const rooms = setupOpfChainRooms({
+        viable: { machine: { bid: 50000000, market: 45000000, cost: 8000000, depth: 10 } },
+    });
+    // 把所有商品历史毛利率压到 <1000%（模拟线上 diagBuy.candidates=[]）
+    for (const k of Object.keys(state.info)) {
+        const d = state.info[k];
+        if (k !== 'machine') d.profitMargin = 200; // machine profitMargin 也 < 1000
+        else d.profitMargin = 438;
+    }
+    const r5 = rooms.E51S26;
+    r5.storage.store.frame = 0; r5.terminal.store.frame = 0;
+    const plan = S.StationFactory.chainPlan();
+    assert.ok(plan.maxBuyPrice.frame > 0);
+    addExternalOrder('frame', 'sell', Math.floor(plan.maxBuyPrice.frame * 0.7), 20, 'W50N50');
+    state.deals.length = 0;
+    S.StrategyMarket.autoBuyHighProfitComponents();
+    assert.deepEqual(Array.from(S.Memory.diagBuy.candidates), [], '前置：1000% 门槛下 candidates 为空');
+    assert.ok(state.deals.some(d => d.resourceType === 'frame'), 'candidates 为空时链补料买入依然成交 frame');
+});
+
+
+test('chainRemainingNeed：缓存选品期内按实时 storage+terminal 现货闭环扣减，补足停造、消耗后恢复补产', () => {
+    resetMarket();
+    const r = makeRoom('E51S29', { L: 3, storage: { frame: 0 }, terminal: {} });
+    S.Game.rooms[r.name] = r;
+    S.ManagerRooms.getNormalRoom = () => [r];
+    const plan = { v: 2, tick: clock - 10, needUnits: { frame: 20 }, initStock: { frame: 0 } };
+    assert.equal(S.StationFactory.chainRemainingNeed(plan, 'frame'), 20);
+    // 在 factory.store 放 20 个卡厂尾货不算现货 → 仍需 20
+    r.factory.store.frame = 20;
+    assert.equal(S.StationFactory.chainRemainingNeed(plan, 'frame'), 20);
+    // 搬进 storage 现货达到目标 → 剩余需求归零（不再超产）
+    r.factory.store.frame = 0; r.storage.store.frame = 20;
+    S.Game.time = clock + 1;
+    assert.equal(S.StationFactory.chainRemainingNeed(plan, 'frame'), 0);
+    // 被下游消耗 → 剩余需求恢复
+    r.storage.store.frame = 2;
+    S.Game.time = clock + 2;
+    assert.equal(S.StationFactory.chainRemainingNeed(plan, 'frame'), 18);
+});
+
+test('noLevel 的 ghodium_melt 专用分支：读取 plan.needBars（不是旧 need），按缺口小批（≤2周期）压制', () => {
+    resetMarket();
+    const room = makeRoom('E41S19', { L: 0, storage: { G: 20000, energy: 100000, ghodium_melt: 0 }, terminal: {} });
+    room.find = () => [];
+    const origCP = S.StationFactory.chainPlan;
+    S.StationFactory.chainPlan = () => ({ v: 2, tick: S.Game.time, needBars: { ghodium_melt: 500 }, needUnits: {}, chainInputs: {} });
+    try {
+        const out = S.StationFactory.noLevel(room);
+        assert.ok(out && out.produceResType === 'ghodium_melt', 'needBars 触发 ghodium_melt 专用压制分支');
+        const gNeed = out.needs.find(p => p[0] === 'G');
+        // 500 根缺口 → ceil(500/100)=5 批，封顶 2 周期 → 2*100=200 根 bar，每根 5G → 1000 G
+        assert.ok(gNeed && gNeed[1] === 1000, `ghodium_melt 压制量按 2 周期 1000 G 封顶，实际 ${gNeed && gNeed[1]}`);
+    } finally {
+        S.StationFactory.chainPlan = origCP;
+        delete S.Game._meltPlanned;
+    }
+});
+
+test('needBalanceWithPowerFactoryRoom：同目标线不往返（zero ping-pong），且供货方 storage 余货会派 carrier 补进 terminal', () => {
+    resetMarket();
+    const rA = makeRoom('A_ROOM', { L: 4, storage: { energy: 100000 }, terminal: { energy: 50000 } });
+    const rB = makeRoom('B_ROOM', { L: 4, storage: { energy: 100000, composite: 300 }, terminal: { energy: 50000 } });
+    // 给 A/B 造 id 可用、可 addTask 的假 carrier
+    const mkC = () => {
+        const st = makeStore({}, 1000);
+        const c = { ticksToLive: 200, store: st, memory: { tasks: [] }, isFree() { return !this.memory.tasks.length; }, storeEmpty() { return true; }, addTask(t) { if (t.taskName) this.memory.tasks.push(t); else t.forEach(x => this.addTask(x)); } };
+        return c;
+    };
+    const cB = mkC();
+    rB._creeps = [cB];
+    rA.creeps = () => [];
+    rB.creeps = role => (!role || role === 'carrier') ? rB._creeps : [];
+    rA.flags = () => []; rB.flags = () => [];
+    rA.terminal.send = (res, amount, toName) => {
+        rA.terminal.store[res] = (rA.terminal.store[res] || 0) - amount;
+        const dest = rA.name === toName ? rA : (toName === rB.name ? rB : null);
+        if (dest) dest.terminal.store[res] = (dest.terminal.store[res] || 0) + amount;
+        return S.OK;
+    };
+    rB.terminal.send = (res, amount, toName) => {
+        rB.terminal.store[res] = (rB.terminal.store[res] || 0) - amount;
+        if (toName === rA.name) rA.terminal.store[res] = (rA.terminal.store[res] || 0) + amount;
+        return S.OK;
+    };
+    // A、B 的 localTargets 都含 composite（目标同为 100）；B 初始 stock 300（storage 里），terminal 只有 0
+    S.Memory.factoryChain = {
+        v: 2, tick: clock, score: { composite: 100 },
+        localTargets: { A_ROOM: { composite: 100 }, B_ROOM: { composite: 100 } },
+        l5Order: [], chainInputs: { composite: true },
+    };
+    S.ManagerRooms.getNormalRoom = () => [rA, rB];
+    S.StrategyResourceBalance.freightBudget = (fromRoom, toName, res, amount) => amount;
+
+    // 相位对齐到 A 的 10-tick 调拨 tick
+    S.Game.time = clock + ((10 - (clock % 10)) % 10) + (rA.hashCode() % 10 === 0 ? 0 : 0);
+    while ((S.Game.time + rA.hashCode()) % 10 !== 0) S.Game.time++;
+    S.StrategyResourceBalance.needBalanceWithPowerFactoryRoom(rA);
+    // A 自己 stock 0 < 100 想拉，B stock 300 > 100 有 surplus 但 B terminal 里 composite=0 → B 派 carrier 搬 storage→terminal，且 A 本轮不凭空拉货
+    assert.equal(S.StationCarry.roomMassStoreCnt(rA, 'composite'), 0, 'terminal 无货时不凭空 send');
+    assert.ok(cB.memory.tasks.length >= 2, 'B 供货方派出了 storage→terminal 的 carrier 搬运任务');
+
+    // 手动执行该 carrier 任务（把 storage composite 搬到 terminal）
+    const tasks = cB.memory.tasks.slice().reverse();
+    cB.memory.tasks = [];
+    for (const t of tasks) {
+        if (t.taskName === 'carryRes') {
+            const amt = Math.min(t.resCount, rB.storage.store[t.resType] || 0);
+            rB.storage.store[t.resType] -= amt; cB.store[t.resType] = (cB.store[t.resType] || 0) + amt;
+        } else if (t.taskName === 'fillRes') {
+            const amt = Math.min(cB.store[t.resType] || 0, t.resCount || cB.store[t.resType]);
+            rB.terminal.store[t.resType] = (rB.terminal.store[t.resType] || 0) + amt; cB.store[t.resType] -= amt;
+        }
+    }
+    // 连续模拟 60 轮 A、B 各自 10-tick 调拨：A 收到后总搬运次数有限、不会出现 A→B 和 B→A 反复互拉
+    let movesAB = 0, movesBA = 0;
+    for (const r of [rA, rB]) {
+        const origSend = r.terminal.send;
+        r.terminal.send = (res, amount, toName) => {
+            const rc = origSend(res, amount, toName);
+            if (rc === 0) { if (toName === rA.name) movesAB += amount; else movesBA += amount; }
+            return rc;
+        };
+    }
+    for (let round = 0; round < 60; round++) {
+        S.Game.time += 10;
+        rA.terminal._send = false; rB.terminal._send = false;
+        while ((S.Game.time + rA.hashCode()) % 10 !== 0) S.Game.time++;
+        S.StrategyResourceBalance.needBalanceWithPowerFactoryRoom(rA);
+        while ((S.Game.time + rB.hashCode()) % 10 !== 0) S.Game.time++;
+        S.StrategyResourceBalance.needBalanceWithPowerFactoryRoom(rB);
+    }
+    assert.ok(S.StationCarry.roomMassStoreCnt(rA, 'composite') > 0, 'A 最终收到了 composite');
+    assert.ok(movesAB + movesBA < 400, `搬运总量有界不循环倒运（A收 ${movesAB}，B收 ${movesBA}）`);
+    assert.equal(S.StationCarry.roomMassStoreCnt(rA, 'composite') + S.StationCarry.roomMassStoreCnt(rB, 'composite'), 300, 'composite 总量守恒无复制/丢失');
+});
+
+console.log(`done: ${passed} passed${process.exitCode ? ' (with failures)' : ''}`);

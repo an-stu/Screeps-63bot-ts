@@ -212,54 +212,306 @@ const pro = {
         return undefined;
     },
 
-    // Plan against actual shard inventory, consuming shared inputs only once.
-    // Stop at raw resources: inverse mineral/battery recipes are not supply.
+    /**
+     * shard2 低频生产计划（默认每 `factoryPlanInterval` = 3000 tick 重评一次，间隔内完全缓存不变）：
+     *  · 按 `factoryQuote` 全链保守净收益/冷却周期排序选「最赚」的 L5 成品（top 3 作为主目标，也给 L5 轮换/填缝顺序）；
+     *  · 自顶向下按层（L5→L0 商品）展开配方树，逐级累积批次需求后按可自由支配现货扣减；
+     *    抵扣库存只算 storage+terminal（卡在 factory 里没搬出来的尾货不算现货），并为中间品保留周转垫，
+     *    避免“别处漂着几个中间品就把整条上游需求截断”或卡厂尾货虚增库存导致 L5 断料；
+     *  · 输出 `needUnits`/`needCycles`/`targetStock`/`score`/`chainInputs`（链物料标记）、
+     *    `sell`（主卖成品列表）、`maxBuyPrice`（链内补料买价上限）与 `localTargets`（各 OPF 房本地缓冲目标，供跨房调拨）。
+     */
     chainPlan(): any {
         if (Game.shard.name !== "shard2" || !global.StrategyMarket?.factoryQuote ||
             !global.ManagerRooms?.getNormalRoom || !global.StrategyFactoryPowerCreep) return undefined;
         const gameAny = Game as any;
-        if (gameAny._factoryPlan) return gameAny._factoryPlan;
-        if (Memory.factoryChain?.tick <= Game.time && Game.time - Memory.factoryChain.tick < 10)
+        const interval = global.StrategyMarket.factoryPlanInterval ? StrategyMarket.factoryPlanInterval() : 3000;
+        if (gameAny._factoryPlan && gameAny._factoryPlan.v === 2 && Game.time - gameAny._factoryPlan.tick < interval)
+            return gameAny._factoryPlan;
+        if (Memory.factoryChain && Memory.factoryChain.v === 2 && Game.time - Memory.factoryChain.tick < interval)
             return gameAny._factoryPlan = Memory.factoryChain;
+
         const rooms = ManagerRooms.getNormalRoom().filter((r: any) => r.factory && r.terminal && r.storage);
-        const final = rooms.find((r: any) => StrategyFactoryPowerCreep.getPowerFactoryLevel(r) === 5);
-        if (!final) return undefined;
-        const stock: any = {};
-        const need: any = {};
-        const score: any = {};
-        const products: any[] = [];
-        for (const r of rooms) {
-            for (const store of [r.storage.store, r.terminal.store, r.factory.store])
-                for (const k in store) if (store[k] > 0) stock[k] = (stock[k] || 0) + store[k];
+        const finalRooms = rooms.filter((r: any) => StrategyFactoryPowerCreep.getPowerFactoryLevel(r) === 5);
+        if (!finalRooms.length) return undefined;
+        const final = finalRooms[0];
+        const availStock: any = {};
+        for (const r of ManagerRooms.getNormalRoom()) {
+            if (r.storage) for (const k in r.storage.store) if (r.storage.store[k] > 0)
+                availStock[k] = (availStock[k] || 0) + r.storage.store[k];
+            if (r.terminal) for (const k in r.terminal.store) if (r.terminal.store[k] > 0)
+                availStock[k] = (availStock[k] || 0) + r.terminal.store[k];
         }
-        const raw = new Set(["energy", "ops", "G", "U", "L", "K", "Z", "O", "H", "X", ...BASE_DEPOSITS]);
-        const consume = (key: string, n: number, weight: number): void => {
-            const used = Math.min(n, stock[key] || 0);
-            stock[key] = (stock[key] || 0) - used;
-            const missing = n - used;
-            const r = (COMMODITIES as any)[key];
-            if (!missing || !r || raw.has(key)) return;
-            const count = Math.ceil(missing / r.amount);
-            stock[key] += count * r.amount - missing;
-            need[key] = (need[key] || 0) + count;
-            score[key] = Math.max(score[key] || 0, weight);
-            for (const [k, qty] of Object.entries(r.components) as [string, number][]) consume(k, count * qty, weight);
-        };
+
+        const allL5: any[] = [];
+        const qMap: any = {};
         for (const key of Object.keys((HIGH_LEVEL_COMMODITIES as any)[5] || {})) {
             const q = StrategyMarket.factoryQuote(final, key);
             if (!q?.viable) continue;
             const r = (COMMODITIES as any)[key];
-            const target = Math.min(4, Math.max(2, q.depth));
-            products.push({
-                key, target, profit: Math.floor(q.profit), cost: Math.ceil(q.cost),
+            qMap[key] = q;
+            allL5.push({
+                key, target: Math.max(8, Math.min(24, (q.depth || 1) * 2)),
+                profit: Math.floor(q.profit), cost: Math.ceil(q.cost),
                 net: Math.floor(q.net), weight: q.profit * r.amount / r.cooldown,
             });
         }
-        products.sort((a: any, b: any) => b.weight - a.weight);
-        for (const p of products) consume(p.key, p.target, p.weight);
-        const plan = { tick: Game.time, products, need, score };
+        allL5.sort((a: any, b: any) => b.weight - a.weight);
+        const l5Order = allL5.map((p: any) => p.key);
+        const products = allL5.slice(0, 3);
+        const sell = products.map((p: any) => p.key);
+
+        const L0_SELLABLE = new Set<string>([RESOURCE_WIRE, RESOURCE_ALLOY, RESOURCE_CONDENSATE, RESOURCE_CELL]);
+        const isExpandable = (k: string): boolean => {
+            const r = (COMMODITIES as any)[k];
+            return !!(r && r.components && (r.level || L0_SELLABLE.has(k)));
+        };
+        const targetCycles: any = {};
+        const needCycles: any = {};
+        const needUnits: any = {};
+        const targetStock: any = {};
+        const score: any = {};
+        const chainInputs: any = {};
+        const needBars: any = {};
+        const keepReserveUnits = (k: string, level: number): number => {
+            const r = (COMMODITIES as any)[k];
+            if (!level) return 200;
+            return r.amount * (level <= 2 ? 3 : 2);
+        };
+
+        for (const p of products) {
+            targetCycles[p.key] = Math.max(targetCycles[p.key] || 0, Math.ceil(p.target / (COMMODITIES as any)[p.key].amount));
+            targetStock[p.key] = p.target;
+            score[p.key] = p.weight;
+        }
+
+        for (let level = 5; level >= 0; level--) {
+            const keys: string[] = level === 0
+                ? Array.from(L0_SELLABLE)
+                : Object.keys((HIGH_LEVEL_COMMODITIES as any)[level] || {});
+            for (const k of keys) {
+                if (!(level === 0 ? L0_SELLABLE.has(k) : (COMMODITIES as any)[k]?.level === level)) continue;
+                const targetC = targetCycles[k] || 0;
+                if (targetC <= 0) continue;
+                const r = (COMMODITIES as any)[k];
+                const usable = Math.max(0, (availStock[k] || 0) - keepReserveUnits(k, level));
+                const haveC = Math.floor(usable / r.amount);
+                const needC = Math.max(0, targetC - haveC);
+                needCycles[k] = needC;
+                needUnits[k] = needC * r.amount;
+                targetStock[k] = targetC * r.amount;
+                for (const [comp, qty] of Object.entries(r.components) as [string, number][]) {
+                    if (comp !== RESOURCE_ENERGY) chainInputs[comp] = true;
+                    if (needC && COMPRESSION_MAP[comp]) needBars[comp] = (needBars[comp] || 0) + qty * needC;
+                    if (!needC || comp === RESOURCE_ENERGY || !isExpandable(comp)) continue;
+                    const cr = (COMMODITIES as any)[comp];
+                    const compCycles = Math.ceil((qty * needC) / cr.amount);
+                    targetCycles[comp] = (targetCycles[comp] || 0) + compCycles;
+                    score[comp] = Math.max(score[comp] || 0, score[k] || 1);
+                }
+            }
+        }
+
+        // 各 OPF 房本地缓冲目标：本房等级上属于链上的产品，其直接组件备足数批本地生产用量。
+        const localTargets: any = {};
+        for (const room of rooms) {
+            const L = StrategyFactoryPowerCreep.getPowerFactoryLevel(room) || 0;
+            if (!L) continue;
+            const lt: any = {};
+            for (const pKey of Object.keys((HIGH_LEVEL_COMMODITIES as any)[L] || {})) {
+                const onChain = L === 5 ? l5Order.includes(pKey) : !!chainInputs[pKey];
+                if (!onChain) continue;
+                const rp = (COMMODITIES as any)[pKey];
+                const winCycles = Math.max(2, Math.ceil(1000 / rp.cooldown));
+                // L5 本地备料按主目标连续产出一轮的量（至少 4~6 批），避免只备 2 批料导致做一批就停料重进 fill；
+                // L1~L4 保持小批周转目标（4 批左右），随时按库存滚动补。
+                const localB = L === 5
+                    ? Math.min(12, Math.max(5, Math.ceil((products.find((x: any) => x.key === pKey)?.target || 10) / 2)))
+                    : Math.min(Math.max(2, winCycles), Math.max(4, Math.ceil((needCycles[pKey] || 2) / 2)));
+                for (const [c, q] of Object.entries(rp.components) as [string, number][]) {
+                    if (c === RESOURCE_ENERGY) continue;
+                    const amt = q * localB;
+                    const cap = ((COMMODITIES as any)[c]?.level || 0) >= 3 ? 1000 : 30000;
+                    lt[c] = Math.max(lt[c] || 0, Math.min(cap, amt));
+                }
+            }
+            localTargets[room.name] = lt;
+        }
+
+        // 补料买价上限：买该直接组件替换链上自制投入后，主成品仍满足 commodityMinMargin。
+        const maxBuyPrice: any = {};
+        if (global.StrategyMarket.chainUnitValue) {
+            const margin = Math.max(15, Number(Memory.marketSettings?.commodityMinMargin) || 15) / 100;
+            const memoIn = new Map<string, number>();
+            for (const p of products) {
+                const q0 = qMap[p.key];
+                const r = (COMMODITIES as any)[p.key];
+                const conservative = q0.cost + q0.profit;
+                const slack = Math.max(0, conservative / (1 + margin) - q0.cost);
+                for (const [k, n] of Object.entries(r.components) as [string, number][]) {
+                    if (k === RESOURCE_ENERGY || !(n > 0)) continue;
+                    const qPer = n / r.amount;
+                    const baseVal = StrategyMarket.chainUnitValue(k, memoIn);
+                    if (!(baseVal > 0) || !Number.isFinite(baseVal)) continue;
+                    const allow = Math.min(baseVal * 1.1, baseVal + slack / qPer);
+                    maxBuyPrice[k] = maxBuyPrice[k] ? Math.min(maxBuyPrice[k], allow) : allow;
+                }
+            }
+        }
+
+        const targetUnits: any = {};
+        for (const p of products) targetUnits[p.key] = p.target;
+        const initStock: any = {};
+        for (const k of Object.keys(targetStock)) initStock[k] = availStock[k] || 0;
+        const plan = {
+            v: 2, tick: Game.time, interval, products, l5Order, sell,
+            targetUnits, targetStock, needCycles, needUnits, need: needUnits, score, chainInputs, needBars,
+            initStock, maxBuyPrice, localTargets,
+        };
         Memory.factoryChain = plan;
         return gameAny._factoryPlan = plan;
+    },
+
+    /**
+     * 低频选品保持不变的前提下，按当前实时全 shard storage+terminal 库存相对选品时的净增量
+     * 折算「剩余链净需求」：库存目标补足后不再因缓存的 needUnits>0 继续超产中间品；被下游消耗后
+     * 现货回落又会自动恢复补产（价格低频、库存闭环）。
+     */
+    chainRemainingNeed(plan: any, key: string): number {
+        if (!plan) return 0;
+        const baseNeed = plan.needUnits?.[key] || 0;
+        if (baseNeed <= 0) return 0;
+        const g = Game as any;
+        if (!g._chainStockNow || g._chainStockNow.tick !== Game.time) {
+            const map: any = {};
+            if (global.ManagerRooms?.getNormalRoom) {
+                for (const r of ManagerRooms.getNormalRoom()) {
+                    if (r.storage) for (const k in r.storage.store) if (r.storage.store[k] > 0) map[k] = (map[k] || 0) + r.storage.store[k];
+                    if (r.terminal) for (const k in r.terminal.store) if (r.terminal.store[k] > 0) map[k] = (map[k] || 0) + r.terminal.store[k];
+                }
+            }
+            g._chainStockNow = { tick: Game.time, map };
+        }
+        const producedSincePlan = Math.max(0, (g._chainStockNow.map[key] || 0) - (plan.initStock?.[key] || 0));
+        return Math.max(0, baseNeed - producedSincePlan);
+    },
+
+    /**
+     * shard2 高级工厂选产（level 1~5）：
+     *  · tier-1：低频计划链需要的物料（含 `hydraulics`/`frame` 这类单卖 `factoryQuote` 不 viable、
+     *    但主链 `machine` 整体很赚的中间品——不再用单品 viable 卡死链上游）；
+     *  · tier-2：tier-1 本房暂时凑不齐料时，用本房能立即凑料且 `factoryQuote` viable 的商品填缝，工厂不停；
+     *  · 所有返回批次的 `needs` 都按本房 storage+terminal 现货算满批数，保证 `STAT_FILL` 不会凑不齐退回 `clear`。
+     */
+    shard2HighLevel(room: any, level: number): any {
+        const stock = (k: string): number => StationCarry.roomMassStoreCnt(room, k);
+        const plan = pro.chainPlan();
+        const sellSet = new Set<string>(plan?.sell || []);
+        const ltRoom = plan?.localTargets?.[room.name] || {};
+
+        if (level === 5) {
+            const cands: any[] = [];
+            for (const key of Object.keys((HIGH_LEVEL_COMMODITIES as any)[5] || {})) {
+                if (BASE_COMMODITY_SET.has(key)) continue;
+                const r = (COMMODITIES as any)[key];
+                const cyclesPer1000 = Math.max(1, Math.ceil(1000 / r.cooldown));
+                const possible = Math.min(cyclesPer1000, ...Object.entries(r.components).map(([k, n]: [string, any]) => Math.floor(stock(k) / n)));
+                if (possible < 1) continue;
+                const q = StrategyMarket.factoryQuote(room, key, possible);
+                if (!q?.viable) continue;
+                const idx = (plan?.l5Order || []).indexOf(key);
+                const weight = q.profit * r.amount / r.cooldown;
+                const score = idx >= 0 ? 1e12 - idx * 1e8 + Math.min(1e7, weight) : weight;
+                cands.push({ key, score, count: possible, r });
+            }
+            cands.sort((a: any, b: any) => b.score - a.score);
+            for (const c of cands) {
+                let count = c.count;
+                if (sellSet.has(c.key)) {
+                    const tU = plan?.targetStock?.[c.key] || 8;
+                    const localU = stock(c.key);
+                    count = Math.min(count, Math.max(1, Math.ceil((tU - localU) / c.r.amount)));
+                } else {
+                    count = Math.min(count, 1);
+                }
+                if (count < 1) continue;
+                const needs = (Object.entries(c.r.components) as [string, number][]).map(([k, n]) => [k, n * count]);
+                return { produceResType: c.key, needs, score: c.score, plannedAt: Game.time };
+            }
+            return undefined;
+        }
+
+        // level 1~4
+        const tier1: any[] = [];
+        const tier2: any[] = [];
+        for (const key of Object.keys((HIGH_LEVEL_COMMODITIES as any)[level] || {})) {
+            const r = (COMMODITIES as any)[key];
+            const cyclesPer1000 = Math.max(1, Math.ceil(1000 / r.cooldown));
+            const possible = Math.min(cyclesPer1000, ...Object.entries(r.components).map(([k, n]: [string, any]) => Math.floor(stock(k) / n)));
+            const chainNeed = pro.chainRemainingNeed(plan, key);
+            const onChain = !!plan?.chainInputs?.[key];
+            const localGoal = ltRoom[key] || (BASE_COMMODITY_SET.has(key) ? r.amount * 10 : Math.max(2 * (FACTORY_RES_MAX_NEED[key] || 0), r.amount));
+            const isBasic = BASE_COMMODITY_SET.has(key);
+
+            const makeBatch = (maxB: number, score: number): any => {
+                if (possible < 1 || maxB < 1) return null;
+                const count = Math.min(possible, maxB);
+                const needs = (Object.entries(r.components) as [string, number][]).map(([k, n]) => [k, n * count]);
+                return { produceResType: key, needs, score };
+            };
+
+            const localShort = localGoal - stock(key);
+            if (chainNeed > 0 || (onChain && localShort > 0)) {
+                const capU = chainNeed > 0 ? Math.max(chainNeed, localShort) : localShort;
+                const maxB = Math.max(1, Math.ceil(capU / r.amount));
+                const score = (plan?.score?.[key] || 1) + (chainNeed > 0 ? 1e6 : 0);
+                tier1.push({ key, possible, score, make: () => makeBatch(maxB, score) });
+                continue;
+            }
+            const capKeep = isBasic ? Math.max(localGoal, r.amount * 10)
+                : Math.min(MAX_COMMODITY_KEEP[level], Math.max(2 * (FACTORY_RES_MAX_NEED[key] || 0), 2 * r.amount));
+            if (stock(key) >= capKeep) continue;
+            if (!isBasic) {
+                if (!global.StrategyMarket?.factoryQuote) continue;
+                if (level >= 2) {
+                    const q = StrategyMarket.factoryQuote(room, key);
+                    if (!q?.viable) continue;
+                }
+            }
+            tier2.push({ key, possible, make: () => makeBatch(Math.max(1, Math.ceil((capKeep - stock(key)) / r.amount)), 0) });
+        }
+
+        tier1.sort((a: any, b: any) => b.score - a.score || stock(a.key) - stock(b.key));
+        for (const item of tier1) {
+            const out = item.make();
+            if (out) return out;
+        }
+        tier2.sort((a: any, b: any) => stock(a.key) - stock(b.key));
+        for (const item of tier2) {
+            const out = item.make();
+            if (out) return out;
+        }
+        // 全部 tier-1 都因本房缺料凑不齐一批时：按 tier-1 优先级给缺 bar 的链货小批压 bar（≤2 周期=200 根，约 40 tick 冷却），
+        // 非 bar 组件至少够 1 批才压，避免为远期死配方囤一堆 bar。
+        if (plan) {
+            for (const item of tier1) {
+                const com = (COMMODITIES as any)[item.key];
+                let nonBarReady = true;
+                for (const [k, n] of Object.entries(com.components) as [string, number][]) {
+                    if (k !== RESOURCE_ENERGY && !COMPRESSION_MAP[k] && stock(k) < n) { nonBarReady = false; break; }
+                }
+                if (!nonBarReady) continue;
+                for (const t of Object.keys(com.components)) {
+                    if (!COMPRESSION_MAP[t] || stock(t) >= com.components[t]) continue;
+                    const batch = (COMMODITIES as any)[t];
+                    const available = Math.min(2, ...Object.entries(batch.components).map(([k, n]: [string, any]) =>
+                        Math.floor((stock(k) - (k === RESOURCE_ENERGY ? 0 : BASE_COMPRESSION_RESERVE)) / n)));
+                    const bar = available > 0 && pro.checkNoLevelRes(room, t, available * batch.amount);
+                    if (bar) return bar;
+                }
+            }
+        }
+        return undefined;
     },
 
     // Only rank batches we can actually fill. Basic components keep their
@@ -312,6 +564,7 @@ const pro = {
         if (!pro.checkPowerCreep(room, pc)) return undefined;
 
         if (!level || room.factory?.level && room.factory.level !== level) return undefined;
+        if (Game.shard.name === "shard2") return pro.shard2HighLevel(room, level);
         const plan = pro.chainPlan();
         const ranked = pro.rankedBatch(room, level);
         if (ranked && (!plan || level === 5)) return ranked;
@@ -375,27 +628,51 @@ const pro = {
     noLevel(room: any): any {
         // 动态平衡：只有本房能量达到 FACTORY_MIN_ENERGY 才做基础商品/压缩合成（同 highLevel）。
         if (StationCarry.roomMassStoreCnt(room, RESOURCE_ENERGY) < FACTORY_MIN_ENERGY) return undefined;
-        // G melt is required by every L5 chain. Only use surplus G in
-        // idle factories and bound the batch by the actual chain shortfall.
+        // ghodium_melt 不在 compressBars 利润率扫描表里（COMPRESS_BAR_MAP 不含 G），链需求由 plan.needBars 单独驱动；
+        // 小批（≤2 周期 = 200 根）压自房 G 余量，供 L3 产 liquid 用。
         if (Game.shard.name === "shard2" && room.factory && room.terminal && !(Game as any)._meltPlanned) {
             const plan = pro.chainPlan();
             const melt = (COMMODITIES as any)[RESOURCE_GHODIUM_MELT];
             const free = StationCarry.roomMassStoreCnt(room, RESOURCE_GHODIUM) - BASE_COMPRESSION_RESERVE;
-            const count = Math.min(plan?.need[RESOURCE_GHODIUM_MELT] || 0, Math.floor(free / melt.components.G), BAR_BATCH_SIZE);
-            if (count > 0) {
-                const order = pro.checkNoLevelRes(room, RESOURCE_GHODIUM_MELT, count * melt.amount);
+            const localMelt = StationCarry.roomMassStoreCnt(room, RESOURCE_GHODIUM_MELT);
+            const meltShortUnits = Math.max(0, (plan?.needBars?.[RESOURCE_GHODIUM_MELT] || 0) - localMelt);
+            const cycles = Math.min(Math.ceil(meltShortUnits / melt.amount), Math.floor(free / melt.components.G), 2);
+            if (cycles > 0) {
+                const order = pro.checkNoLevelRes(room, RESOURCE_GHODIUM_MELT, cycles * melt.amount);
                 if (order) { (Game as any)._meltPlanned = true; return order; }
             }
         }
+        const planL0 = Game.shard.name === "shard2" && global.StrategyMarket?.depositL0Quote ? pro.chainPlan() : undefined;
         for (const com of BASE_DEPOSITS) {
-            if (StationCarry.roomMassStoreCnt(room, com) >= BASE_BATCH_SIZE
-                && StationCarry.roomMassStoreCnt(room, BASE_COMMODITIES_MAP[com]) < Math.max(3000, 2 * (FACTORY_RES_MAX_NEED[BASE_COMMODITIES_MAP[com]] || 0))) {
-                const produce = BASE_COMMODITIES_MAP[com];
+            const produce = BASE_COMMODITIES_MAP[com];
+            const l0Stock = StationCarry.roomMassStoreCnt(room, produce);
+            let allowMake = l0Stock < Math.max(3000, 2 * (FACTORY_RES_MAX_NEED[produce] || 0));
+            if (Game.shard.name === "shard2" && global.StrategyMarket?.depositL0Quote) {
+                const q = StrategyMarket.depositL0Quote(room, com);
+                const chainNeed = planL0?.needUnits?.[produce] || 0;
+                // 链上需要该 L0 作中间品，或卖 L0 净收益高于直接卖原矿时才造；否则原矿留着直卖更赚。
+                const wantMake = chainNeed > 0 || !!(q && q.makeL0);
+                const cap = q?.makeL0 ? Math.max(15000, 4 * (FACTORY_RES_MAX_NEED[produce] || 0)) : Math.max(6000, chainNeed + 2000);
+                allowMake = wantMake && l0Stock < cap;
+            }
+            if (allowMake && StationCarry.roomMassStoreCnt(room, com) >= BASE_BATCH_SIZE) {
                 const out = pro.checkNoLevelRes(room, produce, BASE_BATCH_SIZE * (COMMODITIES as any)[produce].amount);
                 if (out) return out;
             }
         }
-        for (const resType of BASE_COMPRESSION_LIST) {
+        let barOrder: string[] = BASE_COMPRESSION_LIST.slice();
+        let isOpfRoom = false;
+        if (Game.shard.name === "shard2" && planL0) {
+            const bs = planL0.score || {};
+            const cin = planL0.chainInputs || {};
+            const margins = (Memory.marketSettings && Memory.marketSettings.compressBars) || {};
+            barOrder = barOrder.sort((a: string, b: string) => (cin[b] ? 1 : 0) - (cin[a] ? 1 : 0)
+                || (bs[b] || 0) - (bs[a] || 0) || (margins[b] || 0) - (margins[a] || 0));
+            isOpfRoom = !!(global.StrategyFactoryPowerCreep?.getPowerFactoryLevel?.(room));
+        }
+        for (const resType of barOrder) {
+            // OPF 房填缝压 bar 只压链上需要的 bar，不压非链 bar 霸占高级工厂槽位（非 OPF 普通房压全品种 bar）。
+            if (isOpfRoom && planL0 && !planL0.chainInputs?.[resType]) continue;
             const rawType = BASE_COMPRESSION_MAP[resType];
             const barCnt = StationCarry.roomMassStoreCnt(room, resType);
             const rawCnt = StationCarry.roomMassStoreCnt(room, rawType);
@@ -413,7 +690,7 @@ const pro = {
                 const perBar = (COMMODITIES as any)[resType].components[rawType] / (COMMODITIES as any)[resType].amount;
                 const makeable = Math.floor((rawCnt - BASE_COMPRESSION_RESERVE) / perBar);
                 const batch = (COMMODITIES as any)[resType].amount;
-                const bars = Math.min(600, Math.floor(makeable / batch) * batch);
+                const bars = Math.min(isOpfRoom ? 300 : 600, Math.floor(makeable / batch) * batch);
                 if (bars >= batch) {
                     const out = pro.checkNoLevelRes(room, resType, bars);
                     if (out) return out;
@@ -436,7 +713,10 @@ const pro = {
             return StationCarry.roomMassStoreCnt(room, RESOURCE_BATTERY) >= 300
                 ? { produceResType: RESOURCE_ENERGY, needs: [[RESOURCE_BATTERY, 300]] } : undefined;
         const energy = pro.energyCheck(room);
-        if (energy && (energy.export || energy.produceResType === RESOURCE_ENERGY || Game.shard.name !== "shard2")) return energy;
+        // shard2 电池解压（battery→energy）只在能量真低（<8 万）时插队优先；其余先跑高级链生产，避免 L1 房光解压电池不干链货。
+        const energyFirst = energy && (energy.export || Game.shard.name !== "shard2"
+            || (energy.produceResType === RESOURCE_ENERGY && StationCarry.roomMassStoreCnt(room, RESOURCE_ENERGY) < 80000));
+        if (energyFirst) return energy;
         const high = pro.highLevel(room);
         if (high) return high;
         return energy || pro.noLevel(room);
@@ -445,6 +725,10 @@ const pro = {
     /** 生成进料/清理任务。 */
     generatorFillTask(room: any): any[] {
         if (room._carryFactory || !room.factory) return [];
+        // 已有 carrier 背着工厂任务（还在路上或搬运中）时不重复派车；regFun 是爬开干时才执行，
+        // 仅靠 _carryFactory 会在路上每 tick 再派一只新 carrier 重复抢同一批任务。
+        if (typeof room.creeps === "function" && room.creeps("carrier").some((c: any) =>
+            (c?.memory?.tasks || []).some((t: any) => t && t.regFun === "registerFactoryCarry"))) return [];
         const sm = room.memory[pro.stationName];
         if (!sm) return [];
         // A long cooldown must not lock the previous output in the factory.
@@ -471,7 +755,10 @@ const pro = {
         }
         if (sm.stat === STAT_CLEAR) {
             if (room.factory.store.getUsedCapacity() === 0) return [];
-            return [UtilsTask.task(room.storage, "fillAllTask", "registerFactoryCarry"),
+            // 清货到 terminal（空间充足时）：跨房 terminal.send 与 market.deal 都只从 terminal 走，
+            // 清进 storage 会导致 frame/machine 等躺在 storage 里既发不出也卖不掉。
+            const sink = (room.terminal && room.terminal.store.getFreeCapacity() > 5000) ? room.terminal : room.storage;
+            return [UtilsTask.task(sink, "fillAllTask", "registerFactoryCarry"),
                 UtilsTask.task(room.factory, "carryAllTask", "registerFactoryCarry")];
         }
         return [];
@@ -488,6 +775,8 @@ const pro = {
             sm.stat = STAT_CLEAR;
         // 用户 2026-12-08：不再用账号级 isEnergyAbundant 重置 FILL/PRODUCE；
         // 本房阈值由 noLevel/highLevel 的 FACTORY_MIN_ENERGY 控制。
+        // shard2 要求工厂尽可能不停：空闲/失败重试只歇 3 tick（原 20 tick），中间品到位后马上接活。
+        const sleepTime = Game.shard.name === "shard2" ? 3 : FACTORY_SLEEP_TIME;
         if (sm.lastCooldown <= Game.time) {
             if (sm.stat === STAT_CLEAR) { // 清理阶段
                 sm.powered = false;
@@ -500,7 +789,7 @@ const pro = {
                     }
                     const needProduce = pro.getProduceType(room);
                     if (!needProduce) {
-                        sm.lastCooldown = Game.time + FACTORY_SLEEP_TIME;
+                        sm.lastCooldown = Game.time + sleepTime;
                     } else {
                         (Game as any)._factoryStarted = true;
                         sm.produce = needProduce;
@@ -533,7 +822,7 @@ const pro = {
                 if (code !== OK && !needsPower && code !== ERR_TIRED) {
                     sm.lastFailure = { tick: Game.time, resource: resType, code };
                     sm.stat = STAT_CLEAR;
-                    sm.lastCooldown = Game.time + FACTORY_SLEEP_TIME;
+                    sm.lastCooldown = Game.time + sleepTime;
                     return;
                 }
                 if (needsPower) {
@@ -565,13 +854,15 @@ const pro = {
                     delete sm.lastFailure;
                     if ((COMMODITIES as any)[resType].level) sm.powered = true; // 高级商品改为 powered
                     sm.lastCooldown = Game.time + (COMMODITIES as any)[resType].cooldown;
-                    const type = _.keys((COMMODITIES as any)[resType].components)[0];
-                    if (room.factory.store[type] === (COMMODITIES as any)[resType].components[type]) {
-                        sm.lastCooldown = Game.time;
+                    // 任一组件已不够再做一批才清厂（旧代码用 === 判断首个组件，恰好剩 1 批料就提前清厂重做）。
+                    const comps = (COMMODITIES as any)[resType].components;
+                    const missingBatch = Object.keys(comps).some((k: string) => (room.factory.store[k] || 0) < comps[k]);
+                    if (missingBatch) {
+                        sm.lastCooldown = Game.time + sleepTime;
                         sm.stat = STAT_CLEAR;
                     }
                 } else if (code === ERR_TIRED) {
-                    sm.lastCooldown = Game.time + 20; // 冷却中，过 20 tick 再试，避免每 tick 空转
+                    sm.lastCooldown = Game.time + (Game.shard.name === "shard2" ? 3 : 20); // 冷却中短歇再试
                 } else {
                     sm.stat = STAT_CLEAR;
                 }

@@ -137,6 +137,18 @@ const COMPRESS_BAR_MAP: { [raw: string]: string } = {
     U: "utrium_bar", L: "lemergium_bar", K: "keanium_bar",
     Z: "zynthium_bar", O: "oxidant", H: "reductant", X: "purifier",
 };
+/** deposit 原矿 → 对应 0 级商品（与 StationFactory 的 BASE_COMMODITIES_MAP 对齐）。 */
+const DEPOSIT_TO_L0: { [deposit: string]: string } = {
+    [RESOURCE_SILICON]: RESOURCE_WIRE,
+    [RESOURCE_BIOMASS]: RESOURCE_CELL,
+    [RESOURCE_METAL]: RESOURCE_ALLOY,
+    [RESOURCE_MIST]: RESOURCE_CONDENSATE,
+};
+const DEPOSIT_LIST: string[] = [RESOURCE_SILICON, RESOURCE_METAL, RESOURCE_BIOMASS, RESOURCE_MIST];
+/** L0 商品挂卖/成交时留在本房周转的最低库存。 */
+const L0_WORKING_RESERVE = 1200;
+/** 低频选品默认间隔（tick）：平时不重算排名、不翻烧饼，稳定生产缓存商品。 */
+const FACTORY_PICK_INTERVAL_DEFAULT = 3000;
 /** 单笔商品 deal 的数量上限（防一笔吃穿对手单）。 */
 const MARKET_MAX_COMMODITY_DEAL = 10000;
 /** 单笔商品 deal 的数量下限（L0~L4 用；L5 另按 1 算）。 */
@@ -234,6 +246,34 @@ function expandCommodityChain(allCommodities: any, product: string, amount: numb
     return { t01, otherCost, opsCost, missing };
 }
 
+/** chainCost 内部单单位中间品机会成本（含可买价/自制价与进口能量预留），memo 防重复展开。 */
+function chainMakeUnitValue(r: any, n: number, energy: number, ops: number, memo: Map<string, number>): number {
+    let sum = r.level ? 100 * ops / n : 0;
+    for (const [k, amount] of Object.entries(r.components) as [string, number][]) {
+        sum += amount * (chainInputUnitValue(k, energy, ops, memo)
+            + (k !== RESOURCE_ENERGY && (COMMODITIES as any)[k] && !BASE_TERMINAL_SET.has(k) ? energy : 0));
+    }
+    return sum / r.amount;
+}
+
+function chainInputUnitValue(k: string, energy: number, ops: number, memo: Map<string, number>): number {
+    if (memo.has(k)) return memo.get(k)!;
+    memo.set(k, Infinity);
+    const prices = StrategyMarketPrice;
+    let value = prices.getResTypeHistory(k) || 0;
+    if ((COMMODITIES as any)[k]?.level || global.LEVEL0_DEPOSITS?.includes(k)) {
+        for (const o of pro.getAllOrdersCacheList(k, ORDER_BUY))
+            if (o.amount > 0 && o.price > 0 && isTerminalMarketOrder(o)
+                && !Game.market.orders[o.id] && !Game.rooms[o.roomName]?.my) value = Math.max(value, o.price);
+    }
+    if ((COMMODITIES as any)[k] && !BASE_TERMINAL_SET.has(k)) {
+        const r: any = (COMMODITIES as any)[k];
+        value = Math.max(value, chainMakeUnitValue(r, Math.max(1, Math.floor(1000 / r.cooldown)), energy, ops, memo));
+    }
+    memo.set(k, value > 0 ? value : Infinity);
+    return memo.get(k)!;
+}
+
 const pro: any = {
     /** 把 b 里的正数资源累加进 store（原地改并返回 store）。 */
     addStore(store: any, b: any): any {
@@ -262,32 +302,18 @@ const pro: any = {
         const energy = prices.getResTypeHistory(RESOURCE_ENERGY);
         const ops = prices.getResTypeHistory(RESOURCE_OPS);
         if (!(energy > 0 && ops > 0 && cycles >= 1)) return;
-        const memo = new Map<any, any>();
-        function input(k: string): number {
-            if (memo.has(k)) return memo.get(k);
-            memo.set(k, Infinity);
-            let value = prices.getResTypeHistory(k) || 0;
-            if ((COMMODITIES as any)[k]?.level || global.LEVEL0_DEPOSITS?.includes(k)) {
-                for (const o of pro.getAllOrdersCacheList(k, ORDER_BUY))
-                    if (o.amount > 0 && o.price > 0 && isTerminalMarketOrder(o)
-                        && !Game.market.orders[o.id] && !Game.rooms[o.roomName]?.my) value = Math.max(value, o.price);
-            }
-            if ((COMMODITIES as any)[k] && !BASE_TERMINAL_SET.has(k)) {
-                const r: any = (COMMODITIES as any)[k];
-                value = Math.max(value, make(r, Math.max(1, Math.floor(1000 / r.cooldown))));
-            }
-            memo.set(k, value > 0 ? value : Infinity);
-            return memo.get(k);
-        }
-        function make(r: any, n: number): number {
-            let sum = r.level ? 100 * ops / n : 0;
-            for (const [k, amount] of Object.entries(r.components) as [string, number][]) {
-                // 每个外购中间产物保守预留一次进口跳的运费。
-                sum += amount * (input(k) + (k !== RESOURCE_ENERGY && (COMMODITIES as any)[k] && !BASE_TERMINAL_SET.has(k) ? energy : 0));
-            }
-            return sum / r.amount;
-        }
-        return make((COMMODITIES as any)[key], cycles);
+        const r = (COMMODITIES as any)[key];
+        if (!r) return;
+        return chainMakeUnitValue(r, cycles, energy, ops, new Map<string, number>());
+    },
+
+    /** 单单位组件在 chainCost 口径下的机会成本（供链补料买价上限计算）。 */
+    chainUnitValue(k: string, memo?: Map<string, number>): number {
+        const prices = StrategyMarketPrice;
+        const energy = prices.getResTypeHistory(RESOURCE_ENERGY) || 0;
+        const ops = prices.getResTypeHistory(RESOURCE_OPS) || 0;
+        if (!(energy > 0 && ops > 0)) return 0;
+        return chainInputUnitValue(k, energy, ops, memo || new Map<string, number>());
     },
     // 按可成交的买单（而非最低卖价）给一批货估值；
     // 缺价原料不能算免费，也不计入自家订单。
@@ -331,6 +357,136 @@ const pro: any = {
         const conservative = Math.min(net, info.marketPrice);
         return { floor, net, depth, cost, profit: conservative - cost,
             viable: conservative >= floor && depth >= recipe.amount };
+    },
+
+    /** shard2 低频选品间隔（默认 3000 tick，Memory.marketSettings.factoryPickInterval 可调，最小 500）。 */
+    factoryPlanInterval(): number {
+        const v = Number(Memory.marketSettings && Memory.marketSettings.factoryPickInterval);
+        return Number.isFinite(v) && v >= 500 && v <= 200000 ? Math.floor(v) : FACTORY_PICK_INTERVAL_DEFAULT;
+    },
+
+    /** 当前有效的低频生产计划（v2 且未超过选品间隔；shard2 优先经 chainPlan 取缓存确保已初始化）。 */
+    activeFactoryChain(): any {
+        if (Game.shard.name === "shard2" && global.StationFactory?.chainPlan) {
+            const fresh = global.StationFactory.chainPlan();
+            if (fresh && fresh.v === 2) return fresh;
+        }
+        const plan = Memory.factoryChain;
+        if (!plan || plan.v !== 2 || !Number.isFinite(plan.tick)) return undefined;
+        return Game.time - plan.tick < pro.factoryPlanInterval() ? plan : undefined;
+    },
+
+    /** 该资源是否为当前链急需、暂不该被普通商品 deal 卖掉的中间品。 */
+    chainReservedForSale(resType: string): boolean {
+        if (Game.shard.name !== "shard2") return false;
+        const plan = pro.activeFactoryChain();
+        if (!plan) return false;
+        if ((plan.sell || []).includes(resType)) return false;
+        return !!(plan.needUnits && plan.needUnits[resType] > 0 && plan.chainInputs && plan.chainInputs[resType]);
+    },
+
+    /** 从 roomName 出发吃外部可达买单的最高到手净单价（扣除能量路费与能量成本）。 */
+    netBidUnit(resType: string, roomName: string, amountHint?: number): number {
+        if (!Game.market || !Game.market.getAllOrders) return 0;
+        const energy = StrategyMarketPrice.getResTypeHistory(RESOURCE_ENERGY) || 0;
+        let best = 0;
+        for (const o of pro.getAllOrdersCacheList(resType, ORDER_BUY)) {
+            if (!(o.amount > 0) || !(o.price > 0) || !isTerminalMarketOrder(o)) continue;
+            if (Game.market.orders[o.id] || Game.rooms[o.roomName]?.my) continue;
+            if (!marketTerminalLinked(roomName, o.roomName)) continue;
+            const a = Math.max(1, Math.min(o.amount, amountHint || o.amount));
+            const unit = o.price - Game.market.calcTransactionCost(a, roomName, o.roomName) * energy / a;
+            if (unit > best) best = unit;
+        }
+        return best;
+    },
+
+    /** 向 roomName 买货的最低到手单价（最低外部可达卖单 + 路费能量成本；排除自家卖单）。 */
+    deliveredAskUnit(resType: string, roomName: string): number {
+        if (!Game.market || !Game.market.getAllOrders) return 0;
+        const energy = StrategyMarketPrice.getResTypeHistory(RESOURCE_ENERGY) || 0;
+        let best = 0;
+        for (const o of pro.getAllOrdersCacheList(resType, ORDER_SELL)) {
+            if (!(o.amount > 0) || !(o.price > 0) || !isTerminalMarketOrder(o)) continue;
+            if (Game.market.orders[o.id] || Game.rooms[o.roomName]?.my) continue;
+            if (!marketTerminalLinked(roomName, o.roomName)) continue;
+            const txUnit = Game.market.calcTransactionCost(100, roomName, o.roomName) / 100 * energy;
+            const p = o.price + txUnit;
+            if (!best || p < best) best = p;
+        }
+        return best;
+    },
+
+    /**
+     * deposit → L0 商品（如 metal ↔ alloy）按「每批净收益」比价：
+     *  · 卖原矿：按一批合金消耗的原矿量卖掉可得 `rawBatchRevenue`（可达买单净价与挂卖净期望取高者）；
+     *  · 合成 L0 卖掉：卖出一批 L0 得 `l0BatchRevenue`，但要额外付出 bar（自压成本与买 bar 到手价取低者）
+     *    和能量成本 `otherCostPerBatch`。
+     * `netProfitPerBatch = l0BatchRevenue - rawBatchRevenue - otherCostPerBatch > 0` 时合成 L0 更赚（makeL0），
+     * 否则卖原矿更赚。`floorUnit`（每单位 L0 全成本含原矿机会成本）保证卖掉 L0 不会比直接卖原料更亏。
+     */
+    depositL0Quote(room: any, deposit: string): any {
+        if (!room?.name || !COMMODITIES) return undefined;
+        room.__l0Quotes = room.__l0Quotes || {};
+        if (room.__l0Quotes[deposit] !== undefined) return room.__l0Quotes[deposit];
+        const l0 = DEPOSIT_TO_L0[deposit];
+        const r = l0 ? (COMMODITIES as any)[l0] : undefined;
+        if (!r || !r.components) return undefined;
+        const prices = StrategyMarketPrice;
+        const energyPrice = prices.getResTypeHistory(RESOURCE_ENERGY) || 0;
+        const hasOrders = !!(Game.market && Game.market.getAllOrders);
+        const bidRaw = pro.netBidUnit(deposit, room.name, r.components[deposit] || 100);
+        const bidL0 = pro.netBidUnit(l0, room.name, r.amount || 20);
+        const listRaw = hasOrders ? pro.getMineralSellPrice(deposit) : 0;
+        const listL0 = hasOrders ? pro.getMineralSellPrice(l0) : 0;
+        const histRaw = prices.getResTypeHistory(deposit) || 0;
+        const histL0 = prices.getResTypeHistory(l0) || 0;
+        const rawNetUnit = Math.max(bidRaw, listRaw > 0 ? listRaw * 0.95 : 0, bidRaw > 0 ? 0 : histRaw);
+        const l0NetUnit = Math.max(bidL0, listL0 > 0 ? listL0 * 0.95 : 0, bidL0 > 0 ? 0 : histL0);
+
+        let otherCostPerBatch = 0;
+        let barCostPerUnit = 0;
+        let inputsMissing = false;
+        for (const [k, n] of Object.entries(r.components) as [string, number][]) {
+            if (k === deposit) continue;
+            let unit = 0;
+            if (k === RESOURCE_ENERGY) {
+                unit = energyPrice;
+            } else {
+                const cr: any = (COMMODITIES as any)[k];
+                const buyUnit = pro.deliveredAskUnit(k, room.name);
+                if (cr?.components && !cr.level) {
+                    const rawMin = Object.keys(cr.components).find((x: string) => x !== RESOURCE_ENERGY);
+                    if (rawMin) {
+                        const rawMinVal = pro.netBidUnit(rawMin, room.name) || prices.getResTypeHistory(rawMin) || 0;
+                        const perRaw = cr.components[rawMin] / cr.amount;
+                        const perE = (cr.components[RESOURCE_ENERGY] || 0) / cr.amount;
+                        const makeUnit = rawMinVal > 0 ? perRaw * rawMinVal + perE * energyPrice : 0;
+                        unit = makeUnit > 0 && buyUnit > 0 ? Math.min(makeUnit, buyUnit) : (makeUnit || buyUnit);
+                    }
+                }
+                if (!(unit > 0)) unit = buyUnit || prices.getResTypeHistory(k) || 0;
+                if (cr?.components && !cr.level) barCostPerUnit = unit;
+                if (!(unit > 0) && n > 0) inputsMissing = true;
+            }
+            otherCostPerBatch += (n || 0) * unit;
+        }
+        const outQty = r.amount || 1;
+        const rawQty = r.components[deposit] || 0;
+        const rawBatchRevenue = rawQty * rawNetUnit;
+        const l0BatchRevenue = outQty * l0NetUnit;
+        const totalCostPerBatch = rawBatchRevenue + otherCostPerBatch;
+        const unitCost = totalCostPerBatch / outQty;
+        const netProfitPerBatch = l0BatchRevenue - totalCostPerBatch;
+        const valid = rawNetUnit > 0 && l0NetUnit > 0 && !inputsMissing && energyPrice > 0;
+        const out = {
+            deposit, l0, valid, makeL0: valid && netProfitPerBatch > 0,
+            rawNetUnit, l0NetUnit, unitCost, floorUnit: unitCost,
+            rawBatchRevenue, l0BatchRevenue, otherCostPerBatch, barCostPerUnit,
+            netProfitPerBatch,
+        };
+        room.__l0Quotes[deposit] = out;
+        return out;
     },
 
     /** 建议售价表（最佳商品价 + ON_SALE 强制价），带 MARKET_SELL_PRICE_TTL 缓存。 */
@@ -517,7 +673,7 @@ const pro: any = {
             noCheap: [],
         };
         Memory.diagBuy = diag;
-        if (!candidates.length || !factoryRooms.length) return;
+        if (!factoryRooms.length) return;
 
         const bestPriceOf = (resType: any, type: any, fallback: any): number => {
             const list: any[] = pro.getAllOrdersCacheList(resType, type).filter((o: any) => o.amount > 0 && o.price > 0);
@@ -590,11 +746,11 @@ const pro: any = {
             });
         });
         // 低利润/无买单的商品：撤销它为“仍未被高利润商品需要”的原料买单。
-        // 例如 machine realMargin 795% < 1000% 时 metal 买单被撤销，
-        // 但 zynthium_bar / energy 仍被 organism 需要，保留。
+        // 链上计划物料（chainInputs）不受 1000% 单品门槛约束，不在这里撤。
+        const chainPlan = pro.activeFactoryChain();
         skippedCandidates.forEach(([resType, components]: any) => {
             for (const comp in components) {
-                if (keepComponents[comp]) continue;
+                if (keepComponents[comp] || chainPlan?.chainInputs?.[comp]) continue;
                 _.values(Game.market.orders).forEach((o: any) => {
                     if (o.type !== ORDER_BUY || o.resourceType !== comp || !o.remainingAmount) return;
                     if (!factoryRooms.some((r: any) => r.name === o.roomName)) return;
@@ -611,6 +767,46 @@ const pro: any = {
         diag.skipped = diag.skipped.slice(0, 5);
         diag.canceled = diag.canceled.slice(0, 8);
         diag.noCheap = diag.noCheap.slice(0, 8);
+        pro.autoBuyChainComponents(factoryRooms);
+    },
+
+    /**
+     * shard2 低频主链补料买入（每次 autoBuyHighProfitComponents 调一次，约 200 tick）：
+     * 只买 L1+ 链上中间品（如 machine 链的 frame/hydraulics/fixtures/tube），且 `deal` 到手单价
+     * 不超过 `plan.maxBuyPrice[comp]`（由主成品保守售价扣除其它投入后的可承受上限算出），
+     * 因此买得进就买、买贵了不买，不冻结信用点、不要求单品自身利润率 ≥1000%。
+     */
+    autoBuyChainComponents(factoryRooms: any[]): void {
+        if (Game.shard.name !== "shard2" || !global.StationFactory?.chainPlan) return;
+        if (!StationHive.isEnergyAbundant() || Game.market.credits < 1000000) return;
+        const plan = global.StationFactory.chainPlan();
+        if (!plan || plan.v !== 2 || !plan.localTargets || !plan.maxBuyPrice) return;
+        const actions: any[] = [];
+        const skips: any[] = [];
+        for (const room of factoryRooms) {
+            const lt = plan.localTargets[room.name];
+            if (!lt || actions.length >= 8) continue;
+            for (const comp of Object.keys(lt)) {
+                const targetQty = lt[comp];
+                if (!(targetQty > 0) || comp === RESOURCE_ENERGY || comp === RESOURCE_OPS) continue;
+                const cLevel = (COMMODITIES as any)[comp]?.level || 0;
+                if (cLevel < 1 || (plan.sell || []).includes(comp)) continue;
+                const cap = plan.maxBuyPrice[comp];
+                if (!(cap > 0)) continue;
+                const have = StationCarry.roomMassStoreCnt(room, comp) + (room.factory?.store?.[comp] || 0);
+                const gap = Math.floor(targetQty - have);
+                const minGap = cLevel >= 3 ? 1 : cLevel === 2 ? 3 : 10;
+                if (gap < minGap) continue;
+                const amount = Math.min(gap, cLevel >= 3 ? 10 : 80);
+                if (pro.buySome(room, comp, cap, amount)) {
+                    actions.push([room.name, comp, amount, Math.round(cap)]);
+                    if (actions.length >= 8) break;
+                } else {
+                    skips.push([room.name, comp, gap, Math.round(cap)]);
+                }
+            }
+        }
+        Memory.diagChainBuy = { t: Game.time, actions: actions.slice(0, 16), skips: skips.slice(0, 12) };
     },
 
     /**
@@ -965,10 +1161,11 @@ const pro: any = {
     },
 
     /**
-     * deposit 基础品（silicon/metal/biomass/mist）的溢出处理。
-     * 这四种是整条商品链的起点，默认每房留 10 万（原 3000 会把 biomass 卖掉，
-     * E41S23 的 deposit 房 E40S22 就直接挂单卖过）；`Memory.marketSettings.baseDepositKeep`
-     * 可调，设为 -1 表示永不卖。
+     * deposit 基础品（silicon/metal/biomass/mist）与对应 L0 商品（wire/alloy/cell/condensate）
+     * 按「净收益比价」二选一处理（`depositL0Quote`）：
+     *  · 卖原矿更赚：本房卖原矿（保留 `baseDepositKeep`，默认 10 万，-1 永不卖），并撤掉本房 L0 卖单；
+     *  · 合成 L0 卖掉更赚：本房优先把原矿合成 L0 卖（撤掉本房原矿卖单），L0 卖价不低于全成本底线
+     *    `floorUnit`（含原矿机会成本与 bar/能量投入），保留 `l0Keep` 周转库存供链上/本房使用。
      */
     autoSellDeposit(room: any): void {
         if (!room.storage || !room.terminal || !room.terminal.my) return;
@@ -976,23 +1173,118 @@ const pro: any = {
         const keep = Number(Memory.marketSettings && Memory.marketSettings.baseDepositKeep !== undefined
             ? Memory.marketSettings.baseDepositKeep
             : 100000);
-        if (keep < 0) return;  // 永不卖
-        for (const resType of [RESOURCE_SILICON, RESOURCE_METAL, RESOURCE_BIOMASS, RESOURCE_MIST]) {
-            const total = (room.storage.store[resType] || 0) + (room.terminal.store[resType] || 0);
-            const sellAmount = total - keep;
-            if (sellAmount < 100) continue;
-            const hasOrder = _.values(Game.market.orders).some((e: any) => e.remainingAmount > 0
-                && e.resourceType === resType && e.type === ORDER_SELL && e.roomName === room.name);
-            if (hasOrder) continue;
-            const price = pro.getMineralSellPrice(resType);
-            const code = Game.market.createOrder({
-                type: ORDER_SELL,
-                resourceType: resType,
-                price,
-                totalAmount: sellAmount,
-                roomName: room.name,
+        const plan = pro.activeFactoryChain();
+        const allMyOrders = _.values(Game.market.orders);
+        const ordersOf = (resType: string): any[] => allMyOrders.filter((e: any) => e.remainingAmount > 0
+            && e.resourceType === resType && e.type === ORDER_SELL && e.roomName === room.name);
+        const cancelAll = (list: any[], reason: string): void => {
+            list.forEach((o: any) => {
+                if (Game.market.cancelOrder(o.id) === OK)
+                    Logger.log("Market", `[cancelDeposit] ${room.name} ${o.resourceType} ${reason} ${o.id}`);
             });
-            if (code === OK) Logger.log("Market", `[sellDeposit] ${room.name} ${resType} ${sellAmount} @ ${price}`);
+        };
+        const refillTerminal = (resType: string): void => {
+            const storeCnt = room.storage.store[resType] || 0;
+            if (storeCnt <= 0 || room.terminal.store.getFreeCapacity(resType) < 1000) return;
+            const carrier = room.creeps("carrier").filter((e: any) => e.isFree() && e.storeEmpty() && e.ticksToLive > 90).head();
+            if (!carrier) return;
+            const amount = Math.min(storeCnt, room.terminal.store.getFreeCapacity(resType), 20000);
+            carrier.addTask([
+                UtilsTask.task(room.terminal, "fillRes", undefined, { resType, resCount: amount }),
+                UtilsTask.task(room.storage, "carryRes", undefined, { resType, resCount: amount }),
+            ]);
+        };
+        const sellOrdersClean = (resType: string): any[] => {
+            const mine = _.values(Game.market.orders).filter((e: any) => e.resourceType === resType && e.type === ORDER_SELL && e.roomName === room.name);
+            mine.filter((e: any) => !e.remainingAmount).forEach((e: any) => Game.market.cancelOrder(e.id));
+            let active = mine.filter((e: any) => e.remainingAmount > 0);
+            if (active.length > 1) {
+                active.slice(1).forEach((e: any) => Game.market.cancelOrder(e.id));
+                active = [active[0]];
+            }
+            return active;
+        };
+
+        for (const deposit of DEPOSIT_LIST) {
+            const l0 = DEPOSIT_TO_L0[deposit];
+            const q = pro.depositL0Quote(room, deposit);
+            if (q && q.makeL0) {
+                if (keep >= 0) cancelAll(ordersOf(deposit), "l0 more profitable");
+                const l0TargetLocal = plan?.localTargets?.[room.name]?.[l0] || 0;
+                const l0Keep = Math.max(L0_WORKING_RESERVE, l0TargetLocal);
+                const totalL0 = (room.storage.store[l0] || 0) + (room.terminal.store[l0] || 0);
+                const sellL0 = totalL0 - l0Keep;
+                if (sellL0 < 100) {
+                    cancelAll(ordersOf(l0), "below l0 keep");
+                    continue;
+                }
+                // 先吃扣除路费后仍高于成本底线的可达买单，立即回款。
+                if (!room.terminal.cooldown && !room.terminal._send) {
+                    const availTerm = Math.min(room.terminal.store[l0] || 0, sellL0);
+                    if (availTerm >= 20) {
+                        const energyPrice = StrategyMarketPrice.getResTypeHistory(RESOURCE_ENERGY) || 0;
+                        let bestOrder: any = null;
+                        let bestNet = 0;
+                        for (const o of pro.getAllOrdersCacheList(l0, ORDER_BUY)) {
+                            if (!(o.amount > 0) || !(o.price > 0) || !isTerminalMarketOrder(o)) continue;
+                            if (Game.market.orders[o.id] || Game.rooms[o.roomName]?.my) continue;
+                            if (!marketTerminalLinked(room.name, o.roomName)) continue;
+                            const amount = Math.min(o.amount, availTerm);
+                            const tx = Game.market.calcTransactionCost(amount, room.name, o.roomName);
+                            const unitNet = (o.price * amount - tx * energyPrice) / amount;
+                            if (unitNet >= q.floorUnit * 1.01 && unitNet > bestNet) {
+                                bestNet = unitNet; bestOrder = o;
+                            }
+                        }
+                        if (bestOrder) {
+                            const live = Game.market.getOrderById ? Game.market.getOrderById(bestOrder.id) : bestOrder;
+                            if (live && live.type === ORDER_BUY && live.resourceType === l0
+                                && live.price >= bestOrder.price && live.amount > 0) {
+                                let amount = Math.min(live.amount, availTerm);
+                                let tx = Game.market.calcTransactionCost(amount, room.name, live.roomName);
+                                const termE = room.terminal.store[RESOURCE_ENERGY] || 0;
+                                if (tx > termE && tx > 0) amount = Math.floor(amount * termE / tx * 0.95);
+                                tx = Game.market.calcTransactionCost(amount, room.name, live.roomName);
+                                if (amount >= 20 && tx <= termE && (amount * live.price - tx * energyPrice) / amount >= q.floorUnit) {
+                                    if (Game.market.deal(live.id, amount, room.name) === OK) {
+                                        Logger.log("Market", `[dealL0] ${room.name} ${l0} ${amount} @net ${bestNet.toFixed(2)} (> floor ${q.floorUnit.toFixed(1)})`);
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                const active = sellOrdersClean(l0);
+                refillTerminal(l0);
+                if (!active.length && sellL0 >= 1000) {
+                    const price = Math.round(Math.max(q.floorUnit * 1.02, pro.getMineralSellPrice(l0)) * 1000) / 1000;
+                    const code = Game.market.createOrder({
+                        type: ORDER_SELL, resourceType: l0 as MarketResourceConstant, price, totalAmount: sellL0, roomName: room.name,
+                    });
+                    if (code === OK) Logger.log("Market", `[sellL0] ${room.name} ${l0} ${sellL0} @ ${price} (raw net ${q.rawNetUnit.toFixed(1)})`);
+                }
+                continue;
+            }
+
+            // 原矿更赚：撤掉本房 L0 卖单，按保留量卖原矿。
+            cancelAll(ordersOf(l0), "raw more profitable");
+            if (keep < 0) continue;
+            const total = (room.storage.store[deposit] || 0) + (room.terminal.store[deposit] || 0);
+            const sellAmount = total - keep;
+            if (sellAmount < 100) {
+                cancelAll(ordersOf(deposit), "below keep");
+                continue;
+            }
+            const active = sellOrdersClean(deposit);
+            refillTerminal(deposit);
+            if (!active.length) {
+                const price = pro.getMineralSellPrice(deposit);
+                const code = Game.market.createOrder({
+                    type: ORDER_SELL, resourceType: deposit as MarketResourceConstant, price, totalAmount: sellAmount, roomName: room.name,
+                });
+                if (code === OK) Logger.log("Market", `[sellDeposit] ${room.name} ${deposit} ${sellAmount} @ ${price}`);
+            }
         }
     },
 
@@ -1511,10 +1803,16 @@ const pro: any = {
             })
             .sort((a: any, b: any) => b.profitMargin - a.profitMargin); // 按利润率降序排序
 
+        const planSell: { [k: string]: boolean } = {};
+        if (Game.shard.name === "shard2") {
+            const plan = pro.activeFactoryChain();
+            (plan?.sell || []).forEach((k: string) => { planSell[k] = true; });
+        }
         // 尝试卖出每个商品（按房间错开每 100 tick 一次，省 CPU）
         for (const item of sortedCommodities) {
             if (!doCommodityDeal) break;
             const resType = item.resType;
+            if (Game.shard.name === "shard2" && pro.chainReservedForSale(resType)) continue;
             let available = room.terminal.store[resType] || 0;
             // L5 商品的买单量通常只有 1~18 个（单价几千万），用 100 个的最小成交量
             // 会让 organism / machine / device / essence 永远吃不到单（实测 0 成交）。
@@ -1535,13 +1833,20 @@ const pro: any = {
             const historyAvg = StrategyMarketPrice.getResTypeHistory(resType);
             if (commodityLevel >= 3) {
                 const quote = pro.factoryQuote(room, resType);
-                if (!quote || !(historyAvg > 0) || !quote.depth) continue;
-                maxPrice = Math.max(maxPrice, quote.floor, historyAvg);
+                if (planSell[resType]) {
+                    if (!quote || !quote.depth) continue;
+                    maxPrice = Math.max(maxPrice, quote.floor);
+                } else {
+                    if (!quote || !(historyAvg > 0) || !quote.depth) continue;
+                    maxPrice = Math.max(maxPrice, quote.floor, historyAvg);
+                }
             }
             const dealPremium = Number(Memory.marketSettings && Memory.marketSettings.dealPremium || 0.1);
             let dailyHigh = 0;
             let dailyTolerance = 0;
-            if (commodityLevel >= 3 && StrategyMarketPrice.getRecentDailyHigh) {
+            if (planSell[resType] && commodityLevel >= 3) {
+                // 低频主卖品不叠日高/75 分位溢价：达到全链成本底线即卖。
+            } else if (commodityLevel >= 3 && StrategyMarketPrice.getRecentDailyHigh) {
                 dailyHigh = StrategyMarketPrice.getRecentDailyHigh(resType);
                 let tol = Number(Memory.marketSettings && Memory.marketSettings.dailyHighTolerance);
                 if (!(tol >= 0 && tol <= 1)) tol = 1.0;
@@ -1551,7 +1856,7 @@ const pro: any = {
             } else if (historyAvg > 0) {
                 maxPrice = Math.max(maxPrice, historyAvg * (1 + dealPremium));
             }
-            if (commodityLevel >= 3 && Game.shard.name === "shard2") {
+            if (commodityLevel >= 3 && Game.shard.name === "shard2" && !planSell[resType]) {
                 // 保留日高门槛；再用近几日的软高点兜底，
                 // 避免单日低成交量把底价拉回去。
                 const days: number[] = (StrategyMarketPrice.getHistory?.(resType) || [])
@@ -1741,6 +2046,29 @@ pro.getBestCommoditiesToSell = function (showDetail: any = false): any {
                 Logger.log("Market", `[最佳] ${seriesName}系列: ${item.resType} - 利润 ${item.profit.toFixed(3)} (${item.profitMargin.toFixed(1)}%)`);
             }
         });
+    }
+
+    // shard2 低频主链计划：急需中间品不外卖；选定的主卖商品（如 machine）确保进售价表。
+    if (Game.shard.name === "shard2") {
+        const plan = pro.activeFactoryChain();
+        if (plan) {
+            for (const k of Object.keys(bestCommodities)) {
+                if (pro.chainReservedForSale(k)) delete bestCommodities[k];
+            }
+            for (const key of plan.sell || []) {
+                if (bestCommodities[key]) continue;
+                const data = allCommodities[key];
+                if (data) {
+                    bestCommodities[key] = {
+                        price: data.minimumSellPrice,
+                        profitMargin: data.profitMargin || 100,
+                        marketPrice: data.marketPrice,
+                        level: data.level || 5,
+                        series: "低频主链",
+                    };
+                }
+            }
+        }
     }
 
     return bestCommodities;

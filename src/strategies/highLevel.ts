@@ -711,6 +711,19 @@ const pro: any = {
         }
 
         pro.carrierOperatorBoost(room);
+        // shard2 工厂进料/清货独立提前派车：旧位置在 carrierManager 末尾且包在
+        // `if (StorageCarryEnergyTasks.length)` 内、排在核弹/捡物之后，一旦 storage 能量任务为空
+        // 或前面环节把空闲车用完就直接 return——实测 E51S29 已产出的 3 个 frame 在 factory.store
+        // 躺 135+ tick 无人认领（stat=clear 卡死），L5 因缺 frame 停产 machine。放在 hive/boost 之后、
+        // 普通能量搬运之前，保证工厂 fill/clear 每趟必派车。
+        if (Game.shard.name === "shard2" && room.factory && room.storage && room.terminal && !room._carryFactory
+            && global.StationFactory) {
+            const ftasks = StationFactory.generatorFillTask(room);
+            if (ftasks.length) {
+                const fc = room.creeps("carrier").filter((e: any) => e.isFree() && e.storeEmpty() && e.ticksToLive > 40).head();
+                if (fc) fc.addTask(ftasks);
+            }
+        }
         freeCarries = room.creeps("carrier").filter((e: any) => e.isFree() && e.storeEmpty());
 
         const carryLinkTasks = StationSources.generatorCarryEnergyFromLinkTask(room); // 优先整理中央 link 的资源，这个最快
@@ -822,10 +835,12 @@ const pro: any = {
                 freeCarries.pop().addTask(task);
             if (!freeCarries.length) return;
 
-            // 填 factory
-            task = global.StationFactory ? StationFactory.generatorFillTask(room) : [];
-            if (freeCarries.length && task.length)
-                freeCarries.pop().addTask(task);
+            // 填 factory（shard2 已在上方提前独立派发，非 shard2 保留原路径）
+            if (Game.shard.name !== "shard2") {
+                task = global.StationFactory ? StationFactory.generatorFillTask(room) : [];
+                if (freeCarries.length && task.length)
+                    freeCarries.pop().addTask(task);
+            }
             if (!freeCarries.length) return;
         }
     },

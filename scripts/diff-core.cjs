@@ -189,7 +189,9 @@ function mkTower(energy, x, y) {
 
 function buildCases() {
     const cases = [];
-    const add = (group, expr) => cases.push({ group, expr });
+    // opts.tsSpec = true：TS 有意升级而与冻结 JS 不同的函数（JS 冻结规则：不回改 JS，改为只在 TS 侧
+    // 运行 expr 返回 true 的自身规格断言；expr 内自包含构造场景并恢复全局桩）。
+    const add = (group, expr, opts) => cases.push({ group, expr, tsSpec: !!(opts && opts.tsSpec) });
 
     for (const s of ["", "a", "W7N3", "strategy_outerHarvest_123", "0.78.811", "很长的中文测试字符串用于哈希校验"]) {
         add("Utils.hashCode", `Utils.hashCode(${JSON.stringify(s)})`);
@@ -288,7 +290,16 @@ function buildCases() {
         }
         for (const carryT of [10, 25, 40]) add("StationSources.getOuterHarCarrierBodyConfig3", `StationSources.getOuterHarCarrierBodyConfig(${e}, 20, ${carryT})`);
     }
-    add("StationSources.keeperInvaderSquadBody", "StationSources.keeperInvaderSquadBody()");
+    // TS 有意升级（T3RA XGHO2 盾 + 16 RA 体型），冻结 JS 仍为旧体型，按 JS 冻结规则改 TS 自身规格断言。
+    add("StationSources.keeperInvaderSquadBody", `(function(){
+        const c = StationSources.keeperInvaderSquadBody();
+        return !!(c && Array.isArray(c.body) && c.body.length === 50
+            && c.body[0] === 'tough' && c.body[4] === 'tough'
+            && c.body[5] === 'heal' && c.body[8] === 'heal'
+            && c.body[9] === 'ranged_attack' && c.body[24] === 'ranged_attack'
+            && c.body[25] === 'move' && c.body[49] === 'move'
+            && c.boostRes && c.boostRes.XKHO2 === 480 && c.boostRes.XGHO2 === 150);
+    })()`, { tsSpec: true });
     add("StationSources.keeperInvaderMeleeBody", "StationSources.outerKeeperMeleeDefenseBody()");
     add("StationSources.serializeRoadPath", `(function(){
         const paths = [
@@ -495,10 +506,58 @@ function buildCases() {
         add("StrategyPowerBank.zorteaTopBoostLevel", `StrategyPowerBank.zorteaTopBoostLevel(mkRoom({labs:[]}), 'damage', ${parts})`);
     }
     add("StrategyPowerBank.waveDamage", `(function(){ try { return StrategyPowerBank.waveDamage({pos:new RoomPosition(10,10,'W7N3')}, {hits: 100000, pos: new RoomPosition(12,12,'W7N3')}); } catch(e) { return 'E:'+e.message; } })()`);
-    add("StationFactory.chainPlan", "StationFactory.chainPlan()");
-    for (const fStore of [{ energy: 1000, battery: 500 }, { energy: 1000, silicon: 2000, metal: 2000 }]) {
-        add("StationFactory.getProduceType", `(function(){ const r = mkRoom({factory:true, factoryStore:${JSON.stringify(fStore)}, storageStore:${JSON.stringify(fStore)}}); Memory.rooms.W7N3 = { stationFactory: {} }; return StationFactory.getProduceType(r); })()`);
-    }
+    // TS shard2 低频净收益选品升级（冻结 JS 为 10-tick chainPlan）：非空场景 TS 自身规格断言。
+    add("StationFactory.chainPlan", `(function(){
+        if (Game.shard.name !== 'shard2') return StationFactory.chainPlan() === undefined;
+        const saved = { getRooms: ManagerRooms.getNormalRoom, fq: StrategyMarket.factoryQuote,
+            gl: StrategyFactoryPowerCreep.getPowerFactoryLevel, mem: Memory.factoryChain, ms: Memory.marketSettings, t: Game.time };
+        try {
+            Memory.marketSettings = Object.assign({}, Memory.marketSettings || {}, { factoryPickInterval: 1000 });
+            const st = { energy: 200000 };
+            const mkSt = (o) => Object.assign({}, o, { getUsedCapacity: k => o[k] || 0, getFreeCapacity: () => 100000 });
+            const r5 = { name: 'W99N99', factory: { store: mkSt({}) }, storage: { store: mkSt(st) }, terminal: { store: mkSt(st) } };
+            const r3 = { name: 'W98N99', factory: { store: mkSt({}) }, storage: { store: mkSt(st) }, terminal: { store: mkSt(st) } };
+            ManagerRooms.getNormalRoom = () => [r5, r3];
+            StrategyFactoryPowerCreep.getPowerFactoryLevel = r => (r === r5 ? 5 : (r === r3 ? 3 : 0));
+            StrategyMarket.factoryQuote = (room, key) => key === 'machine'
+                ? { viable: true, profit: 12000000, cost: 33000000, net: 49400000, depth: 5 } : undefined;
+            Game.time = 5000000;
+            const p1 = StationFactory.chainPlan();
+            Game.time = 5000500;
+            const p2 = StationFactory.chainPlan();
+            Game.time = 5001000;
+            const p3 = StationFactory.chainPlan();
+            return !!(p1 && p1.v === 2 && p1.sell.includes('machine')
+                && p1.needUnits && p1.needUnits.frame > 0 && p1.needUnits.hydraulics > 0
+                && p2.tick === p1.tick && p3.tick === 5001000);
+        } catch (e) { return false; }
+        finally {
+            ManagerRooms.getNormalRoom = saved.getRooms; StrategyMarket.factoryQuote = saved.fq;
+            StrategyFactoryPowerCreep.getPowerFactoryLevel = saved.gl; Memory.factoryChain = saved.mem;
+            Memory.marketSettings = saved.ms; Game.time = saved.t; Game._factoryPlan = undefined;
+        }
+    })()`, { tsSpec: true });
+    add("StationFactory.getProduceType", `(function(){
+        const origCP = StationFactory.chainPlan, origFQ = StrategyMarket.factoryQuote;
+        try {
+            if (Game.shard.name !== 'shard2') return typeof StationFactory.getProduceType === 'function';
+            const st = { energy: 150000, hydraulics: 4, frame: 8, fixtures: 12, tube: 48 };
+            const storeObj = Object.assign({}, st, { getUsedCapacity: k => st[k] || 0, getFreeCapacity: () => 100000, getAllResTypeCount: () => 1, getUsedCapacityAll: 0 });
+            const r5 = { name: 'W97N99', my: true, factory: { level: 5, store: storeObj }, storage: { store: storeObj }, terminal: { store: storeObj },
+                find: (t) => [{ name: 'OPF_PC', getNameSplit: () => ['OPF', 'PC'] }] };
+            storeObj.getUsedCapacity = k => st[k] || 0;
+            const savedGetPC = StrategyFactoryPowerCreep.getPowerCreep, savedGL = StrategyFactoryPowerCreep.getPowerFactoryLevel;
+            StrategyFactoryPowerCreep.getPowerFactoryLevel = () => 5;
+            StrategyFactoryPowerCreep.getPowerCreep = () => ({ ticksToLive: 1000, store: { ops: 500 }, mainRoom: () => r5 });
+            StationFactory.chainPlan = () => ({ v: 2, tick: Game.time, l5Order: ['machine'], sell: ['machine'],
+                targetStock: { machine: 8 }, needUnits: { machine: 4 }, chainInputs: { machine: true }, score: { machine: 1 }, localTargets: {} });
+            StrategyMarket.factoryQuote = () => ({ viable: true, profit: 10, cost: 10, net: 30, depth: 5 });
+            const out = StationFactory.getProduceType(r5);
+            StrategyFactoryPowerCreep.getPowerCreep = savedGetPC; StrategyFactoryPowerCreep.getPowerFactoryLevel = savedGL;
+            return !!(out && out.produceResType === 'machine');
+        } catch (e) { return false; }
+        finally { StationFactory.chainPlan = origCP; StrategyMarket.factoryQuote = origFQ; }
+    })()`, { tsSpec: true });
 
     add("OuterInvaderDefense.observeSKMixed", `(function(){
         Memory.rooms.W7N4 = {};
@@ -528,11 +587,34 @@ function runShard(otherShard, jsRoot, extraConstants) {
         }
     });
 
+    const runTsSpec = () => cases.map(c => {
+        if (!c.tsSpec) return { ok: true, json: null };
+        try {
+            const val = vm.runInContext(c.expr, ts.context, { timeout: 20000 });
+            return { ok: true, json: JSON.stringify(normHost(val)) };
+        } catch (e) {
+            return { ok: false, err: String((e && e.message) || e) };
+        }
+    });
+
     const rJs = runClean(js.context);
     const rTs = runClean(ts.context);
+    const rSpec = runTsSpec();
     const failures = [];
     let nonNullSmallPlans = 0;
     for (let i = 0; i < cases.length; i++) {
+        if (cases[i].tsSpec) {
+            const s = rSpec[i];
+            if (!s.ok || s.json !== 'true') {
+                failures.push({
+                    group: cases[i].group,
+                    expr: "[TS自身规格断言] " + cases[i].expr.replace(/\s+/g, " ").slice(0, 140),
+                    js: "(JS冻结，跳过对拍)",
+                    ts: s.ok ? String(s.json) : "THROW: " + s.err,
+                });
+            }
+            continue;
+        }
         const a = rJs[i], b = rTs[i];
         if (cases[i].group === "OuterInvaderPlan.smallHpChoose" && a.ok && b.ok) {
             const parsedA = JSON.parse(a.json), parsedB = JSON.parse(b.json);
