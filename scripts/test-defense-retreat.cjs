@@ -319,8 +319,13 @@ test('T3RA 专项：2 只 T3 XKHO2 高火力小队放行，2 只未强化低火�
         sandbox.Memory.rooms = { E56S26: { outerLairCount: 4, stationSources: { s1: data } } };
         const t3Plan = sandbox.StationSources.keeperInvaderSquadPlan(makeHarRoom([t3Ranger('t1'), t3Ranger('t2')]), spawnRoom, data, 'E56S26');
         assert.ok(t3Plan, '2 T3 XKHO2 invaders (240 ranged/t combined) must trigger T3RA squad plan');
-        assert.equal(t3Plan.boostRes.XKHO2, 600);
+        assert.equal(t3Plan.boostRes.XKHO2, 480);
+        assert.equal(t3Plan.boostRes.XGHO2, 150);
         assert.equal(t3Plan.body.length, 50);
+        assert.equal(t3Plan.body[0], 'tough');
+        assert.equal(t3Plan.body[5], 'heal');
+        assert.equal(t3Plan.body[9], 'ranged_attack');
+        assert.equal(t3Plan.body[25], 'move');
 
         sandbox.Memory.rooms = { E56S26: { outerLairCount: 4, stationSources: { s1: data } } };
         const t1Plan = sandbox.StationSources.keeperInvaderSquadPlan(makeHarRoom([t1Ranger('u1'), t1Ranger('u2')]), spawnRoom, data, 'E56S26');
@@ -358,6 +363,70 @@ test('repairWall keeps its stand until within repair range across a storage cont
     }
     worker.pos = pos(15,23);
     assert.equal(ctx.StationDefense.repairWallApproachPos(worker,wall),null);
+});
+
+test('T3RA 动态强化校验：缺 XGHO2 盾或缺 XKHO2 RA 提前回收，满编双强化不误回收', () => {
+    const oldTime = sandbox.Game.time;
+    const oldRooms = sandbox.Memory.rooms;
+    const oldCreeps = sandbox.Game.creeps;
+    sandbox.Game.time = 50000;
+    sandbox.Memory.rooms = {};
+    const roomName = 'S56';
+    const enemies = [{
+        id: 'inv_t3_chk', name: 'inv_t3_chk', ticksToLive: 1200, hits: 1000, hitsMax: 1000,
+        owner: { username: 'Invader' }, my: false, pos: new sandbox.RoomPosition(30, 20, roomName),
+        body: [...Array.from({ length: 3 }, () => ({ type: 'ranged_attack', hits: 100, boost: 'XKHO2' })),
+               ...Array.from({ length: 5 }, () => ({ type: 'move', hits: 100 }))],
+        getActiveBodyparts(t) { return this.body.filter(p => p.type === t && p.hits > 0).length; },
+    }];
+    const room = {
+        name: roomName, find(t) { return t === sandbox.FIND_HOSTILE_CREEPS ? enemies : []; },
+        getHostileCreeps() { return enemies; }, getHostileStructures() { return []; }, hashCode() { return 1; },
+    };
+    const homeRoom = { name: 'S58', spawn: [] };
+    sandbox.Game.rooms = { [roomName]: room, S58: homeRoom };
+    const mkK = (xkN, xgN) => {
+        const body = [
+            ...Array.from({ length: xgN }, () => ({ type: 'tough', hits: 100, boost: 'XGHO2' })),
+            ...Array.from({ length: 5 - xgN }, () => ({ type: 'tough', hits: 100 })),
+            ...Array.from({ length: 4 }, () => ({ type: 'heal', hits: 100 })),
+            ...Array.from({ length: xkN }, () => ({ type: 'ranged_attack', hits: 100, boost: 'XKHO2' })),
+            ...Array.from({ length: 16 - xkN }, () => ({ type: 'ranged_attack', hits: 100 })),
+            ...Array.from({ length: 25 }, () => ({ type: 'move', hits: 100 })),
+        ];
+        const task = { taskName: 'outerDefense', roomName, id: 's1', keeperInvaderRa: true };
+        return {
+            name: 'k_chk_' + xkN + '_' + xgN, id: 'k_chk_' + xkN + '_' + xgN, room, pos: new sandbox.RoomPosition(20, 20, roomName),
+            hits: 5000, hitsMax: 5000, ticksToLive: 1300, body, memory: { role: 'outerHarvestDefenser', roomName: 'S58', squadBoostRes: { XKHO2: 480, XGHO2: 150 }, tasks: [task] },
+            getActiveBodyparts(t) { return this.body.filter(p => p.type === t && p.hits > 0).length; },
+            heal() { return 0; }, rangedAttack() { return 0; }, move() { return 0; }, moveTo() { return 0; }, say() { return 0; },
+            popTask() { this.memory.tasks.pop(); return this; },
+            addTask(t) { this.memory.tasks.push(...(Array.isArray(t) ? t : [t])); return this; },
+            execLastTask() { const t = this.memory.tasks[this.memory.tasks.length - 1]; if (t && t.taskName === 'recycleCreep') this.recycledFlag = true; return this; },
+        };
+    };
+    try {
+        const badXg = mkK(16, 4);
+        sandbox.Game.creeps = { [badXg.name]: badXg };
+        sandbox.StationSources.outerDefenseKeeperInvaderRa(badXg, badXg.memory.tasks[0]);
+        assert.equal(badXg.recycledFlag, true, 'only 4/5 XGHO2 TOUGH must recycle before fighting');
+        assert.equal(badXg.memory.directRecycle, true);
+
+        const badRa = mkK(15, 5);
+        sandbox.Game.creeps = { [badRa.name]: badRa };
+        sandbox.StationSources.outerDefenseKeeperInvaderRa(badRa, badRa.memory.tasks[0]);
+        assert.equal(badRa.recycledFlag, true, 'only 15/16 XKHO2 RA must recycle before fighting');
+
+        const full = mkK(16, 5);
+        sandbox.Game.creeps = { [full.name]: full };
+        sandbox.StationSources.outerDefenseKeeperInvaderRa(full, full.memory.tasks[0]);
+        assert.equal(full.recycledFlag, undefined, 'fully boosted 16 XKHO2 + 5 XGHO2 must NOT recycle prematurely');
+        assert.equal(full.memory.keeperInvaderRaEngaged, true, 'full squad marks engaged');
+    } finally {
+        sandbox.Game.time = oldTime;
+        sandbox.Memory.rooms = oldRooms;
+        sandbox.Game.creeps = oldCreeps;
+    }
 });
 
 console.log(`done: ${passed} passed${process.exitCode ? ' (with failures)' : ''}`);

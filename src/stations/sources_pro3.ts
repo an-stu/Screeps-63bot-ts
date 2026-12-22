@@ -100,9 +100,11 @@ export const sourceMethods3: any = {
      *     TTL≈1245 时退回 ~497 XKHO2 + ~4,484 E 且 0 lab 冷却；每多等 100t 多亏 ~2,222 E）。
      */
     keeperInvaderSquadBody() {
+        // XGHO2 TOUGH 盾在前吸伤、HEAL 居中续航、XKHO2 RA 深护输出、MOVE 垫底保移速。
+        // 120 组/套件引擎矩阵：T3双远程 / T3双远程+奶 / 540与720重奶均 100% 清场、最低血量≥87%、RA全存活。
         return {
-            body: ManagerCreeps.calcBodyPart([[RANGED_ATTACK, 20], [HEAL, 5], [MOVE, 25]]),
-            boostRes: { [BOOST_RES.rangedAttack[2]]: 20 * 30 }, // 600 XKHO2
+            body: ManagerCreeps.calcBodyPart([[TOUGH, 5], [HEAL, 4], [RANGED_ATTACK, 16], [MOVE, 25]]),
+            boostRes: { XGHO2: 5 * 30, XKHO2: 16 * 30 }, // 150 XGHO2 + 480 XKHO2
         };
     },
     keeperInvaderSquadAssigned(targetName: any) {
@@ -214,12 +216,18 @@ export const sourceMethods3: any = {
     },
     outerDefenseKeeperInvaderRa(creep: any, task: any) {
         if (!creep || !task || !task.roomName) return;
-        // 必须带足 20 个 XKHO2 强化 RA（若 boost 失败/过期导致未强化满，未接战前立即原地回收，
-        // 绝不带半成品出门 timeout 白烧 TTL）。
+        // 必须带足本编制要求的 XKHO2 RA 与 XGHO2 TOUGH 强化（未强化满在出门接战前立即回收，不白烧 TTL）；
+        // 旧在途爬无 squadBoostRes 时回退原 600 XKHO2（20 RA）判据。
         if (!creep.memory.keeperInvaderRaEngaged && creep.memory.boostDoneTime !== Game.time) {
-            const xkho2Count = (creep.body || []).filter((p: any) =>
+            const br = creep.memory.squadBoostRes || { XKHO2: 600 };
+            const needXk = Math.round((br.XKHO2 || 0) / 30);
+            const needXg = Math.round((br.XGHO2 || 0) / 30);
+            const body = creep.body || [];
+            const xkho2Count = body.filter((p: any) =>
                 p && p.type === RANGED_ATTACK && p.hits > 0 && p.boost === "XKHO2").length;
-            if (xkho2Count < 20) return pro.retireKeeperInvaderRa(creep);
+            const xgCount = body.filter((p: any) =>
+                p && p.type === TOUGH && p.hits > 0 && p.boost === "XGHO2").length;
+            if (xkho2Count < needXk || xgCount < needXg) return pro.retireKeeperInvaderRa(creep);
         }
         const targetRoom = Game.rooms[task.roomName];
         // 在途（甚至还在主房刚 boost 完）若目标房有视野且已无 Invader → 立刻回家/原地回收，省掉整段来回损耗。

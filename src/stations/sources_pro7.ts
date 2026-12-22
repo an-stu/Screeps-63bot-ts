@@ -268,6 +268,7 @@ export const sourceMethods7: any = {
                 if (name && Game.creeps[name]) {
                     Game.creeps[name].memory.keeperInvaderRa = true;
                     Game.creeps[name].memory.directRecycle = true;
+                    Game.creeps[name].memory.squadBoostRes = squadCfg.boostRes;
                 }
                 return name;
             }
