@@ -129,6 +129,7 @@ export const sourceMethods3: any = {
         let invCount = 0;
         let aggCount = 0;
         let totalHeal = 0;
+        let totalIncoming = 0;
         let maxInvaderTtl = 0;
         let hasFiniteTtl = false;
         const mem = Memory.rooms && Memory.rooms[targetName];
@@ -141,8 +142,10 @@ export const sourceMethods3: any = {
             const invaders = allInvaders.filter((c: any) => pro.outerInvaderIsAggressive(c));
             invCount = allInvaders.length;
             aggCount = invaders.length;
-            totalHeal = allInvaders.reduce((sum: any, c: any) => sum + pro.outerInvaderDuoStats(c).heal, 0);
             for (const c of allInvaders) {
+                const ds = pro.outerInvaderDuoStats(c);
+                totalHeal += ds.heal || 0;
+                totalIncoming += (ds.attack || 0) + (ds.ranged || 0);
                 if (Number.isFinite(c.ticksToLive)) {
                     hasFiniteTtl = true;
                     if (c.ticksToLive > maxInvaderTtl) maxInvaderTtl = c.ticksToLive;
@@ -158,6 +161,7 @@ export const sourceMethods3: any = {
             invCount = liveUnits.length;
             aggCount = liveUnits.filter((u: any) => (u.attack || 0) > 0 || (u.ranged || 0) > 0).length;
             totalHeal = liveUnits.reduce((sum: any, u: any) => sum + (u.heal || 0), 0);
+            totalIncoming = liveUnits.reduce((sum: any, u: any) => sum + (u.attack || 0) + (u.ranged || 0), 0);
             for (const u of liveUnits) {
                 hasFiniteTtl = true;
                 const ttl = u.until - Game.time;
@@ -177,8 +181,10 @@ export const sourceMethods3: any = {
             }
         }
         if (aggCount < 2) return null;
-        // 只有 ≥3 只（含治疗小队）或治疗总量 ≥180/t 的重治疗 Invader 小队才值得动用 600 XKHO2。
-        if (invCount < 3 && totalHeal < 180) return null;
+        // ≥3 只或重治疗小队照常动用 600 XKHO2；2 只低火力普通怪不派 T3RA。
+        // 但高火力强化小队（合计有效火力 ≥180/t，如两只 XKHO2 远程 240/t）必须放行：
+        // 中九房 guardLegacy=false 且传统 outerInvaderCount>0 拦截，卡在 <3 会零防守空等 TTL（E56S26 实测）。
+        if (invCount < 3 && totalHeal < 180 && totalIncoming < 180) return null;
         // 必须从最后一次视野确认到明确剩余寿命，未知寿命一律不盲派强化兵。
         if (!hasFiniteTtl) return null;
         const cfg = pro.keeperInvaderSquadBody();

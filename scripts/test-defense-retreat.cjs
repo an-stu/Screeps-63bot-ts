@@ -277,4 +277,72 @@ test('传入 preferRoom 时优先回主房方向的最近出口，不被远处�
     }
 });
 
+test('T3RA 专项：2 只 T3 XKHO2 高火力小队放行，2 只未强化低火力仍拒绝（视野内与无视野一致）', () => {
+    const oldGameTime = sandbox.Game.time;
+    const oldRooms = sandbox.Memory.rooms;
+    const oldCreeps = sandbox.Game.creeps;
+    const oldBoostAble = sandbox.StationLab.boostAble;
+    sandbox.Game.time = 100000;
+    sandbox.Game.creeps = {};
+    sandbox.StationLab.boostAble = () => true;
+    try {
+        const t3Ranger = (id) => ({
+            id, owner: { username: 'Invader' }, hits: 1000, ticksToLive: 1200,
+            body: [
+                { type: 'tough', hits: 100, boost: 'XGHO2' }, { type: 'tough', hits: 100, boost: 'XGHO2' },
+                { type: 'ranged_attack', hits: 100, boost: 'XKHO2' }, { type: 'ranged_attack', hits: 100, boost: 'XKHO2' }, { type: 'ranged_attack', hits: 100, boost: 'XKHO2' },
+                ...Array.from({ length: 5 }, () => ({ type: 'move', hits: 100 })),
+            ],
+            getActiveBodyparts(type) { return this.body.filter(p => p.type === type && p.hits > 0).length; },
+        });
+        const t1Ranger = (id) => ({
+            id, owner: { username: 'Invader' }, hits: 1000, ticksToLive: 1200,
+            body: [
+                { type: 'tough', hits: 100 }, { type: 'tough', hits: 100 },
+                { type: 'ranged_attack', hits: 100 }, { type: 'ranged_attack', hits: 100 }, { type: 'ranged_attack', hits: 100 },
+                ...Array.from({ length: 5 }, () => ({ type: 'move', hits: 100 })),
+            ],
+            getActiveBodyparts(type) { return this.body.filter(p => p.type === type && p.hits > 0).length; },
+        });
+        const spawnRoom = { name: 'E58S26', energyCapacityAvailable: 12900, getEnergyCapacityAvailable() { return 12900; } };
+        const data = { id: 's1', roomName: 'E56S26', pathTime: 100, keeperTravelTime: 100 };
+        const makeHarRoom = (invs) => ({
+            name: 'E56S26', getHostileCreeps: () => invs,
+            getHostileStructures: () => [],
+            find(type) {
+                if (type === sandbox.FIND_HOSTILE_CREEPS) return invs;
+                if (type === sandbox.FIND_STRUCTURES || type === sandbox.FIND_HOSTILE_STRUCTURES) return [{ structureType: 'keeperLair' }];
+                return [];
+            },
+        });
+
+        sandbox.Memory.rooms = { E56S26: { outerLairCount: 4, stationSources: { s1: data } } };
+        const t3Plan = sandbox.StationSources.keeperInvaderSquadPlan(makeHarRoom([t3Ranger('t1'), t3Ranger('t2')]), spawnRoom, data, 'E56S26');
+        assert.ok(t3Plan, '2 T3 XKHO2 invaders (240 ranged/t combined) must trigger T3RA squad plan');
+        assert.equal(t3Plan.boostRes.XKHO2, 600);
+        assert.equal(t3Plan.body.length, 50);
+
+        sandbox.Memory.rooms = { E56S26: { outerLairCount: 4, stationSources: { s1: data } } };
+        const t1Plan = sandbox.StationSources.keeperInvaderSquadPlan(makeHarRoom([t1Ranger('u1'), t1Ranger('u2')]), spawnRoom, data, 'E56S26');
+        assert.equal(t1Plan, null, '2 unboosted 3RA invaders (60 ranged/t combined) must still reject T3RA squad');
+
+        sandbox.Memory.rooms = {
+            E56S26: {
+                outerLairCount: 4, stationSources: { s1: data },
+                outerInvaderIntel: { unknown: false, units: [
+                    { id: 't1', attack: 0, ranged: 120, heal: 0, until: sandbox.Game.time + 1200 },
+                    { id: 't2', attack: 0, ranged: 120, heal: 0, until: sandbox.Game.time + 1200 },
+                ] },
+            },
+        };
+        const blindPlan = sandbox.StationSources.keeperInvaderSquadPlan(null, spawnRoom, data, 'E56S26');
+        assert.ok(blindPlan, 'no-vision branch must also pass 2 T3 XKHO2 intel units with ranged=120 each');
+    } finally {
+        sandbox.Game.time = oldGameTime;
+        sandbox.Memory.rooms = oldRooms;
+        sandbox.Game.creeps = oldCreeps;
+        sandbox.StationLab.boostAble = oldBoostAble;
+    }
+});
+
 console.log(`done: ${passed} passed${process.exitCode ? ' (with failures)' : ''}`);
