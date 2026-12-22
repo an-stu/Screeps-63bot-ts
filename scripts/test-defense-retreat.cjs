@@ -345,4 +345,19 @@ test('T3RA 专项：2 只 T3 XKHO2 高火力小队放行，2 只未强化低火�
     }
 });
 
+test('repairWall keeps its stand until within repair range across a storage contour', () => {
+    const ctx = sandbox;
+    const pos = (x,y) => new ctx.RoomPosition(x,y,"E53S21");
+    const room = {name:"E53S21",storage:{pos:pos(6,14)}};
+    const wall = {id:"wall",structureType:"rampart",room,pos:pos(18,26)};
+    const worker = {room, memory:{repairWallStand:{key:"wall",x:15,y:23}}};
+    for (const y of [26,25,24]) {
+        worker.pos = pos(11,y);
+        const stand = ctx.StationDefense.repairWallApproachPos(worker,wall);
+        assert.deepEqual([stand?.x,stand?.y],[15,23]);
+    }
+    worker.pos = pos(15,23);
+    assert.equal(ctx.StationDefense.repairWallApproachPos(worker,wall),null);
+});
+
 console.log(`done: ${passed} passed${process.exitCode ? ' (with failures)' : ''}`);
