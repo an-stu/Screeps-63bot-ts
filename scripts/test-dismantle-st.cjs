@@ -338,6 +338,27 @@ s.Game.map.getRoomLinearDistance = (a, b) => {
         s.Game.rooms.W28N56 = targetNoPath;
         s.Game.rooms.W31N55.observer = { id: 'obA', observeRoom() {} };
         s.Game.rooms.W32N56.observer = { id: 'obB', observeRoom() {} };
+        // MIN_CPU 直调 observer：不进优先队列，每个 observer 每 tick 最多直调 1 次
+        {
+            s.MIN_CPU = true;
+            const obsCalls = [];
+            s.Game.rooms.W31N55.observer.observeRoom = (rn) => { obsCalls.push(['obA', rn]); return s.OK; };
+            s.Game.rooms.W32N56.observer.observeRoom = (rn) => { obsCalls.push(['obB', rn]); return s.OK; };
+            s.StationObserver.PriorityObserveRoomQueue = {};
+            s.Memory.dismantleSTOwners = {};
+            pro._obsPending = {};
+            const n1 = pro.queueAreaOwnershipChecks(makeFlag('mcFlag', 'W31N54', 25, 25, {}));
+            const n2 = pro.queueAreaOwnershipChecks(makeFlag('mcFlag2', 'W31N54', 25, 25, {}));
+            assert.ok(n1 >= 2, 'MIN_CPU 下直接下发 observeRoom');
+            assert.equal(n2, 0, '同 tick 内每台 observer 直调一次后不重复调用');
+            assert.equal(Object.keys(s.StationObserver.PriorityObserveRoomQueue).length, 0, 'MIN_CPU 直调模式不写没人消费的优先队列');
+            assert.equal(new Set(obsCalls.map(c => c[0])).size, 2, '两台 observer 都被用上');
+            s.MIN_CPU = false;
+            s.Memory.dismantleSTOwners = ownersCache;
+            s.Game.rooms.W31N55.observer.observeRoom = () => s.OK;
+            s.Game.rooms.W32N56.observer.observeRoom = () => s.OK;
+        }
+
 
         // 多 observer 区域分摊扫描：未知归属房会分摊进多个 observer 的优先队列
         s.Memory.dismantleSTOwners = {};

@@ -395,15 +395,21 @@ const pro: any = {
         const targetRoom = flag.pos.roomName;
         const maxDist = Math.min(12, Math.max(2, flag.memory.maxSpawnDist !== undefined ? Number(flag.memory.maxSpawnDist) : 8));
         const owners: any = (Memory as any)[OWNERS_KEY] || {};
+        const minCpu = !!(global as any).MIN_CPU;
         const pq: any = (global as any).StationObserver ? StationObserver.PriorityObserveRoomQueue : undefined;
-        if (!pq) return 0;
+        if (!minCpu && !pq) return 0;
         const obsRooms: any[] = Object.values(Game.rooms).filter((r: any) => r && r.my && r.observer && r.observer.observeRoom);
         if (!obsRooms.length) return 0;
         const already = new Set<string>();
-        for (const k of Object.keys(pq)) {
-            const arr = pq[k];
-            if (Array.isArray(arr)) for (const r of arr) already.add(r);
+        if (pq) {
+            for (const k of Object.keys(pq)) {
+                const arr = pq[k];
+                if (Array.isArray(arr)) for (const r of arr) already.add(r);
+            }
         }
+        // MIN_CPU 下 obOverRooms 停跑，直接下发 observeRoom 意图；3 tick 内已下发过的房不重复发。
+        const obsDone: { [id: string]: number } = pro._obsDone || (pro._obsDone = {});
+        const pendingRooms: { [rn: string]: number } = pro._obsPending || (pro._obsPending = {});
         let pushed = 0;
         for (let dx = -maxDist; dx <= maxDist && pushed < 150; dx++) {
             for (let dy = -maxDist; dy <= maxDist && pushed < 150; dy++) {
@@ -414,7 +420,24 @@ const pro: any = {
                 if (st && st.status && st.status !== "normal") continue;
                 const e = owners[rn];
                 if (e && Game.time - (e.t || 0) < 2000) continue;
-                // 选观测范围 ≤10 且当前优先队列最短的 observer
+                if (minCpu) {
+                    if (pendingRooms[rn] && Game.time - pendingRooms[rn] < 3) continue;
+                    let directObs: any;
+                    for (const r of obsRooms) {
+                        if (obsDone[r.observer.id] === Game.time) continue;
+                        if (Game.map.getRoomLinearDistance(r.name, rn) > 10) continue;
+                        directObs = r;
+                        break;
+                    }
+                    if (!directObs) continue;
+                    if (directObs.observer.observeRoom(rn) === OK) {
+                        obsDone[directObs.observer.id] = Game.time;
+                        pendingRooms[rn] = Game.time;
+                        already.add(rn);
+                        pushed++;
+                    }
+                    continue;
+                }
                 let bestObs: any;
                 let bestLen = Infinity;
                 for (const r of obsRooms) {
@@ -619,8 +642,10 @@ const pro: any = {
                 if ((Memory as any).dismantleSTSkipped) delete (Memory as any).dismantleSTSkipped[targetRoom];
                 if (Game.time % 25 === 0) pro.queueAreaOwnershipChecks(flag);
             } else {
-                if (Game.time % 5 === 0 || Game.time % 25 === 0) pro.queueAreaOwnershipChecks(flag);
-                if (!mem.routeCheckSince) mem.routeCheckSince = Game.time;
+                const minCpu = !!(global as any).MIN_CPU;
+                let issued = 0;
+                if (minCpu || Game.time % 5 === 0) issued = pro.queueAreaOwnershipChecks(flag);
+                if (issued > 0 || !mem.routeCheckSince) mem.routeCheckSince = Game.time;
                 if (Game.time - mem.routeCheckSince >= 100) {
                     mem.noSafeRoute = true;
                     (Memory as any).dismantleSTSkipped = (Memory as any).dismantleSTSkipped || {};
