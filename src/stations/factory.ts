@@ -407,7 +407,6 @@ const pro = {
     chainHighLevel(room: any, level: number): any {
         const stock = (k: string): number => StationCarry.roomMassStoreCnt(room, k);
         const plan = pro.chainPlan();
-        const sellSet = new Set<string>(plan?.sell || []);
         const ltRoom = plan?.localTargets?.[room.name] || {};
 
         if (level === 5) {
@@ -434,7 +433,7 @@ const pro = {
             cands.sort((a: any, b: any) => a.group - b.group
                 || (a.group === 0 ? a.idx - b.idx : b.weight - a.weight));
             for (const c of cands) {
-                let count = c.group === 0
+                const count = c.group === 0
                     ? Math.min(c.count, Math.max(1, Math.ceil((c.tU - c.localU) / c.r.amount)))
                     : Math.min(c.count, 1);
                 if (count < 1) continue;
