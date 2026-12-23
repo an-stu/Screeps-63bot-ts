@@ -527,28 +527,32 @@ const managerAutoPlanner = {
     },
 
     /**
-     * RCL8 末位 extension 修复：仅当第 60 槽因不可建造失败时，按道路邻接
+     * RCL7/8 仅缺一座 extension 且边缘格不可建时，按道路邻接
      * 选最近候选格补建。不动已建结构、不复用其它蓝图位，工地成功后才写回。
      */
     restoreLastExtension(room: Room): boolean | undefined {
         const roomAny = room as any;
         const layout = room.memory.structMap;
-        if (!room.my || room.level !== 8 || !room.storage?.my || room.memory.safeRecovery
-            || room.extension?.length !== 59 || typeof layout?.extension !== "string"
+        if (!room.my || (room.level !== 7 && room.level !== 8) || !room.storage?.my || room.memory.safeRecovery) return;
+        const limit = CONTROLLER_STRUCTURES[STRUCTURE_EXTENSION][room.level];
+        if (room.extension?.length !== limit - 1 || typeof layout?.extension !== "string"
             || !layout.road || room.constructionSite.length || roomAny._construct_builed
             || Game.time < (room.memory.nextExtensionCheck || 0)) return;
         room.memory.nextExtensionCheck = Game.time + 300;
         const key = (p: any): number => p.x + 50 * p.y;
         const planned: any[] = Utils.decodeLayoutPositions(layout.extension);
         const built = new Set<number>(room.extension.map((s: any) => key(s.pos)));
-        const missing = planned.filter((p: any) => !built.has(key(p)));
+        // The suffix belongs to future levels. Reserve it in occupied below,
+        // but never treat those slots as missing or move them forward.
+        const missing = planned.slice(0, limit).filter((p: any) => !built.has(key(p)));
         const failure = room.memory.autoBuild?.extensionFailure;
         const old = missing[0];
-        if (planned.length === 60) {
+        if (planned.length >= limit && planned.length <= CONTROLLER_STRUCTURES[STRUCTURE_EXTENSION][8]) {
             if (missing.length !== 1 || !failure || failure.code !== ERR_INVALID_TARGET
+                || !Number.isFinite(failure.tick) || failure.tick > Game.time
                 || failure.x !== old.x || failure.y !== old.y || Game.time - failure.tick > 600
                 || Math.min(old.x, old.y, 49 - old.x, 49 - old.y) !== 1) return;
-        } else if (planned.length !== 59 || missing.length) return;
+        } else if (room.level !== 8 || planned.length !== limit - 1 || missing.length) return;
         if (new Set(planned.map(key)).size !== planned.length || room.find(FIND_MY_CONSTRUCTION_SITES).length
             || room.find(FIND_NUKES).length || room.getHostileCreeps().length) return;
         const occupied = new Set<any>();
@@ -614,12 +618,12 @@ const managerAutoPlanner = {
             if (Game.time < (room.memory.nextBlueprintTierAudit || 0)) return;
             room.memory.nextBlueprintTierAudit = Game.time
                 + BLUEPRINT_TIER_AUDIT_INTERVAL + (Math.abs(room.hashCode()) % 300);
-            if (tier === 8 && managerAutoPlanner.restoreLastExtension?.(room)) return;
+            if (tier >= 7 && managerAutoPlanner.restoreLastExtension?.(room)) return;
             if (!managerAutoPlanner.blueprintTierHasGap(room)) return;
         } else if (Game.time < check.nextTick) return;
         // If an individual damaged blueprint throws, do not repeat it every tick.
         check.nextTick = Game.time + 61;
-        if (tier === 8 && managerAutoPlanner.restoreLastExtension?.(room)) return;
+        if (tier >= 7 && managerAutoPlanner.restoreLastExtension?.(room)) return;
         const result = managerAutoPlanner.tryCurrentBlueprintTier(room);
         check.state = result.state;
         if (result.state === "complete") delete check.nextTick;
