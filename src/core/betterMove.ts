@@ -42,7 +42,7 @@ let hostileCostMatrixClearDelay: any = 500; // 自动清理相应时间前创建
 const coreLayoutRange = 3; // 核心布局半径，离 storage 这个范围内频繁检查对穿（减少堵路等待）
 /** 永不踏入的房间（原 avoidRooms 数组；运行时会转成对象 map 并接受 Memory.betterMoveAvoidRooms 追加）。 */
 const AVOID_ROOMS: string[] = [
-    "W35N51", "W33N51", "W32N52", "W31N53", "W29N56", "W28N56", "E55S33", "E56S33", "E56S38", "W21N54", 'E59S29', 'W36N52',
+    "W33N51", "W32N52", "W31N53", "E55S33", "E56S33", "E56S38", "W21N54", 'E59S29', 'W36N52',
     // W31N59：Daozen 的 RCL8 塔房，W31N55 → W31N60（silicon deposit）最短路必经；2026-11-13
     // 三只 deposit 爬在南入口被塔团灭，绕行后仍可达（7 房 vs 原 5 房，findRoute 已验证）。
     "W31N59"

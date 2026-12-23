@@ -268,6 +268,9 @@ const pro: any = {
         if (global.WarAttackRoom && isCpuFeatureEnabled("combat") && ManagerFlags.hasPrefix("warAttackRoom")) {
             HelperError.catchError(() => WarAttackRoom.exec());
         }
+        if (global.StrategyDismantleST && ManagerFlags.hasPrefix("dismantleST")) {
+            HelperError.catchError(() => (global as any).StrategyDismantleST.exec(), "dismantleST");
+        }
         if (cpuProfile) {
             cpuProfile.commands = Game.cpu.getUsed() - phaseStart;
             phaseStart = Game.cpu.getUsed();
