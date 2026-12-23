@@ -208,127 +208,272 @@ function makeCreep(protoMethod, opts) {
     delete s.Game.flags[flag.name];
 }
 
-// ── 4. exec 派发：maxUnits、unban 目标房、cleared 后派 40C+10M 强化搬运 ──
+// ── 4. 串行单房/每旗1只/最近安全路线出兵/noSafeRoute 跳过/首扫清理 ──
+function roomXY(name) {
+    const m = name.match(/^([EW])(\d+)([NS])(\d+)$/);
+    return { x: m[1] === 'E' ? +m[2] : -+m[2], y: m[3] === 'N' ? -+m[4] : +m[4] };
+}
+function xyRoom(x, y) {
+    return (x >= 0 ? 'E' + x : 'W' + (-x)) + (y >= 0 ? 'S' + y : 'N' + (-y));
+}
+function mockFindRoute(from, to, opts) {
+    if (from === to) return [];
+    const s0 = roomXY(from), s1 = roomXY(to);
+    const prev = { [from]: null };
+    const q = [from];
+    while (q.length) {
+        const cur = q.shift();
+        if (cur === to) break;
+        const c = roomXY(cur);
+        const neighbors = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+        for (const [dx, dy] of neighbors) {
+            const nx = c.x + dx, ny = c.y + dy;
+            if (Math.abs(nx - s1.x) > 15 || Math.abs(ny - s1.y) > 15 || Math.abs(nx - s0.x) > 20 || Math.abs(ny - s0.y) > 20) continue;
+            const rn = xyRoom(nx, ny);
+            if (rn in prev) continue;
+            if (opts && opts.routeCallback && rn !== from && opts.routeCallback(rn, cur) === Infinity) continue;
+            prev[rn] = cur;
+            q.push(rn);
+        }
+    }
+    if (!(to in prev)) return s.ERR_NO_PATH;
+    const rev = [];
+    let cur = to;
+    while (cur && cur !== from) { rev.unshift({ exit: 1, room: cur }); cur = prev[cur]; }
+    return rev;
+}
+s.Game.map.findRoute = mockFindRoute;
+s.Game.map.getRoomLinearDistance = (a, b) => {
+    const pa = roomXY(a), pb = roomXY(b);
+    return Math.max(Math.abs(pa.x - pb.x), Math.abs(pa.y - pb.y));
+};
+
 {
     const origFlagsByPrefix = s.ManagerFlags.getFlagsByPrefix;
     const origHasPrefix = s.ManagerFlags.hasPrefix;
     const origTrySpawn = s.StationHive.trySpawn;
     const origBoostAble = s.StationLab.boostAble;
+    const origObserver = s.StationObserver;
     try {
-        const w = makeWorld('W29N56', 18, 10);
-        const tower = w.add(s.STRUCTURE_TOWER, 20, 10);
-        const storage = w.add(s.STRUCTURE_STORAGE, 12, 10, { store: { energy: 400000 } });
-        const stoRamp = w.add(s.STRUCTURE_RAMPART, 12, 10);
-        const targetRoom = {
-            name: 'W29N56', my: false, controller: { owner: { username: 'sidney' }, level: 8, safeMode: 0 },
-            getStructures: () => w.allStructs,
-            find: (t) => (t === s.FIND_STRUCTURES ? w.allStructs : []),
-            lookForAt: (t, x, y) => (t === s.LOOK_STRUCTURES ? (w.tileMap[x + ',' + y] || []) : []),
+        s.StationObserver = { requestRoom: () => true, PriorityObserveRoomQueue: {} };
+        s.StationLab.boostAble = (room, map) => {
+            const res = Object.keys(map)[0];
+            if (room.denyBoosts && room.denyBoosts.includes(res)) return false;
+            return true;
         };
-        const homeRoom = {
-            name: 'W32N56', my: true, level: 8, memory: {}, spawn: [{}], lab: [{}, {}, {}, {}, {}],
-            energyAvailable: 12900, currentEnergyAvailable: 12900, spawnFailure: false,
-            storage: { store: { energy: 100000, getFreeCapacity: () => 500000, getUsedCapacity: () => 100000 } },
-        };
-        s.Game.rooms = { W29N56: targetRoom, W32N56: homeRoom };
-        const flag = makeFlag('dismantleST_W29N56', 'W29N56', 25, 25, { maxUnits: 3, maxHaulers: 2 });
-        s.Game.flags = { [flag.name]: flag };
-        s.ManagerFlags.getFlagsByPrefix = (p) => (p === 'dismantleST' ? [flag] : []);
-        s.ManagerFlags.hasPrefix = (p) => p === 'dismantleST';
 
-        s.BetterMove.getAvoidRoomsMap().W29N56 = 1;
-        s.Memory.betterMoveAvoidRooms = ['W29N56', 'W31N53'];
+        // 无人认领中间房加入 Game.rooms 缓存归属；W30N55 设为第三人认领房
+        function mkForeignRoom(name, owner) {
+            return { name, my: false, controller: { owner: owner ? { username: owner } : null, level: owner ? 8 : 0, safeMode: 0 }, getStructures: () => [], find: () => [] };
+        }
+        function mkHome(name) {
+            return {
+                name, my: true, level: 8, memory: {}, spawn: [{}, {}, {}], lab: [{}, {}, {}, {}, {}],
+                energyAvailable: 12900, currentEnergyAvailable: 12900, spawnFailure: false,
+                storage: { store: { energy: 200000, getFreeCapacity: () => 500000, getUsedCapacity: () => 200000 } },
+            };
+        }
+        s.Game.rooms = {
+            W31N55: mkHome('W31N55'), W32N56: mkHome('W32N56'), W33N53: mkHome('W33N53'),
+            W30N55: mkForeignRoom('W30N55', 'otherPlayer'),
+        };
+
+        // 坐标偏移换算验证
+        assert.equal(pro.offsetRoomName('W31N55', 1, 0), 'W30N55');
+        assert.equal(pro.offsetRoomName('W31N55', -1, 0), 'W32N55');
+        assert.equal(pro.offsetRoomName('W31N55', 0, -1), 'W31N56');
+        assert.equal(pro.offsetRoomName('W31N55', 0, 1), 'W31N54');
+
+        // 预置局部区域已知归属缓存（除 W30N55 被他人认领外均无人认领）
+        const ownersCache = {};
+        for (let dx = -10; dx <= 10; dx++) {
+            for (let dy = -10; dy <= 10; dy++) {
+                const rn = pro.offsetRoomName('W29N56', dx, dy);
+                if (rn) ownersCache[rn] = { o: null, l: 0, t: s.Game.time };
+            }
+        }
+        ownersCache.W30N55 = { o: 'otherPlayer', l: 8, t: s.Game.time };
+        s.Memory.dismantleSTOwners = ownersCache;
+
+        // 4a. 跨房 findSafeRoute 不穿第三人认领房 W30N55
+        pro.clearRouteCache();
+        const rt = pro.findSafeRoute('W31N55', 'W29N56');
+        assert.ok(Array.isArray(rt) && rt.length > 0, '有安全绕行路线');
+        assert.ok(rt.every(step => step.room !== 'W30N55'), '安全路线绝不穿行他人认领的 W30N55');
+
+        // 4b. 自适应强化：有 X 用 X，无 X 退 T2，不往远房逃
+        const homeNear = s.Game.rooms.W31N55;
+        homeNear.denyBoosts = ['XKHO2', 'XLHO2'];
+        const adaptive = pro.selectBoostMapForRoom(homeNear, 'dismantle');
+        assert.ok(adaptive.KHO2 === 660 && adaptive.LHO2 === 360, 'XKHO2/XLHO2 不可用时退用 KHO2/LHO2');
+        assert.ok(adaptive.XGHO2 === 180 && adaptive.XZHO2 === 300, '库存够的项仍用 X 级');
+        homeNear.denyBoosts = [];
+
+        // 4c. 每旗默认 1 只 + 最近房出兵 + 多旗全局一次只做一间
+        s.Memory.dismantleSTLegacyCleaned = 1; // 本用例不测首扫（首扫单独测）
+        const wA = makeWorld('W29N56', 18, 10);
+        const towerA = wA.add(s.STRUCTURE_TOWER, 20, 10);
+        const stoA = wA.add(s.STRUCTURE_STORAGE, 12, 10, { store: { energy: 300000 } });
+        const targetA = {
+            name: 'W29N56', my: false, controller: { owner: { username: 'sidney' }, level: 8, safeMode: 0 },
+            getStructures: () => wA.allStructs,
+            find: (t) => (t === s.FIND_STRUCTURES ? wA.allStructs : []),
+            lookForAt: (t, x, y) => (t === s.LOOK_STRUCTURES ? (wA.tileMap[x + ',' + y] || []) : []),
+        };
+        const wB = makeWorld('W27N54', 18, 10);
+        wB.add(s.STRUCTURE_TOWER, 20, 10);
+        const targetB = {
+            name: 'W27N54', my: false, controller: { owner: { username: 'sidney' }, level: 8, safeMode: 0 },
+            getStructures: () => wB.allStructs,
+            find: (t) => (t === s.FIND_STRUCTURES ? wB.allStructs : []),
+            lookForAt: () => [],
+        };
+        // W28N56 模拟安全路径不存在（路由函数对它返回 ERR_NO_PATH）
+        const targetNoPath = {
+            name: 'W28N56', my: false, controller: { owner: { username: 'sidney' }, level: 8, safeMode: 0 },
+            getStructures: () => [], find: () => [], lookForAt: () => [],
+        };
+        s.Game.rooms.W29N56 = targetA;
+        s.Game.rooms.W27N54 = targetB;
+        s.Game.rooms.W28N56 = targetNoPath;
+        s.Game.rooms.W31N55.observer = { id: 'obA', observeRoom() {} };
+        s.Game.rooms.W32N56.observer = { id: 'obB', observeRoom() {} };
+
+        // 多 observer 区域分摊扫描：未知归属房会分摊进多个 observer 的优先队列
+        s.Memory.dismantleSTOwners = {};
+        const testFlag = makeFlag('tmpProbeFlag', 'W31N54', 25, 25, {});
+        const pushedN = pro.queueAreaOwnershipChecks(testFlag);
+        const qA = s.StationObserver.PriorityObserveRoomQueue.obA || [];
+        const qB = s.StationObserver.PriorityObserveRoomQueue.obB || [];
+        assert.ok(pushedN > 10, '区域扫描推送了未知归属房间');
+        assert.ok(qA.length > 0 && qB.length > 0, '优先观测分摊到了多个 observer 而非只压一个房');
+        s.StationObserver.PriorityObserveRoomQueue = {};
+        s.Memory.dismantleSTOwners = ownersCache;
+
+        const flagA = makeFlag('dismantleST_W29N56', 'W29N56');
+        const flagB = makeFlag('dismantleST_W27N54', 'W27N54');
+        const flagBad = makeFlag('dismantleST_W28N56', 'W28N56');
+        const flagList = [flagA, flagBad, flagB]; // 名字序: W27N54 < W28N56 < W29N56
+        s.Game.flags = { [flagA.name]: flagA, [flagB.name]: flagB, [flagBad.name]: flagBad };
+        s.ManagerFlags.getFlagsByPrefix = (p) => (p === 'dismantleST' ? flagList.filter(f => !f.removed) : []);
+        s.ManagerFlags.hasPrefix = (p) => p === 'dismantleST';
+        s.BetterMove.getAvoidRoomsMap().W28N56 = 1;
+        s.Memory.betterMoveAvoidRooms = ['W28N56', 'W31N53'];
+
+        s.Game.map.findRoute = (from, to, opts) => (to === 'W28N56' ? s.ERR_NO_PATH : mockFindRoute(from, to, opts));
+        pro.clearRouteCache();
+        pro._sawAborts = false;
 
         const spawned = [];
         let seq = 0;
         s.StationHive.trySpawn = (room, homeName, body, role, tasks) => {
-            const name = 'mock_' + (++seq);
-            const mem = { role, roomName: homeName, tasks: JSON.parse(JSON.stringify(tasks)) };
-            // 深拷贝后注册进 Game.creeps，模拟孵化占位计数
-            s.Game.creeps[name] = { name, memory: mem, pos: { x: 20, y: 20, roomName: homeName } };
-            spawned.push({ name, room: room.name, homeName, body, role, tasks, mem });
+            const name = 'u_' + (++seq);
+            const mem = { role, roomName: homeName, flagName: tasks[0].flagName, tasks: JSON.parse(JSON.stringify(tasks)) };
+            s.Game.creeps[name] = {
+                name, memory: mem, spawning: null, pos: { x: 20, y: 20, roomName: homeName },
+                suicide() { this.dead = true; },
+            };
+            spawned.push({ name, donor: room.name, role, tasks });
             return name;
         };
-        s.StationLab.boostAble = () => true;
 
-        // 每 tick 清 _dismantleSTTick（模拟下一 tick）连跑 5 次
-        for (let i = 0; i < 5; i++) { s.Game.time++; pro.exec(); }
-        assert.equal(spawned.length, 3, 'maxUnits=3 时最多同时 3 只拆解一体机（含孵化占位）');
-        assert.ok(spawned.every(u => u.role === pro.ROLE_DISMANTLE && u.tasks[0].taskName === 'dismantleST'));
-        assert.equal(spawned[0].tasks[1].taskName, 'boostCreepBodyPart');
-        assert.equal(spawned[0].tasks[1].requireFullT3, true, '一体机要求全 T3');
-        assert.equal(s.BetterMove.getAvoidRoomsMap().W29N56, undefined, '目标房从运行时 avoidRooms 移除');
-        assert.deepEqual(JSON.parse(JSON.stringify(s.Memory.betterMoveAvoidRooms)), ['W31N53'], '只移除目标房，保留其它持久回避房');
+        s.Memory.dismantleSTActive = flagA.name; // 指定先激活 W29N56
+        s.Game.time = 1000;
+        flagList.forEach(f => { f.memory.intelTick = 0; });
+        pro.exec();
+        assert.equal(spawned.length, 1, '第 1 tick 激活旗只派 1 只一体机');
+        assert.equal(spawned[0].donor, 'W31N55', 'W29N56 最近自家房是 W31N55（直线2房，比 W32N56 的 3 房更近）');
+        assert.equal(spawned[0].role, pro.ROLE_DISMANTLE);
+        assert.equal(flagB.memory.status, 'queued', '未激活旗标 queued 不派兵');
 
-        // 清掉 tower，但 storage 上还有 rampart → 仍未 cleared（不能 withdraw），继续补一体机而不是搬运
+        // 第 2~5 tick：第一只还活着 → 不再派第 2 只
+        for (let i = 0; i < 4; i++) {
+            s.Game.time++;
+            flagA.memory.intelTick = 0;
+            pro.exec();
+        }
+        assert.equal(spawned.length, 1, '一次只有 1 只一体机在外，活着期间绝不重复派');
+
+        // 杀掉第一只 → 下一 tick 从最近房补 1 只
+        delete s.Game.creeps[spawned[0].name];
+        s.Game.time++;
+        flagA.memory.intelTick = 0;
+        pro.exec();
+        assert.equal(spawned.length, 2, '第一只死后补 1 只，场上仍只有 1 只');
+
+        // 暂停支持 maxUnits = 0
+        delete s.Game.creeps[spawned[1].name];
+        flagA.memory.maxUnits = 0;
+        s.Game.time++;
+        flagA.memory.intelTick = 0;
+        pro.exec();
+        assert.equal(spawned.length, 2, 'maxUnits=0 时不派新一体机');
+        flagA.memory.maxUnits = 1;
+
+        // 推进 120 tick 让 W28N56 完成核实并标记 noSafeRoute，同时 W29N56 仍独占任务
+        for (let i = 0; i < 12; i++) {
+            s.Game.time += 10;
+            flagA.memory.intelTick = 0;
+            flagBad.memory.intelTick = 0;
+            pro.exec();
+        }
+        assert.equal(flagBad.memory.noSafeRoute, true, 'W28N56 无安全路线被标记 noSafeRoute');
+        assert.equal(flagBad.memory.status, 'noSafeRoute', 'W28N56 状态显示 noSafeRoute');
+        assert.ok(s.Memory.dismantleSTSkipped && s.Memory.dismantleSTSkipped.W28N56, 'dismantleSTSkipped 记录 W28N56');
+        assert.equal(flagB.memory.status, 'queued', '激活旗未完成前其他房仍排队，一次只做一个房间');
+        assert.ok(spawned.every(u => u.tasks[0].targetRoom !== 'W28N56'), '绝不为 W28N56 派任何单位');
+        assert.equal(s.BetterMove.getAvoidRoomsMap().W28N56, undefined, 'W28N56 已从运行时 move 回避删除');
+        assert.deepEqual(JSON.parse(JSON.stringify(s.Memory.betterMoveAvoidRooms)), ['W31N53']);
+
+        // W29N56 清完 spawn/tower → 派 40C+10M 搬运 → 搬空后删旗 → 自动轮到下一面可达旗 W27N54（跳过 noSafeRoute 的 W28N56）
+        wA.remove(towerA);
+        flagA.memory.maxUnits = 0;
         s.Game.creeps = {};
-        spawned.length = 0;
-        w.remove(tower);
-        s.Game.time += 10;
-        flag.memory.intelTick = 0;
+        s.Game.time += 2;
+        flagA.memory.intelTick = 0;
         pro.exec();
-        assert.equal(flag.memory.cleared, false, 'storage 上还有 rampart 时不算 cleared');
-        assert.ok(spawned.length > 0 && spawned.every(u => u.role === pro.ROLE_DISMANTLE), '继续补拆 ram 的一体机，不提前派搬运');
+        assert.equal(flagA.memory.cleared, true, 'W29N56 目标与开仓完成 cleared');
+        const hSpawn = spawned.filter(u => u.role === pro.ROLE_HAUL && u.tasks[0].flagName === flagA.name);
+        assert.equal(hSpawn.length, 1, '搬运阶段从最近房派强化搬运（第 1 tick 1 只）');
+        assert.deepEqual(JSON.parse(JSON.stringify(hSpawn[0].tasks[1].data)), { XKH2O: 1200, XZHO2: 300 }, '搬运强化 XKH2O+XZHO2');
 
-        // 清掉 storage rampart → cleared，改派 40C+10M 强化搬运
+        // 模拟搬运全部结束（无在队爬、空货持续超 300 tick）→ 自动删旗并切下一旗
         s.Game.creeps = {};
-        spawned.length = 0;
-        w.remove(stoRamp);
-        s.Game.time += 10;
-        flag.memory.intelTick = 0;
+        stoA.store = { energy: 0 };
+        flagA.memory.lootLeft = false;
+        flagA.memory.emptyLootSince = s.Game.time - 400;
+        s.Game.time += 2;
+        flagA.memory.intelTick = 0;
+        // targetA 仍有 storage 空 store，updateFlagIntel 会重算 lootLeft=false & cleared=true
         pro.exec();
-        s.Game.time += 1; // 每个出兵房每 tick 限 1 只本模块单位，下一 tick 补第 2 只
-        flag.memory.intelTick = 0;
+        assert.equal(flagA.removed, true, '任务搬空且回收完毕后自动删旗清理');
+        assert.ok(s.Memory.dismantleSTReports && s.Memory.dismantleSTReports.W29N56, '生成完成报告');
+        s.Game.time += 1;
+        flagList.forEach(f => { f.memory.intelTick = 0; });
         pro.exec();
-        assert.equal(flag.memory.cleared, true);
-        assert.equal(spawned.length, 2, 'cleared 后按 maxHaulers=2 派强化搬运（单房每 tick 限 1 只）');
-        assert.ok(spawned.every(u => u.role === pro.ROLE_HAUL && u.tasks[0].taskName === 'dismantleSTLoot'));
-        assert.deepEqual(JSON.parse(JSON.stringify(spawned[0].tasks[1].data)), { XKH2O: 1200, XZHO2: 300 });
+        assert.equal(s.Memory.dismantleSTActive, flagB.name, 'W29N56 删旗后自动切到下一面可达旗 W27N54（跳过 W28N56）');
 
-        // hauler 搬 storage：先 withdraw，装满后回主房 transfer（每 tick 1 次 transfer）
-        const storeMock = {
-            energy: 400000,
-            getFreeCapacity: () => 800000,
-            getUsedCapacity: () => 400000,
-            getResTypeList: () => ['energy'],
-        };
-        storage.store = storeMock;
-        const hTask = { taskName: 'dismantleSTLoot', flagName: flag.name, roomName: 'W29N56' };
-        const hauler = makeCreep('dismantleSTLoot', {
-            room: targetRoom, ticksToLive: 1400,
-            pos: w.pos(11, 10),
-            store: { energy: 0, getUsedCapacity: () => hauler._used, getFreeCapacity: () => 8000 - hauler._used },
-            _used: 0,
-            memory: { role: pro.ROLE_HAUL, roomName: 'W32N56', flagName: flag.name, tasks: [hTask] },
-        });
-        s.Game.creeps.hauler1 = hauler;
-        flag.memory.targetCount = 0;
-        flag.memory.cleared = true;
-        s.Creep.prototype.dismantleSTLoot.call(hauler);
-        assert.ok(hauler.calls.some(c => c[0] === 'withdraw' && c[1] === storage), '空仓贴近 storage 时 withdraw');
-        assert.ok(!hauler.calls.some(c => c[0] === 'rangedAttack' || c[0] === 'transfer'));
-
-        // 满载回家：主房 storage 一次只收一个 transfer
-        hauler._used = 8000;
-        hauler.store.energy = 8000;
-        hauler.room = homeRoom;
-        hauler.pos = { x: 9, y: 9, roomName: 'W32N56', isNearTo: () => true, isBorder: () => false };
-        homeRoom.storage.pos = { x: 10, y: 10, roomName: 'W32N56' };
-        const cap = homeRoom.storage.store.getFreeCapacity;
-        homeRoom.storage.store.getFreeCapacity = () => 500000;
-        s.Creep.prototype.dismantleSTLoot.call(hauler);
-        assert.equal(hauler.calls.filter(c => c[0] === 'transfer').length, 1, '每 tick 只发 1 次 transfer 回家卸货');
-
-        // 归属路线判定：他人认领中间房禁止，0 级/无 owner 房放行
-        const owners = { W30N55: { o: null, l: 0, t: s.Game.time }, W31N54: { o: 'someoneElse', l: 8, t: s.Game.time } };
-        assert.equal(pro.transitAllowed('W30N55', 'W31N55', 'W29N56', owners), true, '0 级无人认领房可通行');
-        assert.equal(pro.transitAllowed('W31N54', 'W31N55', 'W29N56', owners), false, '他人认领房不可穿行');
-        assert.equal(pro.transitAllowed('W31N54', 'W31N55', 'W31N54', owners), true, '终点目标房可放行');
+        // 4d. 首扫一次性清理旧单位 + 持久标记后不误杀新单位
+        const oldCreep = { memory: { role: 'dismantleST', roomName: 'E41S23', tasks: [{ taskName: 'dismantleST', targetRoom: 'W29N56' }] }, spawning: null, pos: { roomName: 'E41S23' }, dead: false, suicide() { this.dead = true; } };
+        const spawnOld = { memory: { role: 'dismantleST', roomName: 'E48S41', tasks: [{ taskName: 'boostCreepBodyPart' }] }, spawning: { remainingTime: 5 }, pos: { roomName: 'E48S41' }, dead: false, suicide() { this.dead = true; } };
+        s.Game.creeps = { oldCreep, spawnOld };
+        delete s.Memory.dismantleSTLegacyCleaned;
+        pro.sweepAborted(true);
+        s.Memory.dismantleSTLegacyCleaned = s.Game.time;
+        assert.equal(oldCreep.dead, true, '旧未出生/在房外旧单位直接自杀');
+        assert.equal(spawnOld.memory.tasks.length, 0, '孵化中旧单位先清空任务（停强化占 lab）');
+        assert.equal(spawnOld.dead, false, '孵化中不自杀等出生');
+        spawnOld.spawning = null;
+        pro.sweepAborted(false);
+        assert.equal(spawnOld.dead, true, 'dsAbort 出生后下一 sweep 自杀清理');
     } finally {
         s.ManagerFlags.getFlagsByPrefix = origFlagsByPrefix;
         s.ManagerFlags.hasPrefix = origHasPrefix;
         s.StationHive.trySpawn = origTrySpawn;
         s.StationLab.boostAble = origBoostAble;
+        s.StationObserver = origObserver;
+        s.Game.map.findRoute = mockFindRoute;
+        pro.clearRouteCache();
         s.Game.creeps = {};
         s.Game.flags = {};
         s.Game.rooms = {};

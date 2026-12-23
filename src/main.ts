@@ -268,7 +268,7 @@ const pro: any = {
         if (global.WarAttackRoom && isCpuFeatureEnabled("combat") && ManagerFlags.hasPrefix("warAttackRoom")) {
             HelperError.catchError(() => WarAttackRoom.exec());
         }
-        if (global.StrategyDismantleST && ManagerFlags.hasPrefix("dismantleST")) {
+        if (global.StrategyDismantleST) {
             HelperError.catchError(() => (global as any).StrategyDismantleST.exec(), "dismantleST");
         }
         if (cpuProfile) {

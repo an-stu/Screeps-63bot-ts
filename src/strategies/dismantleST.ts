@@ -8,10 +8,11 @@
  * 承担，压在下方的 lab/storage/terminal 本体不受伤害。
  *
  * 流程：
- *  1. 攻坚/开仓阶段：按 maxUnits（默认 3）补 T3 一体机
- *     `6 TOUGH + 22 RANGED_ATTACK + 10 MOVE + 12 HEAL`（与 TeamRaL1.raBody1/raBoost1 同配方，
- *     XGHO2/XKHO2/XZHO2/XLHO2：单体点射 880 伤/tick、自奶 576/tick、10 个 XZHO2 MOVE 消 80 疲劳
- *     抵消 40 非 MOVE 平原疲劳 → 平原满速）。
+ *  1. 攻坚/开仓阶段：按 maxUnits（默认 **1** —— 一面旗一次只在目标附近最近出兵房派 1 只）
+ *     补 `6 TOUGH + 22 RANGED_ATTACK + 10 MOVE + 12 HEAL` 一体机（TeamRaL1.raBody1 同体型；
+ *     强化按出兵房实际库存逐部位取买得起的最高档 XGHO2/XKHO2/XZHO2/XLHO2 → T2 → T1，
+ *     全 T3 时单体点射 880 伤/tick、自奶 576/tick、10 个 XZHO2 MOVE 平原满速）。
+ *     当前这只死了/寿命到了且任务未完才补下一只，绝不往远处房逃散（maxSpawnDist 默认 8）。
  *     目标顺序（只用单体 rangedAttack，绝不 rangedMassAttack、绝不 dismantle）：
  *      ① 敌方 tower（罩 ram 先打 ram）→ ② 敌方 spawn（罩 ram 先打 ram）；
  *      ③ 压在非己方 storage/terminal/lab/factory 上的敌方 rampart（只打 rampart 本体，不打下方建筑）；
@@ -26,8 +27,13 @@
  *     搬空且所有己方出勤爬回收完毕后写 Memory.dismantleSTReports[目标房] 并自动删旗
  *     （flag.memory.autoRemove === false 可保留空旗）。
  *
+ * 串行与安全路线规则：全局同一时间只激活一面旗（Memory.dismantleSTActive），做完一个房间
+ * 自动删旗再切下一个；未经安全路线核实的旗给 100 tick observer 观测窗口后标 noSafeRoute 跳过
+ * （写入 Memory.dismantleSTSkipped，若之后路线恢复可达会自动解除跳过）。
+ *
  * flag.memory 可选配置：
- *  spawnRoom / spawnRooms 指定优先出兵房；maxUnits（默认 3）；maxHaulers（默认 3）；
+ *  spawnRoom（严格单房出兵）/ spawnRooms（严格白名单出兵房）；maxSpawnDist（默认 8 直线房距）；
+ *  maxUnits（默认 1，0 = 暂停补一体机）；maxHaulers（默认 3，0 = 暂停搬运）；
  *  onlyDismantle（只清场不搬）；autoRemove（默认 true）。
  */
 
@@ -242,8 +248,8 @@ const pro: any = {
         const st = Game.map.getRoomStatus ? Game.map.getRoomStatus(roomName) : undefined;
         if (st && st.status && st.status !== "normal") return false;
         const vis = Game.rooms && Game.rooms[roomName];
-        if (vis && vis.controller) {
-            if (vis.my) return true;
+        if (vis) {
+            if (vis.my || !vis.controller) return true;
             return !roomControllerOwner(vis);
         }
         const entry = owners && owners[roomName];
@@ -251,13 +257,23 @@ const pro: any = {
         return !entry.o || entry.o === WHO_AM_I;
     },
 
+    clearRouteCache(): void {
+        pro._routeCache = {};
+    },
+
     findSafeRoute(fromRoom: string, toRoom: string): any[] | undefined {
         if (typeof Game.map.findRoute !== "function") return undefined;
+        const key = fromRoom + ">" + toRoom;
+        const cache = pro._routeCache || (pro._routeCache = {});
+        const hit = cache[key];
+        if (hit && Game.time - hit.t < 5) return hit.route;
         const owners = (Memory as any)[OWNERS_KEY] || {};
         const ret = Game.map.findRoute(fromRoom, toRoom, {
             routeCallback: (r: string) => pro.transitAllowed(r, fromRoom, toRoom, owners) ? 1 : Infinity,
         });
-        return Array.isArray(ret) ? ret : undefined;
+        const route = Array.isArray(ret) ? ret : undefined;
+        cache[key] = { t: Game.time, route };
+        return route;
     },
 
     safeMove(creep: any, destPos: any, opts?: any): any {
@@ -271,7 +287,10 @@ const pro: any = {
         if (!route) return ERR_NO_PATH;
         if (!route.length) return creep.moveTo(destPos, moveOpts);
         const nextRoom = route[0].room || route[0].roomName;
-        if (!nextRoom || nextRoom === curRoom) return creep.moveTo(destPos, moveOpts);
+        if (!nextRoom) return creep.moveTo(destPos, moveOpts);
+        const owners = (Memory as any)[OWNERS_KEY] || {};
+        if (!pro.transitAllowed(nextRoom, curRoom, dstRoom, owners)) return ERR_NO_PATH;
+        if (nextRoom === curRoom) return creep.moveTo(destPos, moveOpts);
         if (nextRoom === dstRoom) {
             return creep.moveTo(destPos, Object.assign({}, moveOpts, { maxRooms: 2 }));
         }
@@ -348,91 +367,163 @@ const pro: any = {
         const owners: any = (Memory as any)[OWNERS_KEY] || ((Memory as any)[OWNERS_KEY] = {});
         for (const rn in Game.rooms) {
             const r = Game.rooms[rn];
-            if (!r || !r.controller) continue;
-            owners[rn] = { o: r.my ? (roomControllerOwner(r) || WHO_AM_I) : roomControllerOwner(r), l: r.controller.level || 0, t: Game.time };
+            if (!r) continue;
+            if (!r.controller) owners[rn] = { o: null, l: 0, t: Game.time };
+            else owners[rn] = { o: r.my ? (roomControllerOwner(r) || WHO_AM_I) : roomControllerOwner(r), l: r.controller.level || 0, t: Game.time };
         }
         if (Game.time % 1000 === 0) {
             for (const rn in owners) if (Game.time - (owners[rn].t || 0) > 50000) delete owners[rn];
         }
     },
 
-    queueRouteOwnershipChecks(targetRoom: string, fromRooms: string[]): void {
-        if (!global.StationObserver || typeof StationObserver.requestRoom !== "function") return;
-        if (typeof Game.map.findRoute !== "function") return;
+    /** 房名偏移（官方坐标换算：W<n> x=-n-1，N<n> y=-n-1），供局部区域批量枚举。 */
+    offsetRoomName(roomName: string, dx: number, dy: number): string | undefined {
+        const m = roomName.match(/^([EW])(\d+)([NS])(\d+)$/);
+        if (!m) return undefined;
+        const x = (m[1] === "E" ? Number(m[2]) : -Number(m[2]) - 1) + dx;
+        const y = (m[3] === "N" ? -Number(m[4]) - 1 : Number(m[4])) + dy;
+        const xs = x >= 0 ? "E" + x : "W" + (-x - 1);
+        const ys = y >= 0 ? "S" + y : "N" + (-y - 1);
+        return xs + ys;
+    },
+
+    /**
+     * 把目标周围 Chebyshev maxSpawnDist 内归属未知/过期的正常房间，按队列负载分摊到全部自家 observer 的
+     * PriorityObserveRoomQueue（obOverRooms 每 tick 优先消费），避免只查单条路线漏掉绕行侧路房间。
+     */
+    queueAreaOwnershipChecks(flag: any): number {
+        const targetRoom = flag.pos.roomName;
+        const maxDist = Math.min(12, Math.max(2, flag.memory.maxSpawnDist !== undefined ? Number(flag.memory.maxSpawnDist) : 8));
         const owners: any = (Memory as any)[OWNERS_KEY] || {};
-        let requested = 0;
-        for (const from of fromRooms) {
-            const raw = Game.map.findRoute(from, targetRoom, {
-                routeCallback: (r: string) => {
-                    const st = Game.map.getRoomStatus ? Game.map.getRoomStatus(r) : undefined;
-                    return !st || st.status === "normal" ? 1 : Infinity;
-                },
-            });
-            if (!Array.isArray(raw)) continue;
-            for (const step of raw as any[]) {
-                const rn = step.room || step.roomName;
-                if (!rn || rn === targetRoom || Game.rooms[rn]) continue;
+        const pq: any = (global as any).StationObserver ? StationObserver.PriorityObserveRoomQueue : undefined;
+        if (!pq) return 0;
+        const obsRooms: any[] = Object.values(Game.rooms).filter((r: any) => r && r.my && r.observer && r.observer.observeRoom);
+        if (!obsRooms.length) return 0;
+        const already = new Set<string>();
+        for (const k of Object.keys(pq)) {
+            const arr = pq[k];
+            if (Array.isArray(arr)) for (const r of arr) already.add(r);
+        }
+        let pushed = 0;
+        for (let dx = -maxDist; dx <= maxDist && pushed < 150; dx++) {
+            for (let dy = -maxDist; dy <= maxDist && pushed < 150; dy++) {
+                if (dx === 0 && dy === 0) continue;
+                const rn = pro.offsetRoomName(targetRoom, dx, dy);
+                if (!rn || Game.rooms[rn] || already.has(rn)) continue;
+                const st = Game.map.getRoomStatus ? Game.map.getRoomStatus(rn) : undefined;
+                if (st && st.status && st.status !== "normal") continue;
                 const e = owners[rn];
-                if (e && Game.time - (e.t || 0) < 5000) continue;
-                if (StationObserver.requestRoom(rn, from, true)) {
-                    requested++;
-                    if (requested >= 4) return;
+                if (e && Game.time - (e.t || 0) < 2000) continue;
+                // 选观测范围 ≤10 且当前优先队列最短的 observer
+                let bestObs: any;
+                let bestLen = Infinity;
+                for (const r of obsRooms) {
+                    if (Game.map.getRoomLinearDistance(r.name, rn) > 10) continue;
+                    const q = pq[r.observer.id] || [];
+                    if (q.length < bestLen) { bestLen = q.length; bestObs = r; }
+                }
+                if (!bestObs) continue;
+                const q = pq[bestObs.observer.id] || (pq[bestObs.observer.id] = []);
+                if (q.length >= 60) continue;
+                q.push(rn);
+                already.add(rn);
+                pushed++;
+            }
+        }
+        return pushed;
+    },
+
+    /** 按房间内实际买得起的最高档位逐部位选强化（X → T2 → T1），不跨房凑单一化合物，不卡满 T3。 */
+    selectBoostMapForRoom(room: any, kind: "dismantle" | "haul"): { [res: string]: number } {
+        const br: any = (global as any).BOOST_RES || {};
+        const specs = kind === "dismantle"
+            ? [["damage", 6], ["rangedAttack", 22], ["fatigue", 10], ["heal", 12]]
+            : [["capacity", 40], ["fatigue", 10]];
+        const fallbacks: any = {
+            damage: ["GO", "GHO2", "XGHO2"], rangedAttack: ["KO", "KHO2", "XKHO2"],
+            fatigue: ["ZO", "ZHO2", "XZHO2"], heal: ["LO", "LHO2", "XLHO2"],
+            capacity: ["KH", "KH2O", "XKH2O"],
+        };
+        const out: { [res: string]: number } = {};
+        for (const spec of specs as any[]) {
+            const action: string = spec[0];
+            const cnt: number = spec[1];
+            const list: string[] = (br[action] && br[action].length ? br[action] : fallbacks[action]) as string[];
+            for (let i = Math.min(2, list.length - 1); i >= 0; i--) {
+                const res = list[i];
+                const need: any = { [res]: cnt * 30 };
+                if (StationLab.boostAble(room, need)) {
+                    out[res] = (out[res] || 0) + cnt * 30;
+                    break;
                 }
             }
         }
+        return out;
     },
 
-    pickSpawnRoom(flag: any, body: any[], boostMap: any, allowFallbackBoost: boolean): any {
+    /**
+     * 最近出兵房：严格 spawnRoom / spawnRooms 白名单，否则只取距目标 <= maxSpawnDist（默认 8）的自家 RCL8 房，
+     * 按「有安全路线的 route 长度 → 直线距离」升序排，取第一个有能量/空 spawn 的房，绝不往远处逃散。
+     */
+    nearDonorRooms(flag: any): any[] {
+        const targetRoom = flag.pos.roomName;
+        const mem = flag.memory;
+        const maxDist = mem.maxSpawnDist !== undefined ? Math.max(1, Number(mem.maxSpawnDist)) : 8;
+        const strictNames: string[] | undefined = mem.spawnRoom
+            ? [mem.spawnRoom]
+            : (Array.isArray(mem.spawnRooms) && mem.spawnRooms.length ? mem.spawnRooms : undefined);
+        const strictSet = strictNames ? new Set(strictNames) : undefined;
+        const out: any[] = [];
+        for (const rn of Object.keys(Game.rooms)) {
+            const r: any = Game.rooms[rn];
+            if (!r || !r.my || (r.level as number) < 8 || !r.spawn || !r.spawn.length || !r.storage || !r.lab || !r.lab.length) continue;
+            if (r._siege || (r.memory && r.memory.pausePowerBank)) continue;
+            if (strictSet ? !strictSet.has(r.name) : Game.map.getRoomLinearDistance(targetRoom, r.name) > maxDist) continue;
+            out.push(r);
+        }
+        return out;
+    },
+
+    hasSafeRouteToTarget(flag: any): boolean {
+        for (const r of pro.nearDonorRooms(flag)) {
+            if (pro.findSafeRoute(r.name, flag.pos.roomName)) return true;
+        }
+        return false;
+    },
+
+    pickSpawnRoom(flag: any, body: any[], role: string): any {
         const targetRoom = flag.pos.roomName;
         const cost = Utils.getBodyEnergyNeed(body);
-        const mem = flag.memory;
-        const pool: any[] = Object.values(Game.rooms).filter((r: any) => r && r.my && (r.level as number) >= 8
-            && r.spawn && r.spawn.length && r.storage && r.lab && r.lab.length && !r._siege && !(r.memory && r.memory.pausePowerBank));
-        const preferred: string[] = [];
-        if (Array.isArray(mem.spawnRooms)) preferred.push(...mem.spawnRooms);
-        if (mem.spawnRoom && !preferred.includes(mem.spawnRoom)) preferred.unshift(mem.spawnRoom);
-        const prefSet = new Set(preferred);
-        pool.sort((a: any, b: any) => {
-            const pa = prefSet.has(a.name) ? 0 : 1;
-            const pb = prefSet.has(b.name) ? 0 : 1;
-            if (pa !== pb) return pa - pb;
-            const ia = preferred.indexOf(a.name);
-            const ib = preferred.indexOf(b.name);
-            if (pa === 0 && ia !== ib) return ia - ib;
-            return Game.map.getRoomLinearDistance(targetRoom, a.name) - Game.map.getRoomLinearDistance(targetRoom, b.name);
-        });
-        for (const r of pool) {
-            if ((r._dismantleSTTick || 0) === Game.time) continue;
+        const pool: any[] = [];
+        for (const r of pro.nearDonorRooms(flag)) {
+            if ((r._dismantleSTTick || 0) === Game.time || r.spawnFailure) continue;
             const avail = r.currentEnergyAvailable !== undefined ? r.currentEnergyAvailable : r.energyAvailable;
-            if (avail < cost || r.spawnFailure) continue;
+            if (avail < cost) continue;
             if (global.StationDefense && StationDefense.spawnAllowedDuringAlert
-                && !StationDefense.spawnAllowedDuringAlert(r, ROLE_DISMANTLE)) continue;
-            if (StationLab.boostAble(r, boostMap)) return r;
+                && !StationDefense.spawnAllowedDuringAlert(r, role)) continue;
+            const sr = pro.findSafeRoute(r.name, targetRoom);
+            if (!sr) continue; // 无已核实安全路线不出兵
+            pool.push({ r, routeLen: sr.length, lin: Game.map.getRoomLinearDistance(targetRoom, r.name) });
         }
-        if (allowFallbackBoost) {
-            for (const r of pool) {
-                if ((r._dismantleSTTick || 0) === Game.time || r.spawnFailure) continue;
-                const avail = r.currentEnergyAvailable !== undefined ? r.currentEnergyAvailable : r.energyAvailable;
-                if (avail >= cost) return r;
-            }
-        }
-        return undefined;
+        pool.sort((a: any, b: any) => a.routeLen - b.routeLen || a.lin - b.lin || a.r.name.localeCompare(b.r.name));
+        return pool.length ? pool[0].r : undefined;
     },
 
     spawnUnit(flag: any, kind: "dismantle" | "haul"): boolean {
         const isD = kind === "dismantle";
         const body = isD ? pro.getDismantlerBody() : pro.getHaulerBody();
-        const boostMap = isD ? pro.getDismantlerBoost() : pro.getHaulerBoost();
         const role = isD ? ROLE_DISMANTLE : ROLE_HAUL;
-        const donor = pro.pickSpawnRoom(flag, body, boostMap, !isD);
+        const donor = pro.pickSpawnRoom(flag, body, role);
         if (!donor) return false;
+        const boostMap = pro.selectBoostMapForRoom(donor, kind);
         const rootTask = UtilsTask.taskData(isD ? "dismantleST" : "dismantleSTLoot", "registerDismantleST", {
             flagName: flag.name,
             targetRoom: flag.pos.roomName,
         });
-        const boostTasks = StationLab.generatorBoostResTask(Object.assign({}, boostMap), undefined,
-            { requireFullT3: isD });
-        const tasks = [rootTask].concat(boostTasks);
+        const tasks = [rootTask];
+        if (Object.keys(boostMap).length) {
+            tasks.push(...StationLab.generatorBoostResTask(Object.assign({}, boostMap), undefined, { requireFullT3: false }));
+        }
         const name = StationHive.trySpawn(donor, donor.name, body, role, tasks);
         if (name) {
             donor._dismantleSTTick = Game.time;
@@ -444,8 +535,47 @@ const pro: any = {
         return false;
     },
 
+    /** 清理终止名单（dsAbort）和跨全图跑偏的单位：先清空任务停止强化占 lab，出生后即自杀回收。 */
+    sweepAborted(forceAll: boolean): boolean {
+        let anyAbort = false;
+        for (const name in Game.creeps) {
+            const c: any = Game.creeps[name];
+            if (!c || !c.memory) continue;
+            const role = c.memory.role;
+            if (role === "dsAbort") {
+                c.memory.tasks = [];
+                if (!c.spawning) c.suicide();
+                anyAbort = true;
+                continue;
+            }
+            if (role !== ROLE_DISMANTLE && role !== ROLE_HAUL) continue;
+            const tasks = c.memory.tasks || [];
+            const t0 = tasks[0] || {};
+            const targetRoom = t0.targetRoom || (Game.flags[t0.flagName] && Game.flags[t0.flagName].pos.roomName);
+            const donor = c.memory.roomName;
+            let misplaced = forceAll;
+            if (!misplaced && targetRoom && donor && c.room && c.room.name !== targetRoom) {
+                misplaced = Game.map.getRoomLinearDistance(targetRoom, donor) > 8;
+            }
+            if (misplaced) {
+                c.memory.role = "dsAbort";
+                c.memory.flagName = undefined;
+                c.memory.tasks = [];
+                if (!c.spawning) c.suicide();
+                anyAbort = true;
+            }
+        }
+        return anyAbort;
+    },
+
     exec(): void {
-        if (!ManagerFlags.hasPrefix(FLAG_PREFIX)) return;
+        const hasFlags = ManagerFlags.hasPrefix(FLAG_PREFIX);
+        const firstClean = !(Memory as any).dismantleSTLegacyCleaned;
+        if (firstClean || pro._sawAborts || Game.time % 10 === 0) {
+            pro._sawAborts = pro.sweepAborted(firstClean);
+            if (firstClean) (Memory as any).dismantleSTLegacyCleaned = Game.time;
+        }
+        if (!hasFlags) return;
         pro.recordVisibleOwners();
         const flags: any[] = ManagerFlags.getFlagsByPrefix(FLAG_PREFIX);
         const activeD: { [flagName: string]: number } = {};
@@ -466,36 +596,84 @@ const pro: any = {
 
         for (const flag of flags) {
             const mem = flag.memory || (flag.memory = {});
+            if (firstClean) {
+                mem.unitsSpawned = 0;
+                mem.haulersSpawned = 0;
+                mem.cleared = false;
+                mem.clearedAt = 0;
+                mem.emptyLootSince = 0;
+                mem.deliveries = 0;
+                mem.routeCheckSince = 0;
+                delete mem.noSafeRoute;
+            }
             const targetRoom = flag.pos.roomName;
             pro.unbanTargetRoom(targetRoom);
 
             const seen = Game.rooms[targetRoom];
             if (seen) pro.updateFlagIntel(flag, seen);
-            if (Game.time % 5 === 0) {
-                const homes: string[] = [];
-                if (mem.spawnRoom) homes.push(mem.spawnRoom);
-                if (Array.isArray(mem.spawnRooms)) homes.push(...mem.spawnRooms);
-                if (!homes.length) {
-                    for (const rn in Game.rooms) if (Game.rooms[rn] && Game.rooms[rn].my && (Game.rooms[rn].level as number) >= 8) homes.push(rn);
+
+            const routeOk = pro.hasSafeRouteToTarget(flag);
+            if (routeOk) {
+                if (mem.noSafeRoute) delete mem.noSafeRoute;
+                mem.routeCheckSince = 0;
+                if ((Memory as any).dismantleSTSkipped) delete (Memory as any).dismantleSTSkipped[targetRoom];
+                if (Game.time % 25 === 0) pro.queueAreaOwnershipChecks(flag);
+            } else {
+                if (Game.time % 5 === 0 || Game.time % 25 === 0) pro.queueAreaOwnershipChecks(flag);
+                if (!mem.routeCheckSince) mem.routeCheckSince = Game.time;
+                if (Game.time - mem.routeCheckSince >= 100) {
+                    mem.noSafeRoute = true;
+                    (Memory as any).dismantleSTSkipped = (Memory as any).dismantleSTSkipped || {};
+                    (Memory as any).dismantleSTSkipped[targetRoom] = { tick: Game.time, reason: "noSafeRoute", flag: flag.name };
                 }
-                homes.sort((a: string, b: string) => Game.map.getRoomLinearDistance(targetRoom, a)
-                    - Game.map.getRoomLinearDistance(targetRoom, b));
-                pro.queueRouteOwnershipChecks(targetRoom, homes.slice(0, 3));
+            }
+        }
+
+        // 全局一次只做一个房间：延续当前激活旗直到完成删旗/不再可达且无在队单位，再挑下一面可达旗。
+        let activeName = (Memory as any).dismantleSTActive;
+        let activeFlag = flags.find((f: any) => f.name === activeName);
+        if (activeFlag) {
+            const am = activeFlag.memory;
+            const hasUnits = (activeD[activeFlag.name] || 0) > 0 || (activeH[activeFlag.name] || 0) > 0;
+            if (am.status === "done" || ((am.noSafeRoute || !pro.hasSafeRouteToTarget(activeFlag)) && !hasUnits)) activeFlag = undefined;
+        }
+        if (!activeFlag) {
+            for (const f of flags) {
+                if (f.memory.noSafeRoute || f.memory.status === "done") continue;
+                if (!pro.hasSafeRouteToTarget(f)) continue;
+                activeFlag = f;
+                break;
+            }
+        }
+        if (activeFlag) {
+            if ((Memory as any).dismantleSTActive !== activeFlag.name) (Memory as any).dismantleSTActive = activeFlag.name;
+        } else if ((Memory as any).dismantleSTActive) {
+            (Memory as any).dismantleSTActive = undefined;
+        }
+
+        for (const flag of flags) {
+            const mem = flag.memory;
+            const targetRoom = flag.pos.roomName;
+            if (!activeFlag || flag.name !== activeFlag.name) {
+                const st = mem.noSafeRoute ? "noSafeRoute" : (mem.routeCheckSince ? "checkingRoute" : "queued");
+                if (mem.status !== st) mem.status = st;
+                continue;
             }
 
             const inSafeMode = (mem.safeModeUntil || 0) > Game.time;
             const cleared = !!mem.cleared;
-            const maxUnits = Math.max(1, Math.min(10, Number(mem.maxUnits) || 3));
-            const maxHaulers = Math.max(1, Math.min(20, Number(mem.maxHaulers) || 3));
+            const maxUnits = mem.maxUnits === undefined ? 1 : Math.max(0, Math.min(10, Number(mem.maxUnits) || 0));
+            const maxHaulers = mem.maxHaulers === undefined ? 3 : Math.max(0, Math.min(20, Number(mem.maxHaulers) || 0));
             const nd = activeD[flag.name] || 0;
             const nh = activeH[flag.name] || 0;
+            const routeOkNow = pro.hasSafeRouteToTarget(flag);
             mem.status = !cleared ? (inSafeMode ? "safeMode" : "dismantle")
                 : (mem.onlyDismantle ? "cleared" : "hauling");
 
-            if (!cleared && !inSafeMode && nd < maxUnits) {
+            if (!cleared && !inSafeMode && routeOkNow && nd < maxUnits) {
                 pro.spawnUnit(flag, "dismantle");
             }
-            if (cleared && !mem.onlyDismantle && nh < maxHaulers) {
+            if (cleared && !mem.onlyDismantle && routeOkNow && nh < maxHaulers) {
                 const emptyStale = mem.emptyLootSince && Game.time - mem.emptyLootSince > 200;
                 if (!emptyStale) pro.spawnUnit(flag, "haul");
             }
@@ -515,6 +693,7 @@ const pro: any = {
                     };
                     flag.remove();
                     if ((Memory as any).flags) delete (Memory as any).flags[flag.name];
+                    if ((Memory as any).dismantleSTActive === flag.name) (Memory as any).dismantleSTActive = undefined;
                 }
             }
         }
@@ -623,17 +802,18 @@ function retreatOutOfTargetRoom(creep: any, targetRoom: string): void {
         return sendRecycle(this);
     }
 
+    let target = goal.structure;
+    let wallOverride = false;
     if (this.memory.wallTargetId) {
         const wt: any = Game.getObjectById(this.memory.wallTargetId);
         if (wt && pro.canShootBlocker(wt)) {
-            if (rangeTo(this.pos, wt.pos) <= 3) this.rangedAttack(wt);
-            else this.moveTo(wt.pos, { range: 3, reusePath: 5, maxRooms: 1 });
-            return;
+            target = wt;
+            wallOverride = true;
+        } else {
+            delete this.memory.wallTargetId;
         }
-        delete this.memory.wallTargetId;
     }
 
-    const target = goal.structure;
     if (!SHOOTABLE_TYPES.has(target.structureType) || pro.isProtectedStructure(target)) return;
     if (rangeTo(this.pos, target.pos) <= 3) {
         if (pro.canFireAt(target, getter(target.pos))) {
@@ -652,21 +832,24 @@ function retreatOutOfTargetRoom(creep: any, targetRoom: string): void {
     }
     this.memory.lastMovePos = key;
 
-    // 进不去/被 wall/rampart 挡住：找一条只避自然地形的路线，点射路径上的第一格挡路墙/ram。
+    // 进不去/被 wall/rampart 挡住（含墙目标自身被墙挡住）：按只看地形的路径换下一个更近的挡路墙段。
     const checkDue = (this.memory.lastWallPathCheck || 0) + 8 <= Game.time;
-    if ((code === ERR_NO_PATH || this.memory.stuckTicks >= 6 || goal.kind !== "main")
+    if ((code === ERR_NO_PATH || this.memory.stuckTicks >= 6 || wallOverride || goal.kind !== "main")
         && checkDue && typeof PathFinder !== "undefined" && PathFinder.search) {
         this.memory.lastWallPathCheck = Game.time;
-        const res = PathFinder.search(this.pos, { pos: target.pos, range: 3 }, {
+        const res = PathFinder.search(this.pos, { pos: goal.structure.pos, range: 3 }, {
             maxRooms: 1,
             maxOps: 1500,
             roomCallback: terrainOnlyCostMatrix,
         });
         const hit = pro.selectPathBlocker(res.path || [], getter);
-        if (hit && pro.canShootBlocker(hit.structure)) {
+        if (hit && pro.canShootBlocker(hit.structure) && (!wallOverride || hit.structure.id !== target.id)) {
             this.memory.wallTargetId = hit.structure.id;
+            this.memory.stuckTicks = 0;
             if (rangeTo(this.pos, hit.structure.pos) <= 3) this.rangedAttack(hit.structure);
             else this.moveTo(hit.structure.pos, { range: 3, reusePath: 5, maxRooms: 1 });
+        } else if (wallOverride && this.memory.stuckTicks >= 12) {
+            delete this.memory.wallTargetId;
         }
     }
 };
