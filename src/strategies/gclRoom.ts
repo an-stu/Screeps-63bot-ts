@@ -120,7 +120,7 @@ Creep.prototype.RegisterGCLClaim = function (this: any): void {
     flag.memory.claimer = this.id;
 };
 
-/** 掉级补救：走到目标房 controller 上 claim；RCL1~6 的临时代理采完即自杀。 */
+/** 掉级补救：走到目标房 controller 上 claim；RCL1~6 claim 后留守到 carrier/升级爬进房接管常驻视野再自杀。 */
 Creep.prototype.GCLClaim = function (this: any): void {
     const flag: any = Game.flags[this.headTask().id];
     if (!flag) return;
@@ -128,10 +128,15 @@ Creep.prototype.GCLClaim = function (this: any): void {
         this.moveTo(flag);
         return;
     }
-    if (flag.room.my && flag.room.level >= 7 && this.pos.isNearTo(flag.room.controller)) flag.room.controller.unclaim();
-    this.moveTo(flag.room.controller);
-    this.claimController(flag.room.controller);
-    if (flag.room.level >= 1 && flag.room.level <= 6) this.suicide();
+    const room = flag.room;
+    if (room.my && room.level >= 1 && room.level <= 6) {
+        // 新占房时 claimer 立刻自杀会在 carrier 进房前制造无视野空窗（Game.rooms 无此房则 exec 停摆），由常驻爬接管视野后再退场。
+        if (room.creeps(pro.carrierRole).length > 0 || room.creeps(pro.upgraderRole).length > 0) this.suicide();
+        return;
+    }
+    if (room.my && room.level >= 7 && this.pos.isNearTo(room.controller)) room.controller.unclaim();
+    this.moveTo(room.controller);
+    this.claimController(room.controller);
 };
 
 /** 登记无 storage 阶段的升级爬。 */
