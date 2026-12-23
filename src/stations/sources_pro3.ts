@@ -4,6 +4,128 @@
  */
 import { sourcesPro as pro, srcConst } from "./sources_shared";
 
+/**
+ * 官方引擎实测事实（engine/src/processor/intents/creeps/keepers/pretick.js 与 rangedAttack.js）：
+ *  · Source Keeper 无强化（17T/13M/10A/10RA），不追人，只往绑定 source 走；
+ *    贴身（d≤1）同 tick 打 attack(300)+ranged(100)=400，d=2~3 打 ranged(100)，d≥4 完全打不到。
+ *  · T3RA 16×RA(XKHO2) 单点 rangedAttack = 640（无距离衰减、无近战反伤），5000 血 Keeper 约 8t 点掉；
+ *    4×HEAL 未强化自奶 48/t，1~2 只 Keeper 在 range 3 对射时奶量足以覆盖减伤后的掉血。
+ */
+function keeperRaLiveKeepers(room: any): any[] {
+    return pro.defenseHostiles(room).filter((c: any) =>
+        c && c.owner && c.owner.username === "Source Keeper" && pro.outerHostileIsThreat(c));
+}
+
+function keeperRaHealSelf(creep: any): void {
+    // 引擎 tick.js 先结算伤害再加治疗并封顶 hitsMax：满血按下也能奶到本 tick 受到的伤害；
+    // heal 不挡 rangedAttack / move（intents.js priorities 已核实）。仅当 HEAL 部件全毁（hits=0）时不按。
+    if (creep.getActiveBodyparts?.(HEAL) > 0) creep.heal(creep);
+}
+
+function keeperRaExitGoal(creep: any, toRoomName: any): { x: number; y: number } | null {
+    if (!toRoomName || typeof creep.room.findExitTo !== "function") return null;
+    const dir = creep.room.findExitTo(toRoomName);
+    if (dir === TOP) return { x: creep.pos.x, y: 0 };
+    if (dir === BOTTOM) return { x: creep.pos.x, y: 49 };
+    if (dir === LEFT) return { x: 0, y: creep.pos.y };
+    if (dir === RIGHT) return { x: 49, y: creep.pos.y };
+    return null;
+}
+
+function keeperRaPickShootTarget(creep: any, sks: any[], invaders: any[], preferSk: boolean): any {
+    const inRange = (arr: any[]) => arr.filter((c: any) => c && c.pos && creep.pos.getRangeTo(c.pos) <= 3)
+        .sort((a: any, b: any) => a.hits - b.hits || creep.pos.getRangeTo(a.pos) - creep.pos.getRangeTo(b.pos));
+    const skHit = inRange(sks);
+    const invHit = inRange(invaders);
+    if (preferSk && skHit.length) return skHit[0];
+    if (invHit.length) return invHit[0];
+    return skHit.length ? skHit[0] : null;
+}
+
+/**
+ * 3×3 局部安全步（不跑 PathFinder，单只 T3RA 极低 CPU）：
+ *  · avoidSk=true（风筝/撤退）：优先远离 Keeper 伤害圈（d≥4 零伤害），不滞留 range≤2，再兼顾射界与出口推进；
+ *  · avoidSk=false（接近目标）：候选落点绝不进入任何 Keeper 的 range < minSkFloor，再逼近 goalRange 内的 goal。
+ */
+function keeperRaBestStep(
+    creep: any,
+    sks: any[],
+    opts: {
+        goal?: { x: number; y: number } | null;
+        goalRange?: number;
+        avoidSk?: boolean;
+        minSkFloor?: number;
+        shootTarget?: any;
+        goalWeight?: number;
+    },
+): { x: number; y: number } | null {
+    if (creep.fatigue > 0) return null;
+    const room = creep.room;
+    const px = creep.pos.x;
+    const py = creep.pos.y;
+    const terrain = Game.map?.getRoomTerrain?.(room.name);
+    const wallMask = typeof TERRAIN_MASK_WALL !== "undefined" ? TERRAIN_MASK_WALL : 1;
+    const swampMask = typeof TERRAIN_MASK_SWAMP !== "undefined" ? TERRAIN_MASK_SWAMP : 2;
+    const hasLook = typeof room.lookForAt === "function";
+    const avoidSk = opts.avoidSk !== false;
+    const minSkFloor = opts.minSkFloor ?? (avoidSk ? 0 : 3);
+    const goal = opts.goal || null;
+    const goalRange = opts.goalRange ?? 0;
+    const goalWeight = opts.goalWeight ?? 40;
+    let best: { x: number; y: number } | null = null;
+    let bestScore = -Infinity;
+    for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+            const x = px + dx;
+            const y = py + dy;
+            if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+            const pos = (dx === 0 && dy === 0) ? creep.pos : new RoomPosition(x, y, room.name);
+            if (typeof pos.walkable === "function") {
+                if (!pos.walkable()) continue;
+            } else if (terrain && typeof terrain.get === "function" && terrain.get(x, y) === wallMask) continue;
+            if (hasLook) {
+                const there = room.lookForAt(LOOK_CREEPS, x, y) || [];
+                if (there.some((c: any) => c && c.name !== creep.name)) continue;
+            }
+            let minSk = 50;
+            let skDmg = 0;
+            let pressure = 0;
+            for (const s of sks) {
+                const d = Math.max(Math.abs(x - s.pos.x), Math.abs(y - s.pos.y));
+                if (d < minSk) minSk = d;
+                if (d <= 1) skDmg += 400;
+                else if (d <= 3) skDmg += 100;
+                // 平滑排斥势场：消除多只 SK 围成半圆时「所有邻格 skDmg 与原地相同」的局部平台死锁
+                if (d < 6) pressure += 6 - d;
+            }
+            const goalD = goal ? Math.max(Math.abs(goal.x - x), Math.abs(goal.y - y)) : 0;
+            let score = 0;
+            if (avoidSk) {
+                if (minSk < minSkFloor) score -= 100000 + (minSkFloor - minSk) * 10000;
+                score += -skDmg * 100 - pressure * 150 - goalD * goalWeight;
+                if (opts.shootTarget && opts.shootTarget.pos
+                    && Math.max(Math.abs(opts.shootTarget.pos.x - x), Math.abs(opts.shootTarget.pos.y - y)) <= 3) {
+                    score += 500;
+                }
+            } else {
+                if (minSk < minSkFloor) score -= 100000 + (minSkFloor - minSk) * 10000;
+                if (goal) score += goalD <= goalRange ? 5000 - goalD * 10 : -goalD * 100;
+                score -= skDmg * 20;
+            }
+            // 只有已经脱险（或本来就朝目标接近）才给原地奖励，防止在险境平台里选「不动」
+            if (dx === 0 && dy === 0 && (avoidSk ? pressure === 0 : true)) score += 15;
+            if (terrain && typeof terrain.get === "function" && terrain.get(x, y) === swampMask) score -= 80;
+            if (score > bestScore) { bestScore = score; best = { x, y }; }
+        }
+    }
+    return best;
+}
+
+function keeperRaMoveStep(creep: any, step: { x: number; y: number } | null): void {
+    if (!step || (step.x === creep.pos.x && step.y === creep.pos.y)) return;
+    creep.move(creep.pos.getDirectionTo(new RoomPosition(step.x, step.y, creep.room.name)));
+}
+
 export const sourceMethods3: any = {
     /**
      * 玩家的 Power Bank 收割爬（如 Dakryolith 的 PowerHarvester1E33S30）只是**路过**
@@ -222,22 +344,70 @@ export const sourceMethods3: any = {
             const br = creep.memory.squadBoostRes || { XKHO2: 600 };
             const needXk = Math.round((br.XKHO2 || 0) / 30);
             const needXg = Math.round((br.XGHO2 || 0) / 30);
+            // 按体型强化配置计数，不看 p.hits：body[i].hits 是总血池从尾部分配的结果，
+            // 掉血时前部 TOUGH/中段 HEAL/RA 部件 hits 会归 0 但 boost 仍在（回血可恢复），
+            // 用 hits>0 会把「路上蹭掉血的已强化爬」误判成未强化而提前回收。
             const body = creep.body || [];
             const xkho2Count = body.filter((p: any) =>
-                p && p.type === RANGED_ATTACK && p.hits > 0 && p.boost === "XKHO2").length;
+                p && p.type === RANGED_ATTACK && p.boost === "XKHO2").length;
             const xgCount = body.filter((p: any) =>
-                p && p.type === TOUGH && p.hits > 0 && p.boost === "XGHO2").length;
+                p && p.type === TOUGH && p.boost === "XGHO2").length;
             if (xkho2Count < needXk || xgCount < needXg) return pro.retireKeeperInvaderRa(creep);
         }
+        const homeName = creep.memory.roomName || (creep.mainRoom && creep.mainRoom()?.name) || task.roomName;
+        const sks = keeperRaLiveKeepers(creep.room);
+        let nearestSkDist = Infinity;
+        for (const s of sks) {
+            const d = creep.pos.getRangeTo(s.pos);
+            if (d < nearestSkDist) nearestSkDist = d;
+        }
+        const atTarget = creep.room.name === task.roomName;
+        const live = pro.defenseHostiles(creep.room)
+            .filter((c: any) => c.owner && c.owner.username === "Invader");
+
+        // 清场后回主房 directRecycle 前：若附近（≤6 格）还有 Source Keeper，先边自奶边退边还手脱离 Keeper 圈，
+        // 不直接切 recycleCreep 沿路挨打；脱战（>6 格/回主房）或 40t 兜底超时后再回收（recycleCreep 内也会自奶）。
         const targetRoom = Game.rooms[task.roomName];
-        // 在途（甚至还在主房刚 boost 完）若目标房有视野且已无 Invader → 立刻回家/原地回收，省掉整段来回损耗。
-        if (creep.room.name !== task.roomName) {
-            if (targetRoom) {
-                const anyInv = pro.defenseHostiles(targetRoom)
-                    .some((c: any) => c.owner && c.owner.username === "Invader");
-                if (!anyInv) return pro.retireKeeperInvaderRa(creep);
+        const inTargetClear = atTarget && !live.length;
+        let inTransitClear = false;
+        if (!atTarget && targetRoom) {
+            inTransitClear = !pro.defenseHostiles(targetRoom)
+                .some((c: any) => c.owner && c.owner.username === "Invader");
+        }
+        if (inTargetClear || inTransitClear) {
+            if (creep.room.name !== homeName && sks.length && nearestSkDist <= 6) {
+                const since = creep.memory.keeperRaRetreatAt ?? Game.time;
+                creep.memory.keeperRaRetreatAt = since;
+                if (Game.time - since <= 40) {
+                    keeperRaHealSelf(creep);
+                    const st = keeperRaPickShootTarget(creep, sks, live, true);
+                    if (st) creep.rangedAttack(st);
+                    const step = keeperRaBestStep(creep, sks, {
+                        goal: keeperRaExitGoal(creep, homeName), goalRange: 0, avoidSk: true,
+                        minSkFloor: nearestSkDist >= 4 ? 4 : 0, goalWeight: 40, shootTarget: st,
+                    });
+                    keeperRaMoveStep(creep, step);
+                    return;
+                }
             }
-            if (creep.hits < creep.hitsMax && creep.getActiveBodyparts(HEAL) > 0) creep.heal(creep);
+            if (creep.memory.keeperRaRetreatAt !== undefined) delete creep.memory.keeperRaRetreatAt;
+            return pro.retireKeeperInvaderRa(creep);
+        }
+        if (creep.memory.keeperRaRetreatAt !== undefined) delete creep.memory.keeperRaRetreatAt;
+
+        // 在途（目标房仍有 Invader）：行军途中遇 Keeper 贴近（≤4 格）先绕开并自奶还手，不沿道路硬吃伤害。
+        if (!atTarget) {
+            keeperRaHealSelf(creep);
+            if (sks.length && nearestSkDist <= 4) {
+                const st = keeperRaPickShootTarget(creep, sks, live, true);
+                if (st) creep.rangedAttack(st);
+                const step = keeperRaBestStep(creep, sks, {
+                    goal: keeperRaExitGoal(creep, task.roomName) || { x: 25, y: 25 },
+                    goalRange: 0, avoidSk: true, minSkFloor: nearestSkDist >= 4 ? 4 : 0, goalWeight: 80, shootTarget: st,
+                });
+                keeperRaMoveStep(creep, step);
+                return;
+            }
             const defenseData = Memory.rooms[task.roomName]
                 && Memory.rooms[task.roomName][pro.stationName]
                 && Memory.rooms[task.roomName][pro.stationName][task.id];
@@ -246,17 +416,10 @@ export const sourceMethods3: any = {
             }
             return;
         }
-        const live = pro.defenseHostiles(creep.room)
-            .filter((c: any) => c.owner && c.owner.username === "Invader");
-        if (!live.length) {
-            // 清场即回收（零静默等待）：每多蹲 100t 多亏 ~40 XKHO2 + ~310 E（≈2,222 E）。
-            return pro.retireKeeperInvaderRa(creep);
-        }
+
         creep.memory.keeperInvaderRaEngaged = true;
-        if (creep.getActiveBodyparts(HEAL) > 0) creep.heal(creep);
-        // vlab 16/16 实测最优策略（low_att_in3_r2）：
-        // 优先集火 3 格内低血攻击手（RANGED_ATTACK / ATTACK），追击到 range 2，
-        // 避免 repo_kiter 后退让残血攻击手逃出 3 格被 3 个治疗奶满。
+        keeperRaHealSelf(creep);
+        // 优先集火 3 格内低血攻击手（RANGED_ATTACK / ATTACK）；追击到 range 3 射程即可，不再贴到 range 2。
         const attackers = live.filter((h: any) => (h.body || []).some((p: any) =>
             p && p.hits > 0 && (p.type === RANGED_ATTACK || p.type === ATTACK)));
         const list = (attackers.length ? attackers : live).slice().sort((a: any, b: any) => {
@@ -266,6 +429,46 @@ export const sourceMethods3: any = {
             if (a.hits !== b.hits) return a.hits - b.hits;
             return creep.pos.getRangeTo(a) - creep.pos.getRangeTo(b);
         });
+
+        if (sks.length && nearestSkDist <= 4) {
+            const sksIn2 = sks.filter((s: any) => creep.pos.getRangeTo(s.pos) <= 2);
+            const sksIn3 = sks.filter((s: any) => creep.pos.getRangeTo(s.pos) <= 3);
+            // 站着点杀 SK 只在血盾完整（hits ≥ 90%，TOUGH 部件有 hits 吃 XGHO2 减伤）且非围攻/非贴身时划算：
+            // 掉出 TOUGH 血量带后自奶只有 ≤48/t，换血净亏且易在 range 3↔4 间乒乓掉血。
+            // 因此避险态下一旦拉开到 minSk ≥4（出 SK 射程）就设硬下限不再退回，绝不反复进出挨打。
+            const fightSks = sksIn2.length === 0 && sksIn3.length < 3 && creep.hits >= creep.hitsMax * 0.9;
+            if (!fightSks) {
+                const st = keeperRaPickShootTarget(creep, sks, list, true);
+                if (st) creep.rangedAttack(st);
+                const step = keeperRaBestStep(creep, sks, {
+                    avoidSk: true, minSkFloor: nearestSkDist >= 4 ? 4 : 0, shootTarget: st,
+                });
+                keeperRaMoveStep(creep, step);
+                return;
+            }
+            // 血盾完整、1~2 只近身 Keeper 且不在贴身圈：不把它们当空气，直接集火顺手打掉（约 8~9t 一只），
+            // 落点始终与所有 Keeper 保持 range ≥3，绝不走进贴脸圈。
+            const focusSk = sks.slice().sort((a: any, b: any) => {
+                const aR = creep.pos.getRangeTo(a.pos);
+                const bR = creep.pos.getRangeTo(b.pos);
+                const aIn3 = aR <= 3 ? 0 : 1;
+                const bIn3 = bR <= 3 ? 0 : 1;
+                return aIn3 - bIn3 || a.hits - b.hits || aR - bR;
+            })[0];
+            const focusR = creep.pos.getRangeTo(focusSk.pos);
+            if (focusR <= 3) creep.rangedAttack(focusSk);
+            else {
+                const invIn3 = list.find((h: any) => creep.pos.getRangeTo(h) <= 3);
+                if (invIn3) creep.rangedAttack(invIn3);
+            }
+            const step = keeperRaBestStep(creep, sks, {
+                goal: focusSk.pos, goalRange: 3, avoidSk: false, minSkFloor: 3,
+            });
+            keeperRaMoveStep(creep, step);
+            return;
+        }
+
+        // 附近无 Keeper（全部 ≥5 格）：正常打 Invader；房里仍有 SK 时接近路线也避开 SK 4 格圈。
         const target = list[0];
         const r = creep.pos.getRangeTo(target);
         if (r <= 3) {
@@ -275,8 +478,15 @@ export const sourceMethods3: any = {
                 .sort((a: any, b: any) => a.hits - b.hits);
             if (in3.length) creep.rangedAttack(in3[0]);
         }
-        if (r > 2) {
-            creep.moveTo(target, { range: 2, reusePath: 1, ignoreCreeps: false });
+        if (r > 3) {
+            if (sks.length) {
+                const step = keeperRaBestStep(creep, sks, {
+                    goal: target.pos, goalRange: 3, avoidSk: false, minSkFloor: 4,
+                });
+                keeperRaMoveStep(creep, step);
+            } else {
+                creep.moveTo(target, { range: 3, reusePath: 1, ignoreCreeps: false });
+            }
         }
     },
     outerDefenseRangedKiter(creep: any, task: any) {

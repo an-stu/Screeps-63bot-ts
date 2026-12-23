@@ -926,6 +926,9 @@ Creep.prototype.needUnBoost = function (this: any): number {
 /** 回收任务：先回主房，解除 boost 后进 spawn 回收。 */
 Creep.prototype.recycleCreep = function (this: any): void {
     const task = this.headTask();
+    // 回收赶路（尤其经 Keeper 房撤回主房）也要自奶：heal 在同 tick 伤害后结算且封顶 hitsMax，
+    // 满血按下可覆盖本 tick 受到的伤害；不与 move/goTo 冲突。HEAL 部件全毁（活性 0）时不空放。
+    if (typeof this.getActiveBodyparts === "function" && this.getActiveBodyparts(HEAL) > 0) this.heal(this);
     if (this.mainRoom().name !== this.room.name) {
         const home = this.mainRoom();
         const homeSpawn = home.spawn && typeof home.spawn.head === "function" ? home.spawn.head() : null;
