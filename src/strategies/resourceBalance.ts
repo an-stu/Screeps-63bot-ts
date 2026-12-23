@@ -642,7 +642,7 @@ const pro: any = {
         const trade = room.flags("trade").length > 0 || room.name === TRADE_ROOM_NAME;
         if (level && room.factory && room.terminal && room.storage && !room.terminal.cooldown && (!room.factory.level || room.factory.level === level)) {
             const stock = (r: any, k: string): number => (r.terminal.store[k] || 0) + (r.storage?.store[k] || 0) + (r.factory?.store[k] || 0);
-            const plan = Game.shard.name === "shard2" && Memory.factoryChain?.v === 2 ? Memory.factoryChain : undefined;
+            const plan = (Game.shard.name === "shard2" || Game.shard.name === "shard3") && Memory.factoryChain?.v === 2 ? Memory.factoryChain : undefined;
             let require: any = {};
             if (plan) {
                 // shard2 低频计划 v2：需求与供货保留共用同一 localTargets 目标线（reserve == 本房 require 目标），

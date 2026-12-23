@@ -508,7 +508,7 @@ function buildCases() {
     add("StrategyPowerBank.waveDamage", `(function(){ try { return StrategyPowerBank.waveDamage({pos:new RoomPosition(10,10,'W7N3')}, {hits: 100000, pos: new RoomPosition(12,12,'W7N3')}); } catch(e) { return 'E:'+e.message; } })()`);
     // TS shard2 低频净收益选品升级（冻结 JS 为 10-tick chainPlan）：非空场景 TS 自身规格断言。
     add("StationFactory.chainPlan", `(function(){
-        if (Game.shard.name !== 'shard2') return StationFactory.chainPlan() === undefined;
+        if (!(Game.shard.name === 'shard2' || Game.shard.name === 'shard3')) return StationFactory.chainPlan() === undefined;
         const saved = { getRooms: ManagerRooms.getNormalRoom, fq: StrategyMarket.factoryQuote,
             gl: StrategyFactoryPowerCreep.getPowerFactoryLevel, mem: Memory.factoryChain, ms: Memory.marketSettings, t: Game.time };
         try {
@@ -540,7 +540,7 @@ function buildCases() {
     add("StationFactory.getProduceType", `(function(){
         const origCP = StationFactory.chainPlan, origFQ = StrategyMarket.factoryQuote;
         try {
-            if (Game.shard.name !== 'shard2') return typeof StationFactory.getProduceType === 'function';
+            if (!(Game.shard.name === 'shard2' || Game.shard.name === 'shard3')) return typeof StationFactory.getProduceType === 'function';
             const st = { energy: 150000, hydraulics: 4, frame: 8, fixtures: 12, tube: 48 };
             const storeObj = Object.assign({}, st, { getUsedCapacity: k => st[k] || 0, getFreeCapacity: () => 100000, getAllResTypeCount: () => 1, getUsedCapacityAll: 0 });
             const r5 = { name: 'W97N99', my: true, factory: { level: 5, store: storeObj }, storage: { store: storeObj }, terminal: { store: storeObj },

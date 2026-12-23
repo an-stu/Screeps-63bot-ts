@@ -222,7 +222,8 @@ const pro = {
      *    `sell`（主卖成品列表）、`maxBuyPrice`（链内补料买价上限）与 `localTargets`（各 OPF 房本地缓冲目标，供跨房调拨）。
      */
     chainPlan(): any {
-        if (Game.shard.name !== "shard2" || !global.StrategyMarket?.factoryQuote ||
+        if ((Game.shard.name !== "shard2" && Game.shard.name !== "shard3")
+            || !global.StrategyMarket?.factoryQuote ||
             !global.ManagerRooms?.getNormalRoom || !global.StrategyFactoryPowerCreep) return undefined;
         const gameAny = Game as any;
         const interval = global.StrategyMarket.factoryPlanInterval ? StrategyMarket.factoryPlanInterval() : 3000;
@@ -403,7 +404,7 @@ const pro = {
      *  · tier-2：tier-1 本房暂时凑不齐料时，用本房能立即凑料且 `factoryQuote` viable 的商品填缝，工厂不停；
      *  · 所有返回批次的 `needs` 都按本房 storage+terminal 现货算满批数，保证 `STAT_FILL` 不会凑不齐退回 `clear`。
      */
-    shard2HighLevel(room: any, level: number): any {
+    chainHighLevel(room: any, level: number): any {
         const stock = (k: string): number => StationCarry.roomMassStoreCnt(room, k);
         const plan = pro.chainPlan();
         const sellSet = new Set<string>(plan?.sell || []);
@@ -420,23 +421,25 @@ const pro = {
                 const q = StrategyMarket.factoryQuote(room, key, possible);
                 if (!q?.viable) continue;
                 const idx = (plan?.l5Order || []).indexOf(key);
+                const tU = plan?.targetStock?.[key] || 8;
+                const localU = stock(key);
                 const weight = q.profit * r.amount / r.cooldown;
-                const score = idx >= 0 ? 1e12 - idx * 1e8 + Math.min(1e7, weight) : weight;
-                cands.push({ key, score, count: possible, r });
+                // group 0：低频计划内且本房库存未达目标（严格按 l5Order 收益排名优先）；
+                // group 1：其它可盈利填缝（含库存已超目标、但需求仍在的商品，须库存低于 capB 才做，避免像 181 个 organism 那样越压越多）。
+                const capB = Math.min(MAX_COMMODITY_KEEP[5], Math.max(tU, 20));
+                if (idx < 0 && localU >= capB) continue;
+                const group = idx >= 0 && localU < tU ? 0 : 1;
+                cands.push({ key, group, idx, weight, count: possible, tU, localU, r });
             }
-            cands.sort((a: any, b: any) => b.score - a.score);
+            cands.sort((a: any, b: any) => a.group - b.group
+                || (a.group === 0 ? a.idx - b.idx : b.weight - a.weight));
             for (const c of cands) {
-                let count = c.count;
-                if (sellSet.has(c.key)) {
-                    const tU = plan?.targetStock?.[c.key] || 8;
-                    const localU = stock(c.key);
-                    count = Math.min(count, Math.max(1, Math.ceil((tU - localU) / c.r.amount)));
-                } else {
-                    count = Math.min(count, 1);
-                }
+                let count = c.group === 0
+                    ? Math.min(c.count, Math.max(1, Math.ceil((c.tU - c.localU) / c.r.amount)))
+                    : Math.min(c.count, 1);
                 if (count < 1) continue;
                 const needs = (Object.entries(c.r.components) as [string, number][]).map(([k, n]) => [k, n * count]);
-                return { produceResType: c.key, needs, score: c.score, plannedAt: Game.time };
+                return { produceResType: c.key, needs, score: c.weight, plannedAt: Game.time };
             }
             return undefined;
         }
@@ -564,7 +567,7 @@ const pro = {
         if (!pro.checkPowerCreep(room, pc)) return undefined;
 
         if (!level || room.factory?.level && room.factory.level !== level) return undefined;
-        if (Game.shard.name === "shard2") return pro.shard2HighLevel(room, level);
+        if (Game.shard.name === "shard2" || Game.shard.name === "shard3") return pro.chainHighLevel(room, level);
         const plan = pro.chainPlan();
         const ranked = pro.rankedBatch(room, level);
         if (ranked && (!plan || level === 5)) return ranked;
@@ -630,7 +633,7 @@ const pro = {
         if (StationCarry.roomMassStoreCnt(room, RESOURCE_ENERGY) < FACTORY_MIN_ENERGY) return undefined;
         // ghodium_melt 不在 compressBars 利润率扫描表里（COMPRESS_BAR_MAP 不含 G），链需求由 plan.needBars 单独驱动；
         // 小批（≤2 周期 = 200 根）压自房 G 余量，供 L3 产 liquid 用。
-        if (Game.shard.name === "shard2" && room.factory && room.terminal && !(Game as any)._meltPlanned) {
+        if ((Game.shard.name === "shard2" || Game.shard.name === "shard3") && room.factory && room.terminal && !(Game as any)._meltPlanned) {
             const plan = pro.chainPlan();
             const melt = (COMMODITIES as any)[RESOURCE_GHODIUM_MELT];
             const free = StationCarry.roomMassStoreCnt(room, RESOURCE_GHODIUM) - BASE_COMPRESSION_RESERVE;
@@ -642,7 +645,8 @@ const pro = {
                 if (order) { (Game as any)._meltPlanned = true; return order; }
             }
         }
-        const planL0 = Game.shard.name === "shard2" && global.StrategyMarket?.depositL0Quote ? pro.chainPlan() : undefined;
+        const planL0 = (Game.shard.name === "shard2" || Game.shard.name === "shard3") && global.StrategyMarket?.depositL0Quote
+            ? pro.chainPlan() : undefined;
         for (const com of BASE_DEPOSITS) {
             const produce = BASE_COMMODITIES_MAP[com];
             const l0Stock = StationCarry.roomMassStoreCnt(room, produce);
@@ -662,7 +666,7 @@ const pro = {
         }
         let barOrder: string[] = BASE_COMPRESSION_LIST.slice();
         let isOpfRoom = false;
-        if (Game.shard.name === "shard2" && planL0) {
+        if ((Game.shard.name === "shard2" || Game.shard.name === "shard3") && planL0) {
             const bs = planL0.score || {};
             const cin = planL0.chainInputs || {};
             const margins = (Memory.marketSettings && Memory.marketSettings.compressBars) || {};
@@ -713,8 +717,8 @@ const pro = {
             return StationCarry.roomMassStoreCnt(room, RESOURCE_BATTERY) >= 300
                 ? { produceResType: RESOURCE_ENERGY, needs: [[RESOURCE_BATTERY, 300]] } : undefined;
         const energy = pro.energyCheck(room);
-        // shard2 电池解压（battery→energy）只在能量真低（<8 万）时插队优先；其余先跑高级链生产，避免 L1 房光解压电池不干链货。
-        const energyFirst = energy && (energy.export || Game.shard.name !== "shard2"
+        // 电池解压（battery→energy）只在能量真低（<8 万）时插队优先；其余先跑高级链生产，避免高级工厂光解压电池不干链货。
+        const energyFirst = energy && (energy.export || (Game.shard.name !== "shard2" && Game.shard.name !== "shard3")
             || (energy.produceResType === RESOURCE_ENERGY && StationCarry.roomMassStoreCnt(room, RESOURCE_ENERGY) < 80000));
         if (energyFirst) return energy;
         const high = pro.highLevel(room);
@@ -775,8 +779,8 @@ const pro = {
             sm.stat = STAT_CLEAR;
         // 用户 2026-12-08：不再用账号级 isEnergyAbundant 重置 FILL/PRODUCE；
         // 本房阈值由 noLevel/highLevel 的 FACTORY_MIN_ENERGY 控制。
-        // shard2 要求工厂尽可能不停：空闲/失败重试只歇 3 tick（原 20 tick），中间品到位后马上接活。
-        const sleepTime = Game.shard.name === "shard2" ? 3 : FACTORY_SLEEP_TIME;
+        // shard2 / shard3 要求工厂尽可能不停：空闲/失败重试只歇 3 tick（原 20 tick），中间品到位后马上接活。
+        const sleepTime = (Game.shard.name === "shard2" || Game.shard.name === "shard3") ? 3 : FACTORY_SLEEP_TIME;
         if (sm.lastCooldown <= Game.time) {
             if (sm.stat === STAT_CLEAR) { // 清理阶段
                 sm.powered = false;

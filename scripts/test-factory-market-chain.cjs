@@ -699,7 +699,9 @@ test('autoBuyHighProfitComponents：1000% 单品门槛下 candidates=[] 时仍�
     state.deals.length = 0;
     S.StrategyMarket.autoBuyHighProfitComponents();
     assert.deepEqual(Array.from(S.Memory.diagBuy.candidates), [], '前置：1000% 门槛下 candidates 为空');
-    assert.ok(state.deals.some(d => d.resourceType === 'frame'), 'candidates 为空时链补料买入依然成交 frame');
+    state.deals.length = 0;
+    S.StrategyMarket.autoBuyChainComponents();
+    assert.ok(state.deals.some(d => d.resourceType === 'frame'), 'candidates 为空时 autoBuyChainComponents 依然成交 frame');
 });
 
 
@@ -817,6 +819,108 @@ test('needBalanceWithPowerFactoryRoom：同目标线不往返（zero ping-pong�
     assert.ok(S.StationCarry.roomMassStoreCnt(rA, 'composite') > 0, 'A 最终收到了 composite');
     assert.ok(movesAB + movesBA < 400, `搬运总量有界不循环倒运（A收 ${movesAB}，B收 ${movesBA}）`);
     assert.equal(S.StationCarry.roomMassStoreCnt(rA, 'composite') + S.StationCarry.roomMassStoreCnt(rB, 'composite'), 300, 'composite 总量守恒无复制/丢失');
+});
+
+
+test('depositL0Quote 估值以真实买单净价为准：复刻线上 cell 虚高挂卖价场景，不再误判 makeL0=true', () => {
+    resetMarket();
+    // 复刻线上 shard3 cell：真实买单 bidL0=1632，而历史均价 3432 → 挂卖价 listL0≈3261（挂卖价×0.95=3098 虚高）。
+    // 用 alloy/metal 对构造同构：alloy 历史价设 3432、真实买单 1632，metal 净价 ~219、zbar 自压 ~1844 → unitCost ~3041。
+    state.hist.metal = 218; state.hist.alloy = 3432.48; state.hist.Z = 360; state.hist.energy = 52;
+    addExternalOrder('metal', 'buy', 218, 100000);
+    addExternalOrder('alloy', 'buy', 1632, 100000);
+    addExternalOrder('zynthium_bar', 'sell', 1850, 5000); // 买 bar 1850，自压 5*360+2*52=1904 → 取低者 1850
+    addExternalOrder('Z', 'buy', 360, 5000);
+    const room = makeRoom('E41S23', { L: 0 });
+    const q = S.StrategyMarket.depositL0Quote(room, 'metal');
+    assert.equal(q.l0NetUnit, 1632, `l0NetUnit 应取真实买单净价 1632 而非挂卖期望价，实际 ${q.l0NetUnit}`);
+    assert.ok(q.unitCost > 3000, `unitCost(${q.unitCost}) 应大于 3000`);
+    assert.equal(q.makeL0, false, '真实买单价远低于全成本时 makeL0 必须为 false（旧逻辑被虚高挂卖价误导为 true）');
+});
+
+test('shard3 不再挂 cell L0 卖单并撤掉现有 cell 卖单（即使 makeL0 为 true 也不挂）', () => {
+    resetMarket();
+    const prevShard = S.Game.shard.name;
+    S.Game.shard.name = 'shard3';
+    try {
+        const origQ = S.StrategyMarket.depositL0Quote;
+        S.StrategyMarket.depositL0Quote = (room, dep) => dep === 'biomass'
+            ? { makeL0: true, floorUnit: 3041, rawNetUnit: 218, l0NetUnit: 3098, valid: true }
+            : origQ(room, dep);
+        try {
+            const cellOrd = { id: 'old_cell_1', type: 'sell', resourceType: 'cell', roomName: 'E49S31', price: 3261, totalAmount: 748909, remainingAmount: 748909 };
+            S.Game.market.orders[cellOrd.id] = cellOrd;
+            const room = makeRoom('E49S31', { L: 0, storage: { cell: 750109, biomass: 50000 }, terminal: { cell: 100, energy: 50000 } });
+            S.StrategyMarket.autoSellDeposit(room);
+            assert.equal(S.Game.market.orders[cellOrd.id], undefined, 'shard3 本房原有 cell 卖单被撤掉');
+            assert.equal(state.createdOrders.filter(o => o.resourceType === 'cell' && o.type === 'sell').length, 0, 'shard3 不再新建任何 cell L0 卖单');
+            assert.equal(Object.values(S.Game.market.orders).filter(o => o.resourceType === 'cell' && o.type === 'sell').length, 0, '本房无残留 cell 卖单');
+        } finally {
+            S.StrategyMarket.depositL0Quote = origQ;
+        }
+    } finally {
+        S.Game.shard.name = prevShard;
+    }
+});
+
+test('shard3 高级链：181 个 organism 库存时不超产 organism、改产其它计划内高级品；organism 按全成本底线吃高价买单不被日高卡死', () => {
+    const prevShard = S.Game.shard.name;
+    S.Game.shard.name = 'shard3';
+    const origFQ = S.StrategyMarket.factoryQuote;
+    const origDH = S.StrategyMarketPrice.getRecentDailyHigh;
+    const origGetRooms = S.ManagerRooms.getNormalRoom;
+    try {
+        S.Game.time = clock += 200000;
+        S.Memory.marketSettings = { slowPassTicks: 40 };
+        delete S.Memory.factoryChain;
+        S.Game._factoryPlan = undefined;
+        // organism 全成本 cost 38.2M、floor 43.9M、可达买单 net 73.8M、profit 35.6M（unit 比 machine 赚得多 → 排 l5Order 第一）
+        S.StrategyMarket.factoryQuote = (room, key, cycles) => {
+            if (key === 'organism') return { viable: true, profit: 35.6e6, cost: 38.2e6, net: 73.8e6, floor: 43.9e6, depth: 5 };
+            if (key === 'machine') return { viable: true, profit: 10.6e6, cost: 34.7e6, net: 49.4e6, floor: 39.9e6, depth: 5 };
+            return undefined;
+        };
+        const r5 = makeRoom('E55S31', {
+            L: 5,
+            storage: { energy: 195000, organoid: 30, liquid: 2000, tissue: 200, cell: 50000, hydraulics: 4, frame: 8, fixtures: 12, tube: 48 },
+            terminal: { organism: 181, energy: 60000 },
+        });
+        r5.terminal.store.getUsedCapacity('organism');
+        state.rooms = [r5];
+        S.ManagerRooms.getNormalRoom = () => [r5];
+        S.Game.rooms.E55S31 = r5;
+        state.roomLevels.E55S31 = 5;
+        state.info.organism = Object.assign(buildProfitInfo('organism'), { level: 5, totalCost: 10e6, marketPrice: 75e6, profit: 65e6, profitMargin: 650 });
+        state.info.machine = Object.assign(state.info.machine || buildProfitInfo('machine'), { level: 5, totalCost: 10e6, marketPrice: 45e6, profit: 35e6, profitMargin: 350 });
+
+        const plan = S.StationFactory.chainPlan();
+        assert.equal(plan.v, 2);
+        assert.ok(plan.sell.includes('organism'), 'shard3 低频选品把高利润的 organism 选入 plan.sell');
+        assert.equal(plan.l5Order[0], 'organism', 'organism 单位周期净收益最高排在 l5Order 首位');
+
+        // organism 库存 181 远超目标 → L5 不继续堆 organism，改产计划内库存未达标的 machine（高级品不停产）
+        const prod = S.StationFactory.getProduceType(r5);
+        assert.ok(prod && prod.produceResType === 'machine', `organism 积压时不重复产 organism 而改产 machine，实际 ${prod && prod.produceResType}`);
+
+        // 售卖：日高 8500 万（高于所有真实买单 7380/7268/7052 万），底线 4395 万 → 一轮多笔成交 organism
+        addExternalOrder('organism', 'buy', 73801490, 1, 'W41S27');
+        addExternalOrder('organism', 'buy', 72681267, 5, 'W50N20');
+        addExternalOrder('organism', 'buy', 70522562, 4, 'E20N50');
+        S.StrategyMarketPrice.getRecentDailyHigh = (k) => (k === 'organism' ? 85000000 : 0);
+        S.StrategyMarket.shouldRunMarketRoom = () => true;
+        state.deals.length = 0;
+        S.StrategyMarket.exec(r5, true);
+        const ogDeals = state.deals.filter(d => d.resourceType === 'organism' && d.type === 'buy');
+        assert.ok(ogDeals.length >= 2, `一轮成交多笔 organism 买单（实际 ${ogDeals.length} 笔）`);
+        const soldAmt = ogDeals.reduce((s, d) => s + d.amount, 0);
+        assert.equal(soldAmt, 10, '吃下 1+5+4 共 10 个 organism 买单');
+        for (const d of ogDeals) assert.ok(d.price >= 43.9e6, '成交价远高于全成本底线 43.9M');
+    } finally {
+        S.Game.shard.name = prevShard;
+        S.StrategyMarket.factoryQuote = origFQ;
+        S.StrategyMarketPrice.getRecentDailyHigh = origDH;
+        S.ManagerRooms.getNormalRoom = origGetRooms;
+    }
 });
 
 console.log(`done: ${passed} passed${process.exitCode ? ' (with failures)' : ''}`);
