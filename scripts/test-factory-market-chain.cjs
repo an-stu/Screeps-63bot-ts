@@ -923,4 +923,49 @@ test('shard3 高级链：181 个 organism 库存时不超产 organism、改产�
     }
 });
 
+
+test('plan.sell 主卖品独立闸门之前执行：即使 shouldRunMarketRoom=false、terminal._send=true 也照常成交 organism', () => {
+    const prevShard = S.Game.shard.name;
+    S.Game.shard.name = 'shard3';
+    const origFQ = S.StrategyMarket.factoryQuote;
+    const origSMR = S.StrategyMarket.shouldRunMarketRoom;
+    const origDH = S.StrategyMarketPrice.getRecentDailyHigh;
+    try {
+        S.Game.time = clock += 200000;
+        S.Memory.marketSettings = { slowPassTicks: 40 };
+        S.StrategyMarket.factoryQuote = (room, key) => key === 'organism'
+            ? { viable: true, profit: 35.6e6, cost: 38.2e6, net: 73.8e6, floor: 43.9e6, depth: 5 } : undefined;
+        S.StrategyMarketPrice.getRecentDailyHigh = () => 85000000;
+        const r5 = makeRoom('E55S31', { L: 5, storage: { energy: 195000 }, terminal: { organism: 100, energy: 60000 } });
+        r5.terminal._send = true; // 本 tick 已被 terminal.send 占用标记
+        S.ManagerRooms.getNormalRoom = () => [];
+        S.Game.rooms.E55S31 = r5;
+        S.Memory.factoryChain = { v: 2, tick: S.Game.time, interval: 3000, sell: ['organism'], l5Order: ['organism'],
+            targetStock: { organism: 8 }, needUnits: {}, chainInputs: {}, score: {}, localTargets: {}, maxBuyPrice: {} };
+        S.StrategyMarket.shouldRunMarketRoom = () => false;
+        S.StrategyMarketPrice.getHistory = () => [];
+        S.Game.market.deal = (id, amount, roomName) => {
+            const o = S.Game.market.orders[id] || state.externalOrders.find(x => x.id === id);
+            if (!o) return S.ERR_INVALID_TARGET;
+            state.deals.push({ id, amount, roomName, resourceType: o.resourceType, price: o.price, type: o.type });
+            o.amount -= amount;
+            return S.OK;
+        };
+        state.externalOrders = [];
+        addExternalOrder('organism', 'buy', 73801490, 1, 'W41S27');
+        addExternalOrder('organism', 'buy', 72681267, 5, 'W50N20');
+        addExternalOrder('organism', 'buy', 70522562, 4, 'E20N50');
+        state.deals.length = 0;
+        S.StrategyMarket.exec(r5, true);
+        const deals = state.deals.filter(d => d.resourceType === 'organism');
+        assert.ok(deals.length >= 3, `shouldRunMarketRoom=false 与 _send=true 下仍成交了 ${deals.length} 笔 organism`);
+        assert.equal(deals.reduce((s, d) => s + d.amount, 0), 10);
+    } finally {
+        S.Game.shard.name = prevShard;
+        S.StrategyMarket.factoryQuote = origFQ;
+        S.StrategyMarket.shouldRunMarketRoom = origSMR;
+        S.StrategyMarketPrice.getRecentDailyHigh = origDH;
+    }
+});
+
 console.log(`done: ${passed} passed${process.exitCode ? ' (with failures)' : ''}`);
