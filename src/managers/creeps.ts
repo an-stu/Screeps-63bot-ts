@@ -17,6 +17,9 @@ global.ROLE_PRIORITY = {
     PBer: -1,
     PBCarrier: -1,
     defenser: 10,
+    // dismantleST 专用掠夺任务：CPU 不足（含 bucket<=40 极限分支）仍持续执行拆/运，不在半路冻结。
+    dismantleST: 15,
+    dismantleSTHaul: 12,
     harDeposits: -1,
     carrierDeposits: -1,
     depositDefender: 10,

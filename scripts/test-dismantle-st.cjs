@@ -17,6 +17,10 @@ const pro = s.StrategyDismantleST;
 assert.ok(pro, 'global.StrategyDismantleST 应已挂载');
 assert.equal(typeof s.Creep.prototype.dismantleST, 'function');
 assert.equal(typeof s.Creep.prototype.dismantleSTLoot, 'function');
+assert.ok(s.ROLE_PRIORITY.dismantleST > 0 && s.ROLE_PRIORITY.dismantleSTHaul > 0,
+    'dismantleST 角色必须是正 ROLE_PRIORITY：MIN_CPU 和 bucket<=40 极限分支都继续执行 execLastTask');
+assert.equal(s.ROLE_PRIORITY_ALLOWED(pro.ROLE_DISMANTLE), true);
+
 
 s.Game.time = 1000;
 s.Game.map.getRoomLinearDistance = (a, b) => {

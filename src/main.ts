@@ -501,6 +501,10 @@ function mainLoop(): void {
         // 桶见底（bucket<=40）极限分支刻意保留严格白名单：只保战斗与核心搬运
         const objects = getTickObjects();
         evacuateNukeRooms(objects);
+        // 用户要求 CPU 不足时 dismantleST 仍按单房/单只节奏推进直至拆完搬完（creep 本体由正 ROLE_PRIORITY 放行）。
+        if (global.StrategyDismantleST && (ManagerFlags.hasPrefix("dismantleST") || (Memory as any).dismantleSTLegacyCleaned)) {
+            HelperError.catchError(() => (global as any).StrategyDismantleST.exec(), "dismantleST");
+        }
         if (!MIN_CPU && shouldRunPowerCreeps()) {
             HelperError.runEach(objects.powerCreeps, (e: any) => e._nukeEvacHandled === Game.time || e.spawning || (e.ticksToLive && e.execLastTask()));
         }
