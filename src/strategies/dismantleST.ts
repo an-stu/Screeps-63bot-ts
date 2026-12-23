@@ -401,7 +401,8 @@ const pro: any = {
         const obsRooms: any[] = Object.values(Game.rooms).filter((r: any) => r && r.my && r.observer && r.observer.observeRoom);
         if (!obsRooms.length) return 0;
         const already = new Set<string>();
-        if (pq) {
+        // MIN_CPU 直调模式不参考优先队列（里面堆的可能是不被消费的积压，参考它会漏掉真实待观测房）。
+        if (!minCpu && pq) {
             for (const k of Object.keys(pq)) {
                 const arr = pq[k];
                 if (Array.isArray(arr)) for (const r of arr) already.add(r);
