@@ -127,6 +127,13 @@ const pro: any = {
         return { XKH2O: 1200, XZHO2: 300 };
     },
 
+    isAllowedTarget(rn: string): boolean {
+        const M = Memory as any;
+        if (M.autoRaidAllNeighbors === true) return true;
+        const extra: string[] = Array.isArray(M.autoRaidInclude) ? M.autoRaidInclude : [];
+        return DEFAULT_TARGETS.includes(rn) || extra.includes(rn);
+    },
+
     isProtected(s: any): boolean {
         return !s || PROTECT_TYPES[s.structureType] === 1;
     },
@@ -590,13 +597,15 @@ const pro: any = {
         const ar = ensureMem();
         const skipAll = M.autoRaidSkip || {};
 
-        // 收拢不属于当前激活目标的游离本模块单位（全局重置/换房后自愈）
+        // 硬范围白名单：即使 Memory 残留了非目标 active（如旧版本写入），立即作废并回收其单位
+        if (ar.active && !pro.isAllowedTarget(ar.active.room)) ar.active = null;
+        if (ar.candidates && ar.candidates.some((rn: string) => !pro.isAllowedTarget(rn))) ar.candidates = ar.candidates.filter((rn: string) => pro.isAllowedTarget(rn));
         const activeRoom = ar.active && ar.active.room;
         for (const name in Game.creeps) {
             const c: any = Game.creeps[name];
             const t0 = pro.rootTaskOf(c);
             if (!t0) continue;
-            if (t0.targetRoom !== activeRoom && !(c.memory.tasks || []).some((t: any) => t && t.taskName === "recycleCreep")) {
+            if ((t0.targetRoom !== activeRoom || !pro.isAllowedTarget(t0.targetRoom)) && !(c.memory.tasks || []).some((t: any) => t && t.taskName === "recycleCreep")) {
                 if (!c.spawning) pro.sendRecycle(c);
             }
         }
@@ -632,6 +641,7 @@ const pro: any = {
             const Mskip = skipAll;
             let chosen: { room: string; donor: string } | null = null;
             for (const rn of ar.candidates) {
+                if (!pro.isAllowedTarget(rn)) continue;
                 if (ar.done[rn] || ar.skip[rn] || Mskip[rn]) continue;
                 const nr = ar.noRoute[rn];
                 if (nr && Game.time - nr.t < 30000 && nr.donorMiss) continue;

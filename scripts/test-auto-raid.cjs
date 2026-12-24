@@ -488,4 +488,31 @@ function makeCreep(opts) {
     s.Memory.autoRaid = prevMemAr;
 }
 
+// ── 8. 硬白名单兜底：旧 Memory 残留非目标 active/candidates 也会被清掉并回收单位 ──
+{
+    const prevRooms = s.Game.rooms, prevCreeps = s.Game.creeps, prevAr = s.Memory.autoRaid;
+    s.Game.rooms = {};
+    const offUnit = { name: 'offM1', memory: { role: pro.ROLE_DISMANTLE, roomName: 'W32N56', tasks: [{ taskName: 'autoRaidM', targetRoom: 'W33N57' }] }, spawning: false, execLastTask() { this.recycleCreep(); }, recycleCreep() { this.wasRecycled = true; } };
+    s.Game.creeps = { offM1: offUnit };
+    s.Memory.autoRaid = {
+        active: { room: 'W33N57', donor: 'W32N56', phase: 'raid', phaseAt: s.Game.time, mNames: {}, mLost: 0 },
+        done: {}, skip: {}, noRoute: {}, owners: {}, fixedLabs: {},
+        candidates: ['W33N57', 'W33N51'], reports: {}, dlv: {},
+    };
+    pro._obsT = {};
+    // 临时桩掉 donor 查找避免无 donor 环境下空转报错
+    const prevDonor = pro.pickDonor;
+    pro.pickDonor = () => undefined;
+    try {
+        pro.exec();
+        assert.ok(!s.Memory.autoRaid.active || s.Memory.autoRaid.active.room !== 'W33N57', '非目标残留 active 立即作废');
+        assert.ok(offUnit.memory.tasks.some(x => x.taskName === 'recycleCreep'), '非目标残留 M 转 recycleCreep');
+        const badLeft = s.Memory.autoRaid.candidates.filter(x => !pro.isAllowedTarget(x));
+        assert.deepEqual(badLeft, [], '非目标候选不被选择且不允许残留执行');
+    } finally {
+        pro.pickDonor = prevDonor;
+        s.Game.rooms = prevRooms; s.Game.creeps = prevCreeps; s.Memory.autoRaid = prevAr;
+    }
+}
+
 console.log('test-auto-raid.cjs: ALL ASSERTIONS PASSED');
