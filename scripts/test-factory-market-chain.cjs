@@ -973,7 +973,7 @@ function t3TestSetup(batchCfg = {}) {
     resetMarket();
     S.ManagerRooms.getNormalRoom = () => state.rooms;
     S.Game.shard.name = 'shard3';
-    S.Memory.marketSettings = Object.assign({ slowPassTicks: 40, t3SellCheckTicks: 50, t3SellCooldown: 50 }, batchCfg);
+    S.Memory.marketSettings = Object.assign({ slowPassTicks: 40, t3SellCheckTicks: 50, t3SellCooldown: 50, t3SellKeep: 15000 }, batchCfg);
     S.Game.market.changeOrderPrice = (id, price) => {
         const o = S.Game.market.orders[id];
         if (!o) return S.ERR_INVALID_TARGET;
@@ -1004,29 +1004,64 @@ test('shard3 T3 高价小批售卖：只在 shard3 且开关开启时执行', ()
     }
 });
 
-test('shard3 T3 售卖：默认每批 3000，价格不低于外部最低卖价与均价×1.5（不压价）', () => {
+test('shard3 T3 售卖：默认每批 3000，战斗 T3 均价×3、普通 T3 均价×1.5，不低于外部最低卖价', () => {
     const prevShard = S.Game.shard.name, prevCP = S.Game.market.changeOrderPrice;
     try {
         t3TestSetup();
         const r = makeRoom('E41S23', { storage: { XKHO2: 50000 }, terminal: { XKHO2: 3000 } });
         state.rooms.push(r); S.Game.rooms[r.name] = r;
         state.hist.XKHO2 = 1000;
-        addExternalOrder('XKHO2', 'sell', 1800, 500, 'W50N50'); // 外部最低卖价 1800 > 均价*1.2=1200
+        addExternalOrder('XKHO2', 'sell', 4500, 500, 'W50N50'); // 外部最低卖价 4500 > 战斗均价*3=3000
         S.StrategyMarket.autoSellT3Boost();
         assert.equal(state.createdOrders.length, 1);
         const o1 = state.createdOrders[0];
         assert.equal(o1.totalAmount, 3000);
         assert.equal(o1.type, S.ORDER_SELL || 'sell');
-        assert.ok(o1.price >= 1800, `挂价 ${o1.price} 不得低于外部最低卖价 1800`);
+        assert.ok(o1.price >= 4500, `挂价 ${o1.price} 不得低于外部最低卖价 4500`);
 
-        // 外部卖价极低（1200）时，仍按均价×1.5=3000 高价挂，不跟低价盘
+        // 战斗 T3 外部卖价极低（1200）时，仍按均价×3=6000 挂；普通 T3 同均价按 ×1.5=3000 挂
         resetMarket(); t3TestSetup(); state.hist.XKHO2 = 2000;
         const r2 = makeRoom('E41S23', { storage: { XKHO2: 50000 }, terminal: { XKHO2: 3000 } });
         state.rooms.push(r2); S.Game.rooms[r2.name] = r2;
         addExternalOrder('XKHO2', 'sell', 1200, 500, 'W50N50');
         S.StrategyMarket.autoSellT3Boost();
         assert.equal(state.createdOrders.length, 1);
-        assert.ok(state.createdOrders[0].price >= 3000, `外部低价 1200 时挂价 ${state.createdOrders[0].price} 仍应 ≥3000`);
+        assert.ok(state.createdOrders[0].price >= 6000, `战斗 T3 外部低价 1200 时挂价 ${state.createdOrders[0].price} 仍应 ≥6000`);
+
+        resetMarket(); t3TestSetup(); state.hist.XGH2O = 2000;
+        const r3 = makeRoom('E41S23', { storage: { XGH2O: 50000 }, terminal: { XGH2O: 3000 } });
+        state.rooms.push(r3); S.Game.rooms[r3.name] = r3;
+        addExternalOrder('XGH2O', 'sell', 1200, 500, 'W50N50');
+        S.StrategyMarket.autoSellT3Boost();
+        assert.equal(state.createdOrders.length, 1);
+        assert.ok(state.createdOrders[0].price === 3000, `普通 T3 均价 2000 应挂 3000，实际 ${state.createdOrders[0].price}`);
+
+        // 自定义战斗倍率旋钮 t3CombatSellPremium
+        resetMarket(); t3TestSetup({ t3CombatSellPremium: 2.5 }); state.hist.XKHO2 = 2000;
+        const r4 = makeRoom('E41S23', { storage: { XKHO2: 50000 }, terminal: { XKHO2: 3000 } });
+        state.rooms.push(r4); S.Game.rooms[r4.name] = r4;
+        S.StrategyMarket.autoSellT3Boost();
+        assert.ok(state.createdOrders[0].price === 5000, `t3CombatSellPremium=2.5 应挂 5000，实际 ${state.createdOrders[0].price}`);
+    } finally {
+        S.Game.shard.name = prevShard; S.Game.market.changeOrderPrice = prevCP;
+    }
+});
+
+test('shard3 T3 售卖：默认余量线 100000，余量不够丰富时不卖', () => {
+    const prevShard = S.Game.shard.name, prevCP = S.Game.market.changeOrderPrice;
+    try {
+        t3TestSetup();
+        delete S.Memory.marketSettings.t3SellKeep; // 用代码默认 100000
+        const r1 = makeRoom('E41S23', { storage: { XKHO2: 50000 }, terminal: { XKHO2: 3000 } }); // 总 53000
+        state.rooms.push(r1); S.Game.rooms[r1.name] = r1;
+        S.StrategyMarket.autoSellT3Boost();
+        assert.equal(state.createdOrders.length, 0, '库存仅 5.3 万不足 10 万默认余量线时绝不卖');
+
+        const rich = makeRoom('E41S32', { storage: { XKHO2: 120000 }, terminal: { XKHO2: 3000 } }); // 总 123000
+        state.rooms.push(rich); S.Game.rooms[rich.name] = rich;
+        S.Game.time += 100;
+        S.StrategyMarket.autoSellT3Boost();
+        assert.equal(state.createdOrders.length, 1, '库存 12.3 万超过 10 万保留线后才卖');
     } finally {
         S.Game.shard.name = prevShard; S.Game.market.changeOrderPrice = prevCP;
     }

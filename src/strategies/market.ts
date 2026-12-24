@@ -59,6 +59,8 @@ const T3_BOOST_SELL_LIST: string[] = [
     "XKHO2", "XGHO2", "XLHO2", "XZHO2", "XUH2O",
     "XUHO2", "XGH2O", "XZH2O", "XKH2O", "XLH2O",
 ];
+/** 战斗类 T3（远程/减伤/治疗/移速/近战/拆墙，按 BOOSTS 战斗动作划分）；其余 4 种为经济类普通 T3。 */
+const COMBAT_T3_SELL_SET: Set<string> = new Set<string>(["XKHO2", "XGHO2", "XLHO2", "XZHO2", "XUH2O", "XZH2O"]);
 /** T3 卖单每批硬上限 6000（用户：一次 3k 或 6k，不把价格打下来）。 */
 const T3_BOOST_SELL_MAX_BATCH = 6000;
 
@@ -1847,12 +1849,15 @@ const pro: any = {
     },
 
     /**
-     * T3 卖单目标价：max(历史均价 × t3SellPremium(默认1.5), 外部最低卖价)。
+     * T3 卖单目标价：max(历史均价 × 倍率, 外部最低卖价)。
+     * 战斗 T3 默认 3 倍（t3CombatSellPremium 可调），普通 T3 默认 1.5 倍（t3SellPremium 可调）。
      * 永不挂低于当前市场最低卖价的单去压盘口；排除自家单和 <100 的灰尘单。
      */
     t3BoostSellTargetPrice(resType: string): number {
         const ms: any = Memory.marketSettings || {};
-        const premium = Number(ms.t3SellPremium) >= 1 ? Number(ms.t3SellPremium) : 1.5;
+        const combat = COMBAT_T3_SELL_SET.has(resType);
+        const rawP = Number(combat ? ms.t3CombatSellPremium : ms.t3SellPremium);
+        const premium = rawP >= 1 ? rawP : (combat ? 3 : 1.5);
         const avg = StrategyMarketPrice.getResTypeHistory(resType) || 0;
         const asks = pro.getAllOrdersCacheList(resType, ORDER_SELL).filter((o: any) =>
             o && (o.amount || 0) >= 100 && o.price > 0 && !Game.market.orders[o.id] && isTerminalMarketOrder(o));
@@ -1867,7 +1872,7 @@ const pro: any = {
      *    且不主动 deal 扫买盘（避免把高价买盘档位吃空把 best bid 打下去）；
      *  · 每种 T3 全 shard3 同时在挂最多 t3SellMaxOrders（默认 2）张小单，成交后再冷却补挂；
      *  · 改价只升不降：已有卖单高于目标价绝不动，目标价高出 ≥1% 才上调（省 5% 增量费）；
-     *  · 只卖超出每房保留线 t3SellKeep（默认 15000）的富余，且要求 terminal 现货够整批才挂，
+     *  · 只卖超出每房保留线 t3SellKeep（默认 100000，余量足够多才卖）的富余，且要求 terminal 现货够整批才挂，
      *    保证买家成交时 terminal 有货可扣。
      */
     autoSellT3Boost(): void {
@@ -1881,7 +1886,7 @@ const pro: any = {
 
         const batch = t3BoostSellBatchSize();
         const maxOrders = Number(ms.t3SellMaxOrders) > 0 ? Math.min(6, Math.floor(Number(ms.t3SellMaxOrders))) : 2;
-        const keep = Number(ms.t3SellKeep) > 0 ? Number(ms.t3SellKeep) : 15000;
+        const keep = Number(ms.t3SellKeep) > 0 ? Number(ms.t3SellKeep) : 100000;
         const cooldown = Number(ms.t3SellCooldown) >= 100 ? Math.floor(Number(ms.t3SellCooldown)) : 1200;
 
         const myByRes: { [res: string]: any[] } = {};
