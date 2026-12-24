@@ -159,6 +159,7 @@ function resetMarket() {
     S.Game.market.credits = 100000000000;
     S.Game.time = 100000;
     S.Memory.marketSettings = { slowPassTicks: 40 };
+    delete S.Memory.t3BoostSell;
     delete S.Memory.factoryChain;
     delete S.Memory.commodityWatch;
     delete S.Game._factoryPlan;
@@ -965,6 +966,125 @@ test('plan.sell 主卖品独立闸门之前执行：即使 shouldRunMarketRoom=f
         S.StrategyMarket.factoryQuote = origFQ;
         S.StrategyMarket.shouldRunMarketRoom = origSMR;
         S.StrategyMarketPrice.getRecentDailyHigh = origDH;
+    }
+});
+
+function t3TestSetup(batchCfg = {}) {
+    resetMarket();
+    S.ManagerRooms.getNormalRoom = () => state.rooms;
+    S.Game.shard.name = 'shard3';
+    S.Memory.marketSettings = Object.assign({ slowPassTicks: 40, t3SellCheckTicks: 50, t3SellCooldown: 50 }, batchCfg);
+    S.Game.market.changeOrderPrice = (id, price) => {
+        const o = S.Game.market.orders[id];
+        if (!o) return S.ERR_INVALID_TARGET;
+        state.priceChanges = state.priceChanges || [];
+        state.priceChanges.push([id, price]);
+        o.price = price;
+        return S.OK;
+    };
+    state.priceChanges = [];
+}
+
+test('shard3 T3 高价小批售卖：只在 shard3 且开关开启时执行', () => {
+    const prevShard = S.Game.shard.name, prevCP = S.Game.market.changeOrderPrice;
+    try {
+        t3TestSetup();
+        const r = makeRoom('E41S23', { storage: { XKHO2: 50000 }, terminal: { XKHO2: 3000 } });
+        state.rooms.push(r); S.Game.rooms[r.name] = r;
+        S.Game.shard.name = 'shard2';
+        S.StrategyMarket.autoSellT3Boost();
+        assert.equal(state.createdOrders.length, 0, 'shard2 不触发 shard3 T3 售卖');
+        S.Game.shard.name = 'shard3';
+        S.Memory.marketSettings.t3SellEnabled = false;
+        S.Game.time += 100;
+        S.StrategyMarket.autoSellT3Boost();
+        assert.equal(state.createdOrders.length, 0, 't3SellEnabled=false 不挂新单');
+    } finally {
+        S.Game.shard.name = prevShard; S.Game.market.changeOrderPrice = prevCP;
+    }
+});
+
+test('shard3 T3 售卖：默认每批 3000，价格不低于外部最低卖价与均价×1.2（不压价）', () => {
+    const prevShard = S.Game.shard.name, prevCP = S.Game.market.changeOrderPrice;
+    try {
+        t3TestSetup();
+        const r = makeRoom('E41S23', { storage: { XKHO2: 50000 }, terminal: { XKHO2: 3000 } });
+        state.rooms.push(r); S.Game.rooms[r.name] = r;
+        state.hist.XKHO2 = 1000;
+        addExternalOrder('XKHO2', 'sell', 1800, 500, 'W50N50'); // 外部最低卖价 1800 > 均价*1.2=1200
+        S.StrategyMarket.autoSellT3Boost();
+        assert.equal(state.createdOrders.length, 1);
+        const o1 = state.createdOrders[0];
+        assert.equal(o1.totalAmount, 3000);
+        assert.equal(o1.type, S.ORDER_SELL || 'sell');
+        assert.ok(o1.price >= 1800, `挂价 ${o1.price} 不得低于外部最低卖价 1800`);
+
+        // 外部卖价极低（1200）时，仍按均价×1.2=2400 高价挂，不跟低价盘
+        resetMarket(); t3TestSetup(); state.hist.XKHO2 = 2000;
+        const r2 = makeRoom('E41S23', { storage: { XKHO2: 50000 }, terminal: { XKHO2: 3000 } });
+        state.rooms.push(r2); S.Game.rooms[r2.name] = r2;
+        addExternalOrder('XKHO2', 'sell', 1200, 500, 'W50N50');
+        S.StrategyMarket.autoSellT3Boost();
+        assert.equal(state.createdOrders.length, 1);
+        assert.ok(state.createdOrders[0].price >= 2400, `外部低价 1200 时挂价 ${state.createdOrders[0].price} 仍应 ≥2400`);
+    } finally {
+        S.Game.shard.name = prevShard; S.Game.market.changeOrderPrice = prevCP;
+    }
+});
+
+test('shard3 T3 售卖：已有卖单改价只升不降', () => {
+    const prevShard = S.Game.shard.name, prevCP = S.Game.market.changeOrderPrice;
+    try {
+        t3TestSetup({ t3SellMaxOrders: 1 });
+        const r = makeRoom('E41S23', { storage: { XKHO2: 50000 }, terminal: { XKHO2: 3000 } });
+        state.rooms.push(r); S.Game.rooms[r.name] = r;
+        state.hist.XKHO2 = 1000;
+        addExternalOrder('XKHO2', 'sell', 1800, 500, 'W50N50');
+        S.Game.market.orders.own1 = { id: 'own1', type: S.ORDER_SELL || 'sell', resourceType: 'XKHO2',
+            price: 5000, remainingAmount: 2000, totalAmount: 3000, roomName: r.name };
+        S.StrategyMarket.autoSellT3Boost();
+        assert.equal(state.priceChanges.length, 0, '目标价低于现价时绝不降价改价');
+        assert.equal(S.Game.market.orders.own1.price, 5000);
+
+        // 市场最低卖价涨到 6000（高出现价 20%）→ 向上调价一次
+        state.externalOrders = state.externalOrders.filter(o => !(o.resourceType === 'XKHO2' && o.type === 'sell'));
+        addExternalOrder('XKHO2', 'sell', 6000, 500, 'W51N50');
+        S.Game.time += 100;
+        S.StrategyMarket.autoSellT3Boost();
+        assert.equal(state.priceChanges.length, 1, '市场涨价后只上调一次价格');
+        assert.ok(S.Game.market.orders.own1.price >= 6000);
+        assert.equal(state.createdOrders.length, 0, '在挂上限为 1 时不重复建新单');
+    } finally {
+        S.Game.shard.name = prevShard; S.Game.market.changeOrderPrice = prevCP;
+    }
+});
+
+test('shard3 T3 售卖：全片同品种在挂张数上限与 6000 单量硬上限、每房保留量保护', () => {
+    const prevShard = S.Game.shard.name, prevCP = S.Game.market.changeOrderPrice;
+    try {
+        t3TestSetup({ t3SellBatch: 20000, t3SellMaxOrders: 2, t3SellKeep: 5000 });
+        for (let i = 0; i < 4; i++) {
+            const r = makeRoom('E41S2' + i, { storage: { XKHO2: 50000 }, terminal: { XKHO2: 7000 } });
+            state.rooms.push(r); S.Game.rooms[r.name] = r;
+        }
+        state.hist.XKHO2 = 1000;
+        for (let i = 0; i < 20; i++) {
+            S.Game.time += 100;
+            S.StrategyMarket.autoSellT3Boost();
+        }
+        const xkOrders = Object.values(S.Game.market.orders).filter(o => o.resourceType === 'XKHO2' && o.type === (S.ORDER_SELL || 'sell'));
+        assert.equal(xkOrders.length, 2, '全 shard3 同品种在挂不超过 2 张');
+        assert.ok(xkOrders.every(o => o.totalAmount === 6000), '配置传 20000 也被硬上限夹到 6000/批');
+
+        // 保留量保护：库存扣掉 keep 后不够一整批则不挂
+        resetMarket(); t3TestSetup({ t3SellKeep: 5000 });
+        const poor = makeRoom('E41S23', { storage: { XKHO2: 1000 }, terminal: { XKHO2: 3000 } }); // 总 4000 < keep 5000
+        state.rooms.push(poor); S.Game.rooms[poor.name] = poor;
+        S.Game.time += 200;
+        S.StrategyMarket.autoSellT3Boost();
+        assert.equal(state.createdOrders.length, 0, '本房库存未超保留量时不挂新单');
+    } finally {
+        S.Game.shard.name = prevShard; S.Game.market.changeOrderPrice = prevCP;
     }
 });
 

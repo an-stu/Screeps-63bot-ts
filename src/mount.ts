@@ -165,7 +165,7 @@ global.LOCAL_SHARD_NAME = Game.shard.name;
  * uploadedModules / restoredSnapshotModules 保留原版的发布统计值，仅作展示用途。
  */
 global.RUNTIME_PROFILE = {
-    version: "0.78.822-ts",
+    version: "0.78.824-ts",
     uploadedModules: 85,
     restoredSnapshotModules: 69,
     intentionallyExcluded: [],

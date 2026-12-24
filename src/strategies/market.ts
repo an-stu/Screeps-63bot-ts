@@ -54,6 +54,19 @@ const COMMODITY_MARKET_ROOM = "E41S23";
 const HIGH_ENERGY_UPGRADE_ROOM = "E53S21";
 /** exec 里走 autoSell 的资源（能量 + 电池）。 */
 const SELL_RES_TYPES: string[] = [RESOURCE_ENERGY, RESOURCE_BATTERY];
+/** shard3 高价小批售卖的 T3 强化化合物名单（10 种）。 */
+const T3_BOOST_SELL_LIST: string[] = [
+    "XKHO2", "XGHO2", "XLHO2", "XZHO2", "XUH2O",
+    "XUHO2", "XGH2O", "XZH2O", "XKH2O", "XLH2O",
+];
+/** T3 卖单每批硬上限 6000（用户：一次 3k 或 6k，不把价格打下来）。 */
+const T3_BOOST_SELL_MAX_BATCH = 6000;
+
+function t3BoostSellBatchSize(): number {
+    const v = Number(Memory.marketSettings && Memory.marketSettings.t3SellBatch);
+    if (!(v > 0)) return 3000;
+    return Math.min(T3_BOOST_SELL_MAX_BATCH, Math.max(500, Math.floor(v / 50) * 50));
+}
 
 /** 慢通道周期（tick）：默认 80，`Memory.marketSettings.slowPassTicks` 可调。 */
 function marketSlowPassTicks(): number {
@@ -631,6 +644,7 @@ const pro: any = {
      * 订单缓存 TTL 也是 100，所以矿物按 2 个/次轮转、组件隔次执行，把 CPU 尖峰摊平。
      */
     autoBuy(): void {
+        if (Game.shard?.name === "shard3") pro.autoSellT3Boost();
         // 每 500 tick 重算一次「自己压 bar」的毛利率（工厂侧据此过滤，低于 40% 不压）
         pro.scanCompressMargin();
         _.values(Game.market.orders).filter((e: any) => isTerminalMarketOrder(e) && !e.remainingAmount)
@@ -1831,6 +1845,103 @@ const pro: any = {
         const maxBuy = buyOrders.length ? buyOrders.maxBy((e: any) => e.price).price : 0;
         // 价格合适：不低于历史均价（不贱卖），不高于市场买价太多（能成交）
         return Math.max(history * 0.95, maxBuy * 1.05, 0.01);
+    },
+
+    /**
+     * T3 卖单目标价：max(历史均价 × t3SellPremium(默认1.2), 外部最低卖价)。
+     * 永不挂低于当前市场最低卖价的单去压盘口；排除自家单和 <100 的灰尘单。
+     */
+    t3BoostSellTargetPrice(resType: string): number {
+        const ms: any = Memory.marketSettings || {};
+        const premium = Number(ms.t3SellPremium) >= 1 ? Number(ms.t3SellPremium) : 1.2;
+        const avg = StrategyMarketPrice.getResTypeHistory(resType) || 0;
+        const asks = pro.getAllOrdersCacheList(resType, ORDER_SELL).filter((o: any) =>
+            o && (o.amount || 0) >= 100 && o.price > 0 && !Game.market.orders[o.id] && isTerminalMarketOrder(o));
+        const minAsk = asks.length ? Math.min(...asks.map((o: any) => o.price)) : 0;
+        return Math.max(0.001, Math.round(Math.max(avg * premium, minAsk, 0.001) * 1000) / 1000);
+    },
+
+    /**
+     * shard3 T3 强化高价小批售卖（用户 2026-12-24：供不应求，一次 3k 或 6k，不要把价格打下来）。
+     * 规则：
+     *  · 只挂 ORDER_SELL 小单（每批默认 3000、硬上限 6000，Memory.marketSettings.t3SellBatch 可调 3000/6000），
+     *    且不主动 deal 扫买盘（避免把高价买盘档位吃空把 best bid 打下去）；
+     *  · 每种 T3 全 shard3 同时在挂最多 t3SellMaxOrders（默认 2）张小单，成交后再冷却补挂；
+     *  · 改价只升不降：已有卖单高于目标价绝不动，目标价高出 ≥1% 才上调（省 5% 增量费）；
+     *  · 只卖超出每房保留线 t3SellKeep（默认 15000）的富余，且要求 terminal 现货够整批才挂，
+     *    保证买家成交时 terminal 有货可扣。
+     */
+    autoSellT3Boost(): void {
+        if (Game.shard?.name !== "shard3") return;
+        const ms: any = Memory.marketSettings || {};
+        if (ms.t3SellEnabled === false) return;
+        const interval = Number(ms.t3SellCheckTicks) >= 50 ? Math.floor(Number(ms.t3SellCheckTicks)) : 200;
+        const st: any = Memory.t3BoostSell || (Memory.t3BoostSell = { lastRun: -1e9, cooldownUntil: {} });
+        if (Game.time - (st.lastRun || 0) < interval) return;
+        st.lastRun = Game.time;
+
+        const batch = t3BoostSellBatchSize();
+        const maxOrders = Number(ms.t3SellMaxOrders) > 0 ? Math.min(6, Math.floor(Number(ms.t3SellMaxOrders))) : 2;
+        const keep = Number(ms.t3SellKeep) > 0 ? Number(ms.t3SellKeep) : 15000;
+        const cooldown = Number(ms.t3SellCooldown) >= 100 ? Math.floor(Number(ms.t3SellCooldown)) : 1200;
+
+        const myByRes: { [res: string]: any[] } = {};
+        for (const o of Object.values(Game.market.orders) as any[]) {
+            if (!o || o.type !== ORDER_SELL || !(o.remainingAmount > 0) || !isTerminalMarketOrder(o)) continue;
+            if (!T3_BOOST_SELL_LIST.includes(o.resourceType)) continue;
+            if (o.remainingAmount < 100) { Game.market.cancelOrder(o.id); continue; }
+            (myByRes[o.resourceType] || (myByRes[o.resourceType] = [])).push(o);
+        }
+
+        const offset = Math.floor(Game.time / interval) % T3_BOOST_SELL_LIST.length;
+        const orderList = T3_BOOST_SELL_LIST.map((_: string, i: number) => T3_BOOST_SELL_LIST[(i + offset) % T3_BOOST_SELL_LIST.length]);
+        let priceChanged = false;
+        let created = false;
+        const rooms: any[] = ManagerRooms.getNormalRoom().filter((r: any) =>
+            r && r.my && activeMarketTerminal(r) && !(global.StrategyResourceBalance?.exitFlag?.(r)));
+
+        for (const resType of orderList) {
+            if (created) break;
+            const mine = myByRes[resType] || [];
+            const targetPrice = pro.t3BoostSellTargetPrice(resType);
+
+            if (!priceChanged) {
+                for (const ord of mine) {
+                    if (ord.price > 0 && targetPrice >= ord.price * 1.01) {
+                        const deltaFee = (targetPrice - ord.price) * ord.remainingAmount * 0.05;
+                        if (Game.market.credits >= deltaFee * 4
+                            && Game.market.changeOrderPrice(ord.id, targetPrice) === OK) {
+                            priceChanged = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (mine.length >= maxOrders) continue;
+            if (Game.time < (st.cooldownUntil[resType] || 0)) continue;
+
+            const myRoomSet = new Set(mine.map((o: any) => o.roomName));
+            const candidates = rooms.filter((room: any) => {
+                if (myRoomSet.has(room.name) || room.terminal.cooldown) return false;
+                if ((room.terminal.store[resType] || 0) < batch) return false;
+                return StationCarry.roomMassStoreCnt(room, resType) - keep >= batch;
+            });
+            if (!candidates.length) continue;
+            candidates.sort((a: any, b: any) => (b.terminal.store[resType] || 0) - (a.terminal.store[resType] || 0));
+
+            const room = candidates[0];
+            const fee = targetPrice * batch * 0.05;
+            if (Game.market.credits < fee * 4) continue;
+            const code = Game.market.createOrder({
+                type: ORDER_SELL, resourceType: resType, price: targetPrice,
+                totalAmount: batch, roomName: room.name,
+            } as any);
+            if (code === OK) {
+                st.cooldownUntil[resType] = Game.time + cooldown;
+                created = true;
+                Logger.log("Market", `[sellT3] ${room.name} ${resType} ${batch} @ ${targetPrice} (高价小批)`);
+            }
+        }
     },
 
     /**
