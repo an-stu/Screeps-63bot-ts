@@ -271,6 +271,9 @@ const pro: any = {
         if (global.StrategyDismantleST) {
             HelperError.catchError(() => (global as any).StrategyDismantleST.exec(), "dismantleST");
         }
+        if ((global as any).StrategyAutoRaid) {
+            HelperError.catchError(() => (global as any).StrategyAutoRaid.exec(), "autoRaid");
+        }
         if (cpuProfile) {
             cpuProfile.commands = Game.cpu.getUsed() - phaseStart;
             phaseStart = Game.cpu.getUsed();
@@ -504,6 +507,9 @@ function mainLoop(): void {
         // 用户要求 CPU 不足时 dismantleST 仍按单房/单只节奏推进直至拆完搬完（creep 本体由正 ROLE_PRIORITY 放行）。
         if (global.StrategyDismantleST && (ManagerFlags.hasPrefix("dismantleST") || (Memory as any).dismantleSTLegacyCleaned)) {
             HelperError.catchError(() => (global as any).StrategyDismantleST.exec(), "dismantleST");
+        }
+        if ((global as any).StrategyAutoRaid) {
+            HelperError.catchError(() => (global as any).StrategyAutoRaid.exec(), "autoRaid");
         }
         if (!MIN_CPU && shouldRunPowerCreeps()) {
             HelperError.runEach(objects.powerCreeps, (e: any) => e._nukeEvacHandled === Game.time || e.spawning || (e.ticksToLive && e.execLastTask()));
