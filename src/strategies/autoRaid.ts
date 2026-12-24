@@ -535,7 +535,7 @@ const pro: any = {
         let freePrep = allPrep.filter((c: any) => !c.spawning && c.store.getUsedCapacity() === 0
             && (!c.memory.arSteps || (c.memory.arStep || 0) >= c.memory.arSteps.length));
         if (freePrep.length < 2 && allPrep.length < 4 && Game.time - (g[prepKey] || -999) >= 50) {
-            const b = Array(12).fill(CARRY).concat(Array(12).fill(MOVE));
+            const b = Array(16).fill(CARRY).concat(Array(16).fill(MOVE));
             const cnt = Math.min(2, 4 - allPrep.length);
             for (let i = 0; i < cnt; i++) {
                 (room as any).spawnFailure = false;
@@ -574,7 +574,8 @@ const pro: any = {
         };
         const tasks: any[] = [root];
         const boostMap = isH ? pro.getHaulerBoost() : pro.getDismantlerBoost();
-        tasks.push({ taskName: "boostCreepBodyPart", regFun: "registerBoostCreep", data: Object.assign({}, boostMap) });
+        // 拉长单次强化窗口到 600 tick，避免多车同时出生时备料跟不上导致 200 tick 提前部分到期
+        tasks.push({ taskName: "boostCreepBodyPart", regFun: "registerBoostCreep", data: Object.assign({}, boostMap), boostStart: Game.time, boostExpire: Game.time + 600 });
         const name = StationHive.trySpawn(r, r.name, isH ? pro.getHaulerBody() : pro.getDismantlerBody(), isH ? ROLE_H : ROLE_M, tasks);
         return name || null;
     },
@@ -634,6 +635,11 @@ const pro: any = {
                 if (needs[dn].m) pro.prepareBoostLabs(room, pro.getDismantlerBoost(), ar);
                 else if (needs[dn].h) pro.prepareBoostLabs(room, pro.getHaulerBoost(), ar);
             }
+        }
+        // loot 阶段每 45 tick 额外对当前活跃 donor 预补料，下一波出生即满 lab 可强化
+        if (ar.active && ar.active.phase === "loot" && !ar.active.lootDone && Game.time % 45 === 0) {
+            const donorRoom = Game.rooms[ar.active.donor];
+            if (donorRoom && donorRoom.my) pro.prepareBoostLabs(donorRoom, pro.getHaulerBoost(), ar);
         }
 
         if (!ar.active) {
