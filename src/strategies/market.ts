@@ -644,7 +644,6 @@ const pro: any = {
      * 订单缓存 TTL 也是 100，所以矿物按 2 个/次轮转、组件隔次执行，把 CPU 尖峰摊平。
      */
     autoBuy(): void {
-        if (Game.shard?.name === "shard3") pro.autoSellT3Boost();
         // 每 500 tick 重算一次「自己压 bar」的毛利率（工厂侧据此过滤，低于 40% 不压）
         pro.scanCompressMargin();
         _.values(Game.market.orders).filter((e: any) => isTerminalMarketOrder(e) && !e.remainingAmount)
@@ -1977,6 +1976,9 @@ const pro: any = {
      * （bucket 低时再由 shouldRunMarketRoom 压一层）。
      */
     exec(room: any, salesOnly = false): void {
+        // T3 高价小批售卖独立每轮驱动（内部按 t3SellCheckTicks 节流）：shard3 低 bucket 时 autoBuy/shouldRunMarketRoom
+        // 会压到数百 tick 一次，放里面会导致 T3 卖单长期不挂。
+        if (Game.shard?.name === "shard3") pro.autoSellT3Boost();
         if (global.StrategyResourceBalance?.exitFlag?.(room)) return;
         if (!activeMarketTerminal(room)) return;
         // plan.sell 低频主卖高级品独立每轮必卖：不受 shard3 shouldRunMarketRoom 的 %30 桶位条件限制。

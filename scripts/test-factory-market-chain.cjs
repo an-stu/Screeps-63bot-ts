@@ -1088,4 +1088,25 @@ test('shard3 T3 售卖：全片同品种在挂张数上限与 6000 单量硬上�
     }
 });
 
+test('shard3 T3 售卖在 exec 顶部触发：shouldRunMarketRoom=false 与 salesOnly=true 也不被饿住', () => {
+    const prevShard = S.Game.shard.name, prevCP = S.Game.market.changeOrderPrice;
+    const origSMR = S.StrategyMarket.shouldRunMarketRoom, origDealP = S.StrategyMarket.dealPlannedCommodities;
+    try {
+        t3TestSetup({ t3SellCheckTicks: 50 });
+        S.StrategyMarket.shouldRunMarketRoom = () => false;
+        S.StrategyMarket.dealPlannedCommodities = () => {};
+        const r = makeRoom('E41S23', { storage: { XKHO2: 50000 }, terminal: { XKHO2: 3000 } });
+        state.rooms.push(r); S.Game.rooms[r.name] = r;
+        state.hist.XKHO2 = 1000;
+        addExternalOrder('XKHO2', 'sell', 1800, 500, 'W50N50');
+        S.StrategyMarket.exec(r, true);
+        assert.equal(state.createdOrders.length, 1, 'shouldRunMarketRoom=false 时仍应挂出 T3 卖单');
+        assert.equal(state.createdOrders[0].totalAmount, 3000);
+    } finally {
+        S.Game.shard.name = prevShard; S.Game.market.changeOrderPrice = prevCP;
+        S.StrategyMarket.shouldRunMarketRoom = origSMR;
+        S.StrategyMarket.dealPlannedCommodities = origDealP;
+    }
+});
+
 console.log(`done: ${passed} passed${process.exitCode ? ' (with failures)' : ''}`);
