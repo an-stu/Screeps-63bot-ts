@@ -11,6 +11,8 @@ const PROTECT_TYPES: { [k: string]: number } = { lab: 1, storage: 1, terminal: 1
 const SHOOT_OK: { [k: string]: number } = { tower: 1, spawn: 1, nuker: 1, powerSpawn: 1, extension: 1, rampart: 1, constructedWall: 1 };
 const LOOT_STORE_TYPES: { [k: string]: number } = { storage: 1, terminal: 1, lab: 1, factory: 1 };
 const BOOST_SLOT_OF: { [k: string]: number } = { XGHO2: 0, XKH2O: 0, XKHO2: 1, XZHO2: 2, XLHO2: 3 };
+// 默认目标严格限定为指定攻击的 sidney 房间（W35N51 已按用户要求完成略过）；其它房必须经 Memory.autoRaidInclude 显式添加
+const DEFAULT_TARGETS = ["W29N56", "W28N52", "W28N56", "W27N54"];
 
 const ROLE_M = "dismantleST";
 const ROLE_H = "dismantleSTHaul";
@@ -348,6 +350,26 @@ const pro: any = {
     },
 
     // ── 目标与 donor 选择 ──
+    observeRoomOnce(rn: string, obsRooms?: any[]): void {
+        if (pro._obsT[rn] && Game.time - pro._obsT[rn] < 40) return;
+        const obs: any[] = obsRooms || Object.values(Game.rooms).filter((r: any) => r && r.my && r.observer && r.observer.observeRoom);
+        const pq: any = (global as any).StationObserver && (global as any).StationObserver.PriorityObserveRoomQueue;
+        if (pq && !(typeof MIN_CPU !== "undefined" && MIN_CPU)) {
+            for (const r of obs) {
+                if (Game.map.getRoomLinearDistance(r.name, rn) > 10) continue;
+                const q = pq[r.observer.id] || (pq[r.observer.id] = []);
+                if (q.includes(rn)) { pro._obsT[rn] = Game.time; return; }
+                if (q.length < 60) { q.push(rn); pro._obsT[rn] = Game.time; return; }
+            }
+            return;
+        }
+        for (const r of obs) {
+            if (Game.map.getRoomLinearDistance(r.name, rn) <= 10 && r.observer.observeRoom(rn) === OK) {
+                pro._obsT[rn] = Game.time; return;
+            }
+        }
+    },
+
     refreshCandidates(ar: any): void {
         pro.recordVisibleOwners(ar);
         const legacy: any = (Memory as any).dismantleSTOwners || {};
@@ -356,61 +378,36 @@ const pro: any = {
         }
         const ownR8 = Object.values(Game.rooms).filter((r: any) => r && r.my && r.controller && r.controller.level >= 8).map((r: any) => r.name);
         if (!ownR8.length) return;
-        const needObs: string[] = [];
-        for (const anchor of ownR8) {
-            for (let dx = -8; dx <= 8; dx++) for (let dy = -8; dy <= 8; dy++) {
-                if (!dx && !dy) continue;
-                const rn = offsetRoomName(anchor, dx, dy);
-                if (!rn || Game.rooms[rn] || needObs.length >= 40) continue;
-                const e = ar.owners[rn];
-                if (e && Game.time - (e.t || 0) < 8000) continue;
-                if (Game.map.getRoomStatus && Game.map.getRoomStatus(rn)?.status !== "normal") continue;
-                needObs.push(rn);
-            }
-        }
         const obsRooms: any[] = Object.values(Game.rooms).filter((r: any) => r && r.my && r.observer && r.observer.observeRoom);
-        const pq: any = (global as any).StationObserver && (global as any).StationObserver.PriorityObserveRoomQueue;
-        let nIss = 0;
-        for (const rn of needObs) {
-            if (nIss >= 15) break;
-            if (pro._obsT[rn] && Game.time - pro._obsT[rn] < 20) continue;
-            if (pq && !(typeof MIN_CPU !== "undefined" && MIN_CPU)) {
-                let bestObs: any = null, bestLen = 60;
-                for (const r of obsRooms) {
-                    if (Game.map.getRoomLinearDistance(r.name, rn) > 10) continue;
-                    const q = pq[r.observer.id] || [];
-                    if (q.includes(rn)) { bestLen = -1; break; }
-                    if (q.length < bestLen) { bestLen = q.length; bestObs = r; }
+        const M = Memory as any;
+        const extra: string[] = Array.isArray(M.autoRaidInclude) ? M.autoRaidInclude : [];
+        const nameSet = new Set<string>(DEFAULT_TARGETS.concat(extra));
+        if (M.autoRaidAllNeighbors === true) {
+            for (const anchor of ownR8) {
+                for (let dx = -8; dx <= 8; dx++) for (let dy = -8; dy <= 8; dy++) {
+                    if (!dx && !dy) continue;
+                    const rn = offsetRoomName(anchor, dx, dy);
+                    if (rn) nameSet.add(rn);
                 }
-                if (bestObs && bestLen >= 0) {
-                    const q = pq[bestObs.observer.id] || (pq[bestObs.observer.id] = []);
-                    q.push(rn); nIss++; pro._obsT[rn] = Game.time;
-                }
-            } else {
-                const obR = obsRooms.find(r => Game.map.getRoomLinearDistance(r.name, rn) <= 10);
-                if (obR && obR.observer.observeRoom(rn) === OK) { nIss++; pro._obsT[rn] = Game.time; }
             }
         }
-        const M = Memory as any;
         const found: { n: string; d: number }[] = [];
-        const seen = new Set<string>();
-        for (const anchor of ownR8) {
-            for (let dx = -8; dx <= 8; dx++) for (let dy = -8; dy <= 8; dy++) {
-                if (dx === 0 && dy === 0) continue;
-                const rn = offsetRoomName(anchor, dx, dy);
-                if (!rn || seen.has(rn)) continue;
-                seen.add(rn);
-                if (ar.done[rn] || ar.skip[rn] || M.autoRaidSkip && M.autoRaidSkip[rn]) continue;
-                const includeForce = Array.isArray(M.autoRaidInclude) && M.autoRaidInclude.includes(rn);
-                const e = ar.owners[rn];
-                const st = Game.map.getRoomStatus(rn);
-                if (!includeForce) {
-                    if (!e || !e.o || e.o === myName() || e.o === "Invader" || e.l < 1) continue;
-                    if (st && st.status && st.status !== "normal") continue;
-                }
-                const d = Math.min(...ownR8.map(a => Game.map.getRoomLinearDistance(a, rn)));
-                found.push({ n: rn, d });
+        for (const rn of nameSet) {
+            if (ar.done[rn] || ar.skip[rn] || M.autoRaidSkip && M.autoRaidSkip[rn]) continue;
+            const liveR: any = Game.rooms[rn];
+            if (liveR && liveR.my) continue;
+            const st = Game.map.getRoomStatus(rn);
+            if (st && st.status && st.status !== "normal") continue;
+            const e = ar.owners[rn];
+            const includeForce = extra.includes(rn);
+            if (!includeForce && (!e || !e.o || e.o === myName() || e.o === "Invader" || (e.l || 0) < 1)) {
+                // 归属未知时顺手派 observer 观测，下轮拿到归属后再决定是否纳入
+                if (!e || Game.time - (e.t || 0) > 20000) pro.observeRoomOnce(rn, obsRooms);
+                continue;
             }
+            if (e && Game.time - (e.t || 0) > 20000) pro.observeRoomOnce(rn, obsRooms);
+            const d = Math.min(...ownR8.map(a => Game.map.getRoomLinearDistance(a, rn)));
+            found.push({ n: rn, d });
         }
         found.sort((a, b) => a.d - b.d);
         ar.candidates = found.map(x => x.n);

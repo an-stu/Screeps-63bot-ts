@@ -457,4 +457,35 @@ function makeCreep(opts) {
     }
 }
 
+// ── 7. 默认目标范围收敛：绝不自动打未指定的第三方邻居房 ──
+{
+    const prevRooms = s.Game.rooms;
+    const prevMemAr = s.Memory.autoRaid;
+    const mkOwn = (n) => ({ name: n, my: true, controller: { level: 8, owner: { username: 'an_w' } }, lab: [1,2,3,4], spawn: [1], storage: { store: {} } });
+    const wHomeRooms = { W31N55: mkOwn('W31N55'), W32N56: mkOwn('W32N56') };
+    s.Game.rooms = wHomeRooms;
+    s.Memory.autoRaidInclude = undefined;
+    s.Memory.autoRaidAllNeighbors = false;
+    const ar = {
+        active: null, done: {}, skip: {}, noRoute: {},
+        owners: {
+            W29N56: { o: 'sidney', l: 8, t: s.Game.time },
+            W33N57: { o: 'thirdParty', l: 8, t: s.Game.time },
+            W33N51: { o: 'thirdParty2', l: 7, t: s.Game.time },
+        },
+        fixedLabs: {}, candidates: [], reports: {}, dlv: {},
+    };
+    pro._obsT = {};
+    pro.refreshCandidates(ar);
+    assert.ok(ar.candidates.includes('W29N56'), '指定 sidney 目标进入候选');
+    assert.ok(!ar.candidates.includes('W33N57'), '非指定第三方邻居 W33N57 绝不自动纳入');
+    assert.ok(!ar.candidates.includes('W33N51'), '非指定第三方邻居 W33N51 绝不自动纳入');
+    s.Memory.autoRaidInclude = ['W33N57'];
+    pro.refreshCandidates(ar);
+    assert.ok(ar.candidates.includes('W33N57'), '只有用户显式写进 Memory.autoRaidInclude 才允许追加其它目标');
+    s.Memory.autoRaidInclude = undefined;
+    s.Game.rooms = prevRooms;
+    s.Memory.autoRaid = prevMemAr;
+}
+
 console.log('test-auto-raid.cjs: ALL ASSERTIONS PASSED');
