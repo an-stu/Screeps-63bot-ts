@@ -1004,7 +1004,7 @@ test('shard3 T3 高价小批售卖：只在 shard3 且开关开启时执行', ()
     }
 });
 
-test('shard3 T3 售卖：默认每批 3000，价格不低于外部最低卖价与均价×1.2（不压价）', () => {
+test('shard3 T3 售卖：默认每批 3000，价格不低于外部最低卖价与均价×1.5（不压价）', () => {
     const prevShard = S.Game.shard.name, prevCP = S.Game.market.changeOrderPrice;
     try {
         t3TestSetup();
@@ -1019,14 +1019,14 @@ test('shard3 T3 售卖：默认每批 3000，价格不低于外部最低卖价�
         assert.equal(o1.type, S.ORDER_SELL || 'sell');
         assert.ok(o1.price >= 1800, `挂价 ${o1.price} 不得低于外部最低卖价 1800`);
 
-        // 外部卖价极低（1200）时，仍按均价×1.2=2400 高价挂，不跟低价盘
+        // 外部卖价极低（1200）时，仍按均价×1.5=3000 高价挂，不跟低价盘
         resetMarket(); t3TestSetup(); state.hist.XKHO2 = 2000;
         const r2 = makeRoom('E41S23', { storage: { XKHO2: 50000 }, terminal: { XKHO2: 3000 } });
         state.rooms.push(r2); S.Game.rooms[r2.name] = r2;
         addExternalOrder('XKHO2', 'sell', 1200, 500, 'W50N50');
         S.StrategyMarket.autoSellT3Boost();
         assert.equal(state.createdOrders.length, 1);
-        assert.ok(state.createdOrders[0].price >= 2400, `外部低价 1200 时挂价 ${state.createdOrders[0].price} 仍应 ≥2400`);
+        assert.ok(state.createdOrders[0].price >= 3000, `外部低价 1200 时挂价 ${state.createdOrders[0].price} 仍应 ≥3000`);
     } finally {
         S.Game.shard.name = prevShard; S.Game.market.changeOrderPrice = prevCP;
     }

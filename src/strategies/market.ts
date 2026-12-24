@@ -1847,12 +1847,12 @@ const pro: any = {
     },
 
     /**
-     * T3 卖单目标价：max(历史均价 × t3SellPremium(默认1.2), 外部最低卖价)。
+     * T3 卖单目标价：max(历史均价 × t3SellPremium(默认1.5), 外部最低卖价)。
      * 永不挂低于当前市场最低卖价的单去压盘口；排除自家单和 <100 的灰尘单。
      */
     t3BoostSellTargetPrice(resType: string): number {
         const ms: any = Memory.marketSettings || {};
-        const premium = Number(ms.t3SellPremium) >= 1 ? Number(ms.t3SellPremium) : 1.2;
+        const premium = Number(ms.t3SellPremium) >= 1 ? Number(ms.t3SellPremium) : 1.5;
         const avg = StrategyMarketPrice.getResTypeHistory(resType) || 0;
         const asks = pro.getAllOrdersCacheList(resType, ORDER_SELL).filter((o: any) =>
             o && (o.amount || 0) >= 100 && o.price > 0 && !Game.market.orders[o.id] && isTerminalMarketOrder(o));
