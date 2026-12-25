@@ -75,10 +75,16 @@ function loadShard(name) {
     s3.Game.time = 2005;
     creep3.goTo(dest);
     assert.equal(seen3.length, 1, "shard3 goTo must back off after ERR_NO_PATH");
-    // After 15 ticks, retries.
+    // After 15 ticks backoff, retries and escalates to 30 ticks.
     s3.Game.time = 2016;
     creep3.goTo(dest);
     assert.equal(seen3.length, 2, "shard3 goTo retries after 15t backoff");
+    s3.Game.time = 2040;
+    creep3.goTo(dest);
+    assert.equal(seen3.length, 2, "shard3 goTo escalates ERR_NO_PATH backoff to 30t");
+    s3.Game.time = 2047;
+    creep3.goTo(dest);
+    assert.equal(seen3.length, 3, "shard3 goTo retries after 30t backoff");
 
     const s2 = loadShard("shard2");
     s2.Game.cpu.bucket = 49;
@@ -134,6 +140,40 @@ function loadShard(name) {
     s2.ManagerAutoPlanner.tryCreateCons = () => true;
     assert.equal(s2.ManagerAutoPlanner.restoreLastExtension(room), true);
     assert.equal(removed, true, "restoreLastExtension must remove orphaned WB_ flag for relocated slot");
+}
+
+// 4. depositProfitableCooldown: shard3 bucket<1000 skips heavy market compute; negative cache prevents retry spam.
+{
+    const s3 = loadShard("shard3");
+    let quoteCalls = 0;
+    s3.StrategyMarket.depositUnitValue = () => { quoteCalls++; return undefined; };
+    s3.Game.cpu.bucket = 500;
+    s3.Game.time = 3000;
+    assert.equal(s3.StrategyMarket.depositProfitableCooldown({ name: "E41S23" }, s3.RESOURCE_BIOMASS), undefined);
+    assert.equal(quoteCalls, 0, "shard3 bucket<1000 must skip depositUnitValue on cache miss");
+
+    s3.Game.cpu.bucket = 3000;
+    assert.equal(s3.StrategyMarket.depositProfitableCooldown({ name: "E41S23" }, s3.RESOURCE_BIOMASS), undefined);
+    assert.equal(quoteCalls, 1);
+    s3.Game.time = 3500;
+    assert.equal(s3.StrategyMarket.depositProfitableCooldown({ name: "E41S23" }, s3.RESOURCE_BIOMASS), undefined);
+    assert.equal(quoteCalls, 1, "shard3 must cache negative depositProfitableCooldown result for 1000t");
+}
+
+// 5. depositL0Quote cross-tick cache on shard3.
+{
+    const s3 = loadShard("shard3");
+    let orderCalls = 0;
+    s3.Game.market.getAllOrders = () => { orderCalls++; return []; };
+    s3.Game.cpu.bucket = 3000;
+    s3.Game.time = 4000;
+    s3.StrategyMarket.depositL0Quote({ name: "E41S23" }, s3.RESOURCE_BIOMASS);
+    const firstCalls = orderCalls;
+    assert.ok(firstCalls > 0);
+    s3.Game.time = 4400;
+    // Fresh room object simulates next tick.
+    s3.StrategyMarket.depositL0Quote({ name: "E41S23" }, s3.RESOURCE_BIOMASS);
+    assert.equal(orderCalls, firstCalls, "shard3 must reuse global _l0QuoteCache across ticks for 600t");
 }
 
 console.log("PASS shard3 CPU throttling and shard2 efficiency parity");

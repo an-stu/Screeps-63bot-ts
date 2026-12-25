@@ -363,7 +363,9 @@ Creep.prototype.goTo = function (this: any, obj?: any): void {
         if (Game.cpu.bucket >= 8000) opts.visualizePathStyle = { stroke: "#ff0374" };
         const code = this.moveTo(target, opts);
         if (code === ERR_NO_PATH && this.memory) {
-            this.memory._goToNoPath = { key, until: Game.time + 15 };
+            const strikes = (blocked && blocked.key === key ? (blocked.strikes || 1) + 1 : 1);
+            const delay = Math.min(60, 15 * Math.pow(2, strikes - 1));
+            this.memory._goToNoPath = { key, strikes, until: Game.time + delay };
         } else if (blocked && blocked.key === key) {
             delete this.memory._goToNoPath;
         }

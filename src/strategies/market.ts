@@ -557,6 +557,15 @@ const pro: any = {
         if (!room?.name || !COMMODITIES) return undefined;
         room.__l0Quotes = room.__l0Quotes || {};
         if (room.__l0Quotes[deposit] !== undefined) return room.__l0Quotes[deposit];
+        const useGlobalCache = Game.shard?.name === "shard3";
+        const cache: any = useGlobalCache ? (global._l0QuoteCache = global._l0QuoteCache || {}) : undefined;
+        const cacheKey = `${room.name}|${deposit}`;
+        const ttl = Game.cpu.bucket < 5000 ? 600 : 300;
+        const cached = cache && cache[cacheKey];
+        if (cached && Game.time - cached.t < ttl) {
+            room.__l0Quotes[deposit] = cached.out;
+            return cached.out;
+        }
         const l0 = DEPOSIT_TO_L0[deposit];
         const r = l0 ? (COMMODITIES as any)[l0] : undefined;
         if (!r || !r.components) return undefined;
@@ -619,6 +628,7 @@ const pro: any = {
             netProfitPerBatch,
         };
         room.__l0Quotes[deposit] = out;
+        if (cache) cache[cacheKey] = { t: Game.time, out };
         return out;
     },
 
@@ -682,10 +692,16 @@ const pro: any = {
         const shareKey = walkable >= 2 ? 2 : 1;
         const cacheKey = `${room?.name || ""}|${deposit}|${Math.round(trip / 50)}|${shareKey}|${hardCap}`;
         const cache: any = (global._depCdCache = global._depCdCache || {});
+        const ttl = Game.shard?.name === "shard3" ? (Game.cpu.bucket < 5000 ? 1000 : 500) : 200;
         const hit = cache[cacheKey];
-        if (hit && Game.time - hit.t < 200) return hit.maxCd;
+        if (hit && Game.time - hit.t < ttl) return hit.maxCd;
+        // shard3 极端低桶时跳过重型 deposit 市场重算，直接回退静态上限，避免拖垮 bucket。
+        if (Game.shard?.name === "shard3" && Game.cpu.bucket < 1000) return undefined;
         const info = pro.depositUnitValue(room, deposit);
-        if (!info || !(info.energyPrice > 0) || !(info.value >= 0)) return undefined;
+        if (!info || !(info.energyPrice > 0) || !(info.value >= 0)) {
+            cache[cacheKey] = { t: Game.time, maxCd: undefined };
+            return undefined;
+        }
         const safetyMargin = Math.max(1.1, Number(Memory.marketSettings?.depositProfitMargin) || 1.3);
         // harDeposits: 22W/6C/22M = 3600 E；carrierDeposits: 25C/25M = 2500 E（多矿位共享摊销）
         const carrierShare = walkable >= 2 ? 1250 : 2500;
