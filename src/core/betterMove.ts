@@ -578,7 +578,8 @@ function trySwap(creep: any, pos: any, bypassHostileCreeps: any, ignoreCreeps: a
     return ERR_NOT_FOUND; // 没有 creep
 }
 
-let temporalAvoidFrom: any; let temporalAvoidTo: any;
+let temporalAvoidFrom = "";
+const temporalAvoidToSet = new Set<string>();
 
 /** 是否在 avoidRooms 里且不是自己的房（自己的房即使被列也照走，防止误封）。 */
 function isAvoidedRoom(roomName: any): boolean {
@@ -593,9 +594,9 @@ function routeCallback(nextRoomName: any): number {    // 避开 avoidRooms 设�
     return isHighWay(nextRoomName) ? 1 : 1.15;
 }
 
-/** 带临时出口封闭的 route 回调（记在 temporalAvoidFrom/To 的那一条边走不通）。 */
+/** 带临时出口封闭的 route 回调（记在 temporalAvoidFrom -> temporalAvoidToSet 的边走不通）。 */
 function bypassRouteCallback(nextRoomName: any, fromRoomName: any): number {
-    if (fromRoomName === temporalAvoidFrom && nextRoomName === temporalAvoidTo) {
+    if (fromRoomName === temporalAvoidFrom && temporalAvoidToSet.has(nextRoomName)) {
         return Infinity;
     }
     return routeCallback(nextRoomName);
@@ -620,20 +621,19 @@ function findRoute(fromRoomName: any, toRoomName: any, bypass?: any): any {
  */
 function checkTemporalAvoidExit(pos: any, room: any, costMat: any): void {
     const neighbors: any = Game.map.describeExits(room.name);
-    temporalAvoidFrom = temporalAvoidTo = '';   // 清空旧数据
+    temporalAvoidFrom = room.name;
+    temporalAvoidToSet.clear();
     for (const direction in neighbors) {
-        if (!isAvoidedRoom(neighbors[direction])) {
-            for (const direction in neighbors) {
-                const exits = room.find(+direction);
-                if (bootSearchCount >= 0) bootSearchCount++;
-                if (PathFinder.search(pos, exits, {
-                    maxRooms: 1,
-                    roomCallback: () => costMat
-                }).incomplete) {    // 此路不通
-                    temporalAvoidFrom = room.name;
-                    temporalAvoidTo = neighbors[direction];
-                }
-            }
+        const neighbor = neighbors[direction];
+        if (!neighbor || isAvoidedRoom(neighbor)) continue;
+        const exits = room.find(+direction);
+        if (!exits || !exits.length) continue;
+        if (bootSearchCount >= 0) bootSearchCount++;
+        if (PathFinder.search(pos, exits, {
+            maxRooms: 1,
+            roomCallback: () => costMat
+        }).incomplete) {    // 此路不通
+            temporalAvoidToSet.add(neighbor);
         }
     }
 }
