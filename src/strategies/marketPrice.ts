@@ -46,7 +46,7 @@ const DEFAULT_PRICE: { [res: string]: number } = (function buildDefaultPrice(): 
     if (Game.shard.name === "Screeps.Cc") {
         return { energy: 1, U: 0.3, L: 0.3, K: 0.3, Z: 0.3, X: 0.95, O: 0.1, H: 0.1, ops: 1 };
     }
-    return { energy: 1.5, U: 1.8, L: 1, K: 1, Z: 1, X: 8, O: 1.8, H: 1 };
+    return { energy: 1.5, U: 1.8, L: 1, K: 1, Z: 1, X: 8, O: 1.8, H: 1, ops: 1 };
 }());
 
 /** 价格整体刷新间隔（tick，约 1.5 小时）。 */
@@ -239,8 +239,8 @@ const pro: any = {
         const defaultDepoPrice = DEFAULT_DEPO_MUL * energyPrice;
         const getPrice = function (resType: string): number {
             const data = price[resType];
-            // G 默认按原矿算（嗯，四矿相加）
-            if (resType === "G") return getPrice("L") + getPrice("U") + getPrice("O") + getPrice("K");
+            // G 由 UL + ZK 合成（U+L+K+Z），原写法误写成 L+U+O+K
+            if (resType === "G") return getPrice("U") + getPrice("L") + getPrice("K") + getPrice("Z");
             if (BASE_DEPOSITS.includes(resType as any)) return defaultDepoPrice;
             return data;
         };
@@ -257,9 +257,10 @@ const pro: any = {
                     resMap[base] = (resMap[base] || 0) + t;
                 }
             }
-            // 有等级的商品每个合成周期还要烧 ops（100/批）
+            // 有等级的商品每个 OPF 窗口（1000 tick）还要烧 100 ops；
+            // 用 floor（保守估产）与 calculateAllCommoditiesProfit / chainCost 口径保持一致。
             if ((COMMODITIES as any)[resType].level) {
-                const batch = Math.ceil(1000 / (COMMODITIES as any)[resType].cooldown);
+                const batch = Math.max(1, Math.floor(1000 / (COMMODITIES as any)[resType].cooldown));
                 resMap.ops = (resMap.ops || 0) + (100 / batch) / amount;
             }
             return resMap;

@@ -27,10 +27,22 @@ const maxCoolDown = (): number => {
     return knob > 0 ? knob : MAX_COOL_DOWM_DEFAULT;
 };
 
-/** 是否还值得给该 deposit 派队。 */
-function canHarvestDeposit(data: any): boolean {
-    const limit = maxCoolDown();
-    return Game.time < data.disappearTime && data.lastCooldown < limit;
+/** 是否还值得给该 deposit 派队（同时受静态上限与当前市场动态盈利上限约束）。 */
+function canHarvestDeposit(data: any, homeRoom?: any): boolean {
+    if (!data || Game.time >= data.disappearTime) return false;
+    const hardLimit = maxCoolDown();
+    if (data.lastCooldown >= hardLimit) return false;
+    const depType = data.depositType;
+    const flagObj = data.flagName && Game.flags ? Game.flags[data.flagName] : undefined;
+    const flagHomeName = flagObj && typeof flagObj.getRoomName === "function" ? flagObj.getRoomName() : undefined;
+    const room = homeRoom || (flagHomeName ? Game.rooms?.[flagHomeName] : undefined);
+    if (depType && room?.name && global.StrategyMarket?.depositProfitableCooldown) {
+        const profitCap = StrategyMarket.depositProfitableCooldown(
+            room, depType, data.pathTime || 150, data.walkableAroundCnt || 1, hardLimit
+        );
+        if (profitCap !== undefined && data.lastCooldown >= profitCap) return false;
+    }
+    return true;
 }
 
 /** 挨打后「暂不派人」的冷却（tick）。 */
@@ -204,7 +216,9 @@ Creep.prototype.harvestDeposit = function (this: any): void {
         if (!flag) return pro.sendDepositCreepHome(this);
         const target: any = Game.getObjectById(task.id);
         if (target) flag.memory.lastCooldown = target.lastCooldown;
-        const noHauler = !flag.memory.carriers?.some((id: string) => Game.getObjectById(id as any));
+        const noHauler = !flag.memory.carriers?.some((id: string) => Game.getObjectById(id as any))
+            && !Object.values(Game.creeps || {}).some((c: any) => c?.memory?.role === "carrierDeposits"
+                && c.headTask?.()?.flagName === task.flagName);
         const trip = flag.memory.pathTime || 50 * Game.map.getRoomLinearDistance(this.memory.roomName, task.roomName);
         if (this.room.name !== task.roomName && this.ticksToLive < trip + 30 && !this.memory.concated)
             return pro.sendDepositCreepHome(this);
@@ -423,8 +437,8 @@ const pro: any = {
         if (!spawnRoomName || Memory.rooms?.[spawnRoomName]?.pauseDeposit) return;
         const flagName = "deposit_" + spawnRoomName + "_" + targetRoomName + "_" + depositData.x + "_" + depositData.y;
         const existing = Game.flags[flagName];
-        // observer 可以退役一个已有任务，但绝不重建已经关掉的任务（含恰好等于上限）
-        if (!existing && !canHarvestDeposit(depositData)) return;
+        // observer 可以退役一个已有任务，但绝不重建已经关掉的任务（含恰好等于上限或无利可图）
+        if (!existing && !canHarvestDeposit(depositData, Game.rooms[spawnRoomName])) return;
         const data = {...depositData, flagName, roomName: targetRoomName};
         const create = (): boolean => {
             if (!existing) {
@@ -487,7 +501,7 @@ const pro: any = {
                 flag.remove();
                 return;
             }
-            if (canHarvestDeposit(flag.memory)) return;
+            if (canHarvestDeposit(flag.memory, home)) return;
             // 用户 2026-12-07：超出采集上限（shard2 lastCooldown ≥ 100）或 deposit
             // 已消失时，直接撤旗并把**所有关联任务**清掉 —— 在岗/在途的采掘与搬运
             // 都送回家回收，不再等它们自然收工（旧逻辑会为了在岗爬保留旗子）。
@@ -553,13 +567,17 @@ const pro: any = {
         }
     },
     /**
-     * 用户 2026-12-09：Zortea 五格内的 deposit 房，**远程守卫优先于采集/运输爬**。
-     * 没有存活的 rangedGuard 时先尝试孵化守卫，并返回 true 让本轮跳过
-     * harvester/carrier 孵化；守卫孵出（含 spawning）后才放行正常补员。
+     * 用户 2026-12-09：Zortea 五格内的 deposit 房，只有**近期真出现过 Zortea 敌爬**
+     * （或在视野中看到 Zortea）时才先派 5,300 E 远程守卫，避免无敌房白烧一倍孵化能量。
      */
     trySpawnDepositGuardFirst(home: any, flag: any): boolean {
         const targetName = flag.memory.roomName || (flag.pos && flag.pos.roomName);
         if (!isZorteaSpecialRoom(targetName)) return false;
+        const room = Game.rooms[targetName];
+        const seesZortea = !!(room && room.find(FIND_HOSTILE_CREEPS).some((c: any) => isPlayerHostile(c) && isZorteaCreep(c)));
+        const seenRecently = !!(flag.memory.zorteaSeenAt && Game.time - flag.memory.zorteaSeenAt < 3000);
+        if (!seesZortea && !seenRecently) return false;
+        if (seesZortea) flag.memory.zorteaSeenAt = Game.time;
         if (flag.memory.rangedGuard && Game.creeps[flag.memory.rangedGuard]) return false;
         pro.trySpawnDepositRangedGuard(home, flag);
         return true;
@@ -604,7 +622,7 @@ const pro: any = {
             if (!flag.memory.walkableAroundCnt) {
                 flag.memory.walkableAroundCnt = Math.min(flag.pos.walkableAroundCnt(), 3);
             }
-            if (canHarvestDeposit(flag.memory)) {
+            if (canHarvestDeposit(flag.memory, room)) {
                 // 用户 2026-12-09：Zortea 特殊房先派远程守卫；守卫没孵出前
                 // 不派采集/运输，避免 spawn 被采集爬占满、守卫一直排不上。
                 if (pro.trySpawnDepositGuardFirst(room, flag)) return;
@@ -652,9 +670,6 @@ const pro: any = {
                     pro.trySpawnCarryDeposits(room, flag.memory, false);
                     return;
                 }
-            } else if (flag.memory.harvesters.length !== 0 && flag.memory.carriers.length === 0) {
-                // 还有人在挖：继续补搬运
-                pro.trySpawnCarryDeposits(room, flag.memory);
             }
         });
     },

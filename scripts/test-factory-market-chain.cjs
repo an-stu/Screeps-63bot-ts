@@ -323,8 +323,19 @@ test('autoSellDeposit：metal 更赚时撤 alloy 卖单、卖溢出 metal，低�
     const aOrd = { id: 'old_alloy_sell', type: 'sell', resourceType: 'alloy', roomName: 'E41S19', price: 1500, totalAmount: 2000, remainingAmount: 2000 };
     S.Game.market.orders[aOrd.id] = aOrd;
     const room = makeRoom('E41S19', { L: 0, storage: { metal: 100000, alloy: 4800 }, terminal: { metal: 5000, energy: 50000 } });
+    state.deals.length = 0;
     S.StrategyMarket.autoSellDeposit(room);
     assert.equal(S.Game.market.orders[aOrd.id], undefined, 'raw 模式下 alloy 卖单被撤');
+    // 有净价达标的外部买单(600 >= 570)时直接 deal 卖出溢出 5000 metal（免 5% 挂单费、立即回款）
+    const dealtMetal = state.deals.filter(d => d.resourceType === 'metal' && d.type === 'buy');
+    assert.equal(dealtMetal.reduce((s, d) => s + d.amount, 0), 5000, '优先直接吃可达高价买单成交 5000 metal');
+
+    // 无达标买单时挂 resting 卖单，且低于 keep 自动撤单
+    state.externalOrders = state.externalOrders.filter(o => !(o.resourceType === 'metal' && o.type === 'buy'));
+    state.hist.metal = 600;
+    room.storage.store.metal = 100000;
+    room.terminal.store.metal = 5000;
+    S.StrategyMarket.autoSellDeposit(room);
     const mOrders = Object.values(S.Game.market.orders).filter(o => o.resourceType === 'metal' && o.type === 'sell' && o.roomName === room.name);
     assert.equal(mOrders.length, 1);
     assert.equal(mOrders[0].totalAmount, 105000 - 100000, 'metal 挂卖量 = 超 keep(10万) 的溢出量 5000');
@@ -1141,6 +1152,147 @@ test('shard3 T3 售卖在 exec 顶部触发：shouldRunMarketRoom=false 与 sale
         S.Game.shard.name = prevShard; S.Game.market.changeOrderPrice = prevCP;
         S.StrategyMarket.shouldRunMarketRoom = origSMR;
         S.StrategyMarket.dealPlannedCommodities = origDealP;
+    }
+});
+
+test('L0 挂卖价必须覆盖 5% 挂单费（net >= floorUnit）且低价旧单会上调', () => {
+    resetMarket();
+    state.hist.metal = 100; state.hist.alloy = 2000; state.hist.Z = 100; state.hist.energy = 50;
+    addExternalOrder('metal', 'buy', 100, 10000);
+    addExternalOrder('alloy', 'buy', 2000, 10000);
+    addExternalOrder('zynthium_bar', 'sell', 800, 5000);
+    addExternalOrder('Z', 'buy', 100, 5000);
+    const room = makeRoom('E41S19', { L: 0, storage: { metal: 10000, alloy: 4000 }, terminal: { energy: 50000 } });
+    // 预置一张低于保本挂价(1200/0.95≈1263.16)的旧 alloy 卖单
+    S.Game.market.orders.low_l0 = { id: 'low_l0', type: 'sell', resourceType: 'alloy', roomName: room.name, price: 1220, totalAmount: 2000, remainingAmount: 2000 };
+    const origCP = S.Game.market.changeOrderPrice;
+    S.Game.market.changeOrderPrice = (id, price) => {
+        if (S.Game.market.orders[id]) { S.Game.market.orders[id].price = price; return S.OK; }
+        return S.ERR_INVALID_TARGET;
+    };
+    try {
+        S.StrategyMarket.autoSellDeposit(room);
+        assert.ok(S.Game.market.orders.low_l0.price >= 1200 / 0.95, `旧 L0 卖单应上调至 >=${(1200 / 0.95).toFixed(2)}，实际 ${S.Game.market.orders.low_l0.price}`);
+        assert.ok(S.Game.market.orders.low_l0.price * 0.95 >= 1200, '扣 5% 挂单费后净得不低于 floorUnit(1200)');
+    } finally {
+        S.Game.market.changeOrderPrice = origCP;
+    }
+});
+
+test('netBidUnit / getMineralSellPrice 过滤 1 单位异常灰尘单与自家订单', () => {
+    resetMarket();
+    state.hist.metal = 100;
+    addExternalOrder('metal', 'buy', 99999, 1, 'W50N50'); // 1 单位拉盘异常单
+    addExternalOrder('metal', 'buy', 150, 500, 'W51N50');  // 正常买单
+    S.Game.market.orders.own_buy = { id: 'own_buy', type: 'buy', resourceType: 'metal', price: 8888, amount: 5000, remainingAmount: 5000, roomName: 'E41S19' };
+    assert.equal(S.StrategyMarket.netBidUnit('metal', 'E41S19'), 150, 'netBidUnit 忽略 1 单位异常单和自家单');
+    const sellP = S.StrategyMarket.getMineralSellPrice('metal');
+    assert.ok(sellP < 200 && sellP >= 150 * 1.05, `getMineralSellPrice(${sellP}) 不被异常单或自家单拉飞且覆盖 5% 挂单费`);
+});
+
+test('depositProfitableCooldown：市场能低价买到原矿时压低可挖 cooldown，绝不亏能量硬挖', () => {
+    resetMarket();
+    state.hist.metal = 100; state.hist.alloy = 1200; state.hist.Z = 100; state.hist.energy = 50;
+    addExternalOrder('metal', 'buy', 100, 10000);
+    addExternalOrder('metal', 'sell', 120, 10000); // 市场 120 cr 就能买到大额 metal
+    const room = makeRoom('E41S19', { L: 0 });
+    const origGetRooms = S.ManagerRooms.getNormalRoom;
+    S.ManagerRooms.getNormalRoom = () => [room];
+    try {
+        const cd = S.StrategyMarket.depositProfitableCooldown(room, 'metal', 150, 1, 100);
+        assert.ok(cd !== undefined && cd < 10, `metal 只要 120cr 且 energy=50cr 时，可盈利 cooldown(${cd}) 应远低于 100`);
+    } finally {
+        S.ManagerRooms.getNormalRoom = origGetRooms;
+    }
+});
+
+test('autoBuyMineral 与 autoSellMineral 共用 mineralTargetNeed，消除 labNeed 区间自买自卖；autoBuySome 受 priceCap 与 globalCap 约束', () => {
+    resetMarket();
+    const r1 = makeRoom('E41S19', { storage: { U: 30000, energy: 200000 }, terminal: { U: 0, energy: 50000 }, memory: { stationLab: { centerLabs: ['a', 'b'] } } });
+    const r2 = makeRoom('E42S19', { storage: { U: 1000, energy: 200000 }, terminal: { U: 0, energy: 50000 } });
+    state.rooms = [r1, r2];
+    S.Game.rooms = { E41S19: r1, E42S19: r2 };
+    const origGetRooms = S.ManagerRooms.getNormalRoom;
+    S.ManagerRooms.getNormalRoom = () => [r1, r2];
+    const origHold = S.global.BOOST_RES_HOLD, origRx = S.global.LAB_REACTIONS;
+    S.global.BOOST_RES_HOLD = { UH: 100000 };
+    S.global.LAB_REACTIONS = { UH: ['U', 'H'] };
+    state.hist.U = 5; state.hist.energy = 50;
+    try {
+        // 全局 U = 31000，基础线 = 2*6000+10000 = 22000，含 labNeed = 72000 → 必须不触发卖矿！
+        S.StrategyMarket.autoSellMineral(r1);
+        assert.equal(Object.values(S.Game.market.orders).filter(o => o.type === 'sell' && o.resourceType === 'U').length, 0, '未达含 labNeed 的目标线时不得挂卖 U');
+        // autoBuySome 严格受 priceCap 与 globalCap 约束
+        addExternalOrder('utrium_bar', 'buy', 500, 1000, 'W50N50');
+        state.createdOrders.length = 0;
+        S.StrategyMarket.autoBuySome('utrium_bar', 3000, 120, 2000);
+        const barOrders = state.createdOrders.filter(o => o.resourceType === 'utrium_bar');
+        assert.equal(barOrders.length, 1, 'globalCap=2000 只在一个缺货房挂 1 单（不给所有房各挂 3000）');
+        assert.ok(barOrders[0].price <= 120, `bar 买价(${barOrders[0].price}) 不得突破 priceCap(120)`);
+        assert.ok(barOrders[0].totalAmount <= 2000, `bar 买量(${barOrders[0].totalAmount}) 不得突破 globalCap(2000)`);
+    } finally {
+        S.ManagerRooms.getNormalRoom = origGetRooms;
+        S.global.BOOST_RES_HOLD = origHold; S.global.LAB_REACTIONS = origRx;
+    }
+});
+
+test('autoBuyHighProfitComponents 不得误撤 OPF 房合法的 energy / 基础矿物买单', () => {
+    const rooms = setupOpfChainRooms({ viable: { machine: { bid: 50000000, market: 45000000, cost: 8000000, depth: 5 } } });
+    // 给 machine 设为历史高毛利(>1000%)但实际买单低导致 realMargin 失败 → 进入 skippedCandidates
+    state.info.machine = Object.assign(buildProfitInfo('machine'), {
+        level: 5, profitMargin: 1500, marketPrice: 50000000, totalCost: 1000,
+        components: { energy: 1000, Z: 1000, metal: 1000 },
+        componentDetails: { energy: { price: 50 }, Z: { price: 100 }, metal: { price: 100 } },
+    });
+    state.externalOrders = state.externalOrders.filter(o => o.resourceType !== 'machine');
+    addExternalOrder('machine', 'buy', 1000, 5, 'W50N50'); // 低买单触发 skippedCandidates
+    S.Game.market.orders.opf_e = { id: 'opf_e', type: 'buy', resourceType: 'energy', roomName: rooms.E51S26.name, price: 50, totalAmount: 50000, remainingAmount: 50000 };
+    S.Game.market.orders.opf_z = { id: 'opf_z', type: 'buy', resourceType: 'Z', roomName: rooms.E51S26.name, price: 100, totalAmount: 10000, remainingAmount: 10000 };
+    S.StrategyMarket.autoBuyHighProfitComponents();
+    assert.ok(S.Game.market.orders.opf_e, 'OPF 房 energy 买单受保护不得被误撤');
+    assert.ok(S.Game.market.orders.opf_z, 'OPF 房 Z 矿物买单受保护不得被误撤');
+});
+
+test('chainPlan.maxBuyPrice 递归覆盖整条 L5→L1 链中间品（含 fixtures/tube/composite）', () => {
+    setupOpfChainRooms({ viable: { machine: { bid: 50000000, market: 45000000, cost: 8000000, depth: 10 } } });
+    S.Game.time = clock;
+    const plan = S.StationFactory.chainPlan();
+    for (const k of ['hydraulics', 'frame', 'fixtures', 'tube', 'composite']) {
+        assert.ok(plan.maxBuyPrice[k] > 0, `maxBuyPrice 应覆盖中间品 ${k}，实际 ${plan.maxBuyPrice[k]}`);
+    }
+});
+
+test('noLevel：小批原矿(500 metal)可正常造 5 周期 alloy；shard3 不造非链死 L0', () => {
+    resetMarket();
+    const prevShard = S.Game.shard.name;
+    try {
+        // shard2 alloy 更赚时，500 metal（< 旧 3000 批门槛）也能造 5 周期 = 100 alloy
+        S.Game.shard.name = 'shard2';
+        state.hist.metal = 100; state.hist.alloy = 3000; state.hist.Z = 100; state.hist.energy = 50;
+        addExternalOrder('metal', 'buy', 100, 10000);
+        addExternalOrder('alloy', 'buy', 3000, 10000);
+        addExternalOrder('zynthium_bar', 'sell', 800, 5000);
+        addExternalOrder('Z', 'buy', 100, 5000);
+        const r2 = makeRoom('E41S19', { L: 0, storage: { metal: 500, zynthium_bar: 500, energy: 100000 }, terminal: {} });
+        r2.find = () => [];
+        const outSmall = S.StationFactory.noLevel(r2);
+        assert.ok(outSmall && outSmall.produceResType === 'alloy', '500 metal 小库存也能按 5 周期产 alloy');
+        assert.equal(outSmall.needs.find(p => p[0] === 'metal')[1], 500);
+
+        // shard3 非链 L0（chainPlan 不包含 alloy）不无条件压原矿
+        S.Game.shard.name = 'shard3';
+        const origCP = S.StationFactory.chainPlan;
+        S.StationFactory.chainPlan = () => ({ v: 2, tick: S.Game.time, needUnits: {}, initStock: {}, chainInputs: {}, needBars: {} });
+        try {
+            const r3 = makeRoom('E41S23', { L: 0, storage: { metal: 100000, zynthium_bar: 5000, energy: 100000 }, terminal: {} });
+            r3.find = () => [];
+            const outS3 = S.StationFactory.noLevel(r3);
+            assert.ok(!outS3 || outS3.produceResType !== 'alloy', 'shard3 非链 L0 不再无条件压制 3000 个死货');
+        } finally {
+            S.StationFactory.chainPlan = origCP;
+        }
+    } finally {
+        S.Game.shard.name = prevShard;
     }
 });
 

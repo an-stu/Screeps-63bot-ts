@@ -339,22 +339,36 @@ const pro = {
             localTargets[room.name] = lt;
         }
 
-        // 补料买价上限：买该直接组件替换链上自制投入后，主成品仍满足 commodityMinMargin。
+        // 补料买价上限：沿整条 L5→L1 依赖树递归累计用量，确保买任何中间品替换自制后
+        // 主成品仍满足 commodityMinMargin 且不超过链机会成本的 1.05 倍（真正增厚利润）。
         const maxBuyPrice: any = {};
         if (global.StrategyMarket.chainUnitValue) {
             const margin = Math.max(15, Number(Memory.marketSettings?.commodityMinMargin) || 15) / 100;
             const memoIn = new Map<string, number>();
+            const expandReq = (nodeKey: string, factor: number, out: { [k: string]: number }, depth = 0): void => {
+                if (depth > 8) return;
+                const rec = (COMMODITIES as any)[nodeKey];
+                if (!rec || !rec.components || !rec.level) return;
+                for (const [k, n] of Object.entries(rec.components) as [string, number][]) {
+                    if (k === RESOURCE_ENERGY || !(n > 0)) continue;
+                    const cr = (COMMODITIES as any)[k];
+                    if (!cr || !cr.level) continue;
+                    const qPer = factor * n / (rec.amount || 1);
+                    out[k] = (out[k] || 0) + qPer;
+                    expandReq(k, qPer, out, depth + 1);
+                }
+            };
             for (const p of products) {
                 const q0 = qMap[p.key];
-                const r = (COMMODITIES as any)[p.key];
                 const conservative = q0.cost + q0.profit;
                 const slack = Math.max(0, conservative / (1 + margin) - q0.cost);
-                for (const [k, n] of Object.entries(r.components) as [string, number][]) {
-                    if (k === RESOURCE_ENERGY || !(n > 0)) continue;
-                    const qPer = n / r.amount;
+                const reqMap: { [k: string]: number } = {};
+                expandReq(p.key, 1, reqMap);
+                for (const [k, qPer] of Object.entries(reqMap)) {
+                    if (!(qPer > 0)) continue;
                     const baseVal = StrategyMarket.chainUnitValue(k, memoIn);
                     if (!(baseVal > 0) || !Number.isFinite(baseVal)) continue;
-                    const allow = Math.min(baseVal * 1.1, baseVal + slack / qPer);
+                    const allow = Math.min(baseVal * 1.05, baseVal + slack / qPer);
                     maxBuyPrice[k] = maxBuyPrice[k] ? Math.min(maxBuyPrice[k], allow) : allow;
                 }
             }
@@ -648,18 +662,31 @@ const pro = {
             ? pro.chainPlan() : undefined;
         for (const com of BASE_DEPOSITS) {
             const produce = BASE_COMMODITIES_MAP[com];
+            const recipe: any = (COMMODITIES as any)[produce];
             const l0Stock = StationCarry.roomMassStoreCnt(room, produce);
+            const rawAvail = StationCarry.roomMassStoreCnt(room, com);
+            const perCycle = recipe?.components?.[com] || 100;
+            const maxCycles = Math.min(BASE_BATCH_SIZE, Math.floor(rawAvail / perCycle));
+            if (maxCycles < 1) continue;
             let allowMake = l0Stock < Math.max(3000, 2 * (FACTORY_RES_MAX_NEED[produce] || 0));
             if (Game.shard.name === "shard2" && global.StrategyMarket?.depositL0Quote) {
+                // 使用闭环扣减的剩余链需求（无 chainPlan 时视为 0），避免在 3000 tick 缓存期内超产 L0
+                const chainNeed = planL0 ? pro.chainRemainingNeed(planL0, produce) : 0;
                 const q = StrategyMarket.depositL0Quote(room, com);
-                const chainNeed = planL0?.needUnits?.[produce] || 0;
-                // 链上需要该 L0 作中间品，或卖 L0 净收益高于直接卖原矿时才造；否则原矿留着直卖更赚。
                 const wantMake = chainNeed > 0 || !!(q && q.makeL0);
-                const cap = q?.makeL0 ? Math.max(15000, 4 * (FACTORY_RES_MAX_NEED[produce] || 0)) : Math.max(6000, chainNeed + 2000);
+                const cap = q?.makeL0
+                    ? Math.max(6000, 4 * (FACTORY_RES_MAX_NEED[produce] || 0))
+                    : Math.max(2000, chainNeed + 1000);
                 allowMake = wantMake && l0Stock < cap;
+            } else if (Game.shard.name === "shard3" && planL0) {
+                // shard3 不直卖 L0：仅在主链需要时按需造，保留小额周转垫，避免把原矿无条件压成 3000 各种死 L0
+                const chainNeed = pro.chainRemainingNeed(planL0, produce);
+                const onChain = !!planL0.chainInputs?.[produce];
+                const cap = Math.max(1500, 2 * (FACTORY_RES_MAX_NEED[produce] || 0), chainNeed + 1000);
+                allowMake = (chainNeed > 0 || onChain) && l0Stock < cap;
             }
-            if (allowMake && StationCarry.roomMassStoreCnt(room, com) >= BASE_BATCH_SIZE) {
-                const out = pro.checkNoLevelRes(room, produce, BASE_BATCH_SIZE * (COMMODITIES as any)[produce].amount);
+            if (allowMake) {
+                const out = pro.checkNoLevelRes(room, produce, maxCycles * recipe.amount);
                 if (out) return out;
             }
         }
@@ -687,13 +714,18 @@ const pro = {
             const msC = Memory.marketSettings;
             const minMargin = msC ? msC.compressMinMargin : undefined;
             const margin = msC && msC.compressBars ? msC.compressBars[resType] : undefined;
-            if (!(minMargin > 0) || !(margin >= minMargin)) continue;
-            if (barCnt < 1500) {
+            const bidMargin = msC && msC.compressBarsBid ? msC.compressBarsBid[resType] : undefined;
+            const chainNeedsBar = !!(planL0 && (planL0.chainInputs?.[resType] || (planL0.needBars?.[resType] || 0) > barCnt));
+            // 链上急需的 bar 放行小批压制；非链投机性压 bar 需自压省钱率达标且直卖不亏（bidMargin>=0 或未采样）。
+            const profitOk = (minMargin > 0 && margin >= minMargin && (bidMargin === undefined || bidMargin >= 0));
+            if (!chainNeedsBar && !profitOk) continue;
+            if (barCnt < (chainNeedsBar ? Math.max(1500, planL0?.needBars?.[resType] || 0) : 1500)) {
                 // components 是「一批（amount 根）」的用量，换算成**每根**才和 bar 数对齐
                 const perBar = (COMMODITIES as any)[resType].components[rawType] / (COMMODITIES as any)[resType].amount;
                 const makeable = Math.floor((rawCnt - BASE_COMPRESSION_RESERVE) / perBar);
                 const batch = (COMMODITIES as any)[resType].amount;
-                const bars = Math.min(isOpfRoom ? 300 : 600, Math.floor(makeable / batch) * batch);
+                const maxBars = !profitOk && chainNeedsBar ? 200 : (isOpfRoom ? 300 : 600);
+                const bars = Math.min(maxBars, Math.floor(makeable / batch) * batch);
                 if (bars >= batch) {
                     const out = pro.checkNoLevelRes(room, resType, bars);
                     if (out) return out;
@@ -735,7 +767,7 @@ const pro = {
         const sm = room.memory[pro.stationName];
         if (!sm) return [];
         // A long cooldown must not lock the previous output in the factory.
-        if (Game.shard.name === "shard2" && sm.stat === STAT_PRODUCE && room.terminal &&
+        if ((Game.shard.name === "shard2" || Game.shard.name === "shard3") && sm.stat === STAT_PRODUCE && room.terminal &&
             room.terminal.store.getFreeCapacity() > 0) {
             const key = sm.produce?.produceResType;
             const qty = room.factory.store[key] || 0;
@@ -865,7 +897,7 @@ const pro = {
                         sm.stat = STAT_CLEAR;
                     }
                 } else if (code === ERR_TIRED) {
-                    sm.lastCooldown = Game.time + (Game.shard.name === "shard2" ? 3 : 20); // 冷却中短歇再试
+                    sm.lastCooldown = Game.time + ((Game.shard.name === "shard2" || Game.shard.name === "shard3") ? 3 : 20); // 冷却中短歇再试
                 } else {
                     sm.stat = STAT_CLEAR;
                 }
