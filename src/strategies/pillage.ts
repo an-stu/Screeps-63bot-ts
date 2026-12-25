@@ -62,46 +62,47 @@ const pro: any = {
      * RES_PRIORITY_MAP 兜底（XGHO2 等化合物权重远高于 energy）。
      */
     getBestPillageTarget(creep: any): any {
-        const candidates: any[] = [];
-        const pushStore = (target: any): void => {
-            if (!target || !target.store) return;
-            for (const resType in target.store) {
-                const amount = target.store[resType];
-                if (!amount || amount <= 0) continue;
-                candidates.push({ target, resType, amount });
+        let best: any;
+        const rangeTo = (target: any): number => creep.pos.getRangeTo(target.pos || target);
+        const consider = (target: any, resType: string, amount: number, range: number): void => {
+            const unitValue = pro.resUnitValue({ resType });
+            if (!best || unitValue > best.unitValue
+                || (unitValue === best.unitValue && (range < best.range
+                    || (range === best.range && amount > best.amount)))) {
+                best = { target, resType, amount, range, unitValue };
             }
         };
-        // 废墟
-        const ruin: any = creep.pos.findClosestByPath(FIND_RUINS, {
-            filter: (e: any) => e.store && e.store.getAllResTypeCount(),
-            ignoreCreeps: true,
-        });
-        if (ruin) pushStore(ruin);
+        const scanStore = (target: any, range: number): void => {
+            if (!target || !target.store) return;
+            for (const resType of Object.keys(target.store)) {
+                const amount = target.store[resType];
+                if (typeof amount !== "number" || amount <= 0) continue;
+                consider(target, resType, amount, range);
+            }
+        };
+        // 扫描全房间所有废墟，而不是只取最近一座：否则会先搬门口 200 energy 的小废墟，
+        // 把中心大废墟里的高价强化资源排在后面。同价位按距离、堆量择优。
+        for (const ruin of creep.room.find(FIND_RUINS) || []) {
+            scanStore(ruin, rangeTo(ruin));
+        }
         // storage（废弃房间的 storage 也能搬）
-        if (creep.room.storage && creep.room.storage.store.getUsedCapacity()) pushStore(creep.room.storage);
+        if (creep.room.storage && creep.room.storage.store.getUsedCapacity()) {
+            scanStore(creep.room.storage, rangeTo(creep.room.storage));
+        }
         // terminal：只搬非己方建筑内的（己方 terminal 由市场/平衡逻辑处理）
-        const terminal: any = creep.pos.findClosestByPath(FIND_STRUCTURES, {
-            filter: (e: any) => e.store
-                && e.structureType === STRUCTURE_TERMINAL
-                && e.store.getAllResTypeCount()
-                && !e.pos.coverRampart()
-                && (!creep.room.my || !e.my),
-            ignoreCreeps: true,
-        });
-        if (terminal) pushStore(terminal);
-        if (!candidates.length) return undefined;
-        // 按单位价值降序：市场单价优先，无价资源用优先级兜底
-        candidates.sort((a: any, b: any) => pro.resUnitValue(b) - pro.resUnitValue(a));
-        return candidates[0];
+        const terminal: any = creep.room.terminal;
+        if (terminal && !terminal.pos.coverRampart() && (!creep.room.my || !terminal.my)) {
+            scanStore(terminal, rangeTo(terminal));
+        }
+        if (!best) return undefined;
+        return { target: best.target, resType: best.resType, amount: best.amount };
     },
 
-    /** 资源单位价值（缓存到候选对象上）。 */
+    /** 资源单位价值。 */
     resUnitValue(c: any): number {
-        if (c.unitValue !== undefined) return c.unitValue;
         // 固定价值排序：RES_PRIORITY_LIST 按价值从高到低排列，
-        // XGHO2 等化合物权重远高于 energy，保证优先搬高价值资源。
-        c.unitValue = RES_PRIORITY_MAP[c.resType] || 0;
-        return c.unitValue;
+        // XGHO2 等化合物权重远高于 energy；未列入的中间化合物（ZK/UL 等）至少高于 energy。
+        return RES_PRIORITY_MAP[c.resType] || 2;
     },
 
     /** pillager 体型：CARRY:MOVE = 1:1，按可用能量叠到 25 组。 */
