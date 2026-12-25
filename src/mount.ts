@@ -145,6 +145,7 @@ global.CPU_OPT_IN_FEATURES = new Set([
  * 判定优先级：`Memory.cpuFeatures[name] === false` > `CPU_FEATURES[name] === false` > 开。
  */
 global.isCpuFeatureEnabled = (name: string): boolean => {
+    if (name === "chat") return (Memory.cpuFeatures || {}).chat === true;
     if (Game.shard?.name === "shard2") return true;
     const value = (Memory.cpuFeatures || {})[name];
     return value !== false && CPU_FEATURES[name] !== false;
@@ -152,6 +153,7 @@ global.isCpuFeatureEnabled = (name: string): boolean => {
 
 (function seedCpuFeatures(): void {
     const memory = Memory.cpuFeatures || (Memory.cpuFeatures = {});
+    if (memory.chat === undefined) memory.chat = false;
     Object.keys(CPU_FEATURES).forEach((name: string) => {
         if (Game.shard?.name === "shard2") memory[name] = true;
         else if (memory[name] === undefined) memory[name] = CPU_FEATURES[name];
@@ -166,7 +168,7 @@ global.LOCAL_SHARD_NAME = Game.shard.name;
  * uploadedModules / restoredSnapshotModules 保留原版的发布统计值，仅作展示用途。
  */
 global.RUNTIME_PROFILE = {
-    version: "0.78.844-ts",
+    version: "0.78.845-ts",
     uploadedModules: 85,
     restoredSnapshotModules: 69,
     intentionallyExcluded: [],

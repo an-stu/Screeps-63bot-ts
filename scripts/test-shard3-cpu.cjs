@@ -188,6 +188,10 @@ function loadShard(name) {
     s2.Game.cpu.bucket = 300;
     s2.Game.time = 1000;
     assert.equal(s2.isCpuFeatureEnabled("npcConvoy"), true, "shard2 isCpuFeatureEnabled must ignore explicit false");
+    assert.equal(s2.isCpuFeatureEnabled("chat"), false, "chat is not forced on by shard2 all-features rule");
+    s2.Memory.cpuFeatures.chat = true;
+    assert.equal(s2.isCpuFeatureEnabled("chat"), true, "chat can still be explicitly opted in");
+    delete s2.Memory.cpuFeatures.chat;
     assert.equal(s2.module.exports.loop(), undefined);
     assert.equal(s2.isSaveCpu, false, "shard2 must never enable isSaveCpu");
     assert.equal(s2.MIN_CPU, false, "shard2 must never enter MIN_CPU even with mincpu flag and bucket 300");
