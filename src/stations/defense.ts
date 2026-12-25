@@ -1278,7 +1278,30 @@ const pro: any = {
                 existing = pos.lookFor(LOOK_STRUCTURES).filter((e: any) => e.structureType === structType).head();
             }
             if (!existing && (force || !hasConSite) && !created) {
-                if (OK === pos.createConstructionSite(structType as BuildableStructureConstant)) created = true;
+                const code = pos.createConstructionSite(structType as BuildableStructureConstant);
+                if (OK === code) {
+                    created = true;
+                    const failure = room.memory.autoBuild?.rampartFailure;
+                    if (failure && failure.x === pos.x && failure.y === pos.y && failure.structType === structType) {
+                        delete room.memory.autoBuild.rampartFailure;
+                    }
+                } else {
+                    const alreadyQueued = force
+                        && pos.lookFor(LOOK_CONSTRUCTION_SITES).some((s: any) => s.structureType === structType);
+                    const prev = room.memory.autoBuild?.rampartFailure;
+                    const keepPrev = prev && prev.code === ERR_INVALID_TARGET && code === ERR_FULL;
+                    if (!alreadyQueued && !keepPrev) {
+                        room.memory.autoBuild = room.memory.autoBuild || {};
+                        room.memory.autoBuild.rampartFailure = {
+                            tick: Game.time,
+                            code,
+                            structType,
+                            x: pos.x,
+                            y: pos.y,
+                            globalSites: Object.keys(Game.constructionSites || {}).length,
+                        };
+                    }
+                }
             }
             if (existing) return existing;
             return undefined;

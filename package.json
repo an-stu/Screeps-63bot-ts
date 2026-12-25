@@ -14,7 +14,7 @@
     "push-sim": "npm run build && node scripts/upload.cjs sim",
     "typecheck": "tsc --noEmit",
     "test": "npm run typecheck && npm run test-unit",
-    "test-unit": "npm run build && npm run smoke && node scripts/test-defense-retreat.cjs && node scripts/test-factory-market-chain.cjs && node scripts/test-extension-recovery.cjs && node scripts/test-dismantle-st.cjs && node scripts/test-auto-raid.cjs && node scripts/test-pillage.cjs && node scripts/test-defense-replace-lead.cjs",
+    "test-unit": "npm run build && npm run smoke && node scripts/test-defense-retreat.cjs && node scripts/test-factory-market-chain.cjs && node scripts/test-extension-recovery.cjs && node scripts/test-border-planner.cjs && node scripts/test-dismantle-st.cjs && node scripts/test-auto-raid.cjs && node scripts/test-pillage.cjs && node scripts/test-defense-replace-lead.cjs",
     "test-integration": "echo 'See docs/in-depth/testing.md for instructions on enabling integration tests'",
     "watch-main": "rollup -cw --environment DEST:main",
     "watch-pserver": "rollup -cw --environment DEST:pserver",

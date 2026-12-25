@@ -142,12 +142,11 @@ const managerPlanner = {
         };
         roomManor.forEach((x: number, y: number, val: number) => { dfsMoreManor(x, y, val); });
 
-        // 贴着边界的格子不能放墙（会把房间封死）。
-        roomWalkable.forBorder((x: number, y: number, val: number) => {
-            if (val) {
-                roomManor.forNear((x: number, y: number) => { roomManor.set(x, y, 0); }, x, y);
-                roomManor.set(x, y, 0);
-            }
+        // 贴着边界的格子不能放建筑或墙：除出口旁外，自然墙边界相邻的 x=1/48、y=1/48
+        // 在官服 runtime 的 Room.createConstructionSite 中也会返回 ERR_INVALID_TARGET(-7)。
+        roomWalkable.forBorder((x: number, y: number) => {
+            roomManor.forNear((x1: number, y1: number) => { roomManor.set(x1, y1, 0); }, x, y);
+            roomManor.set(x, y, 0);
         });
 
         const innerPutAbleList: any[] = [];
@@ -242,13 +241,11 @@ const managerPlanner = {
 
         const roomPutAble: any = routeDistanceA;
         roomPutAble.initRoomTerrainWalkAble(roomName);
-        walkable.forBorder((x: number, y: number, val: number) => {
-            if (val) {
-                walkable.forNear((x1: number, y1: number, val1: number) => {
-                    if (val1) roomPutAble.set(x1, y1, 0);
-                }, x, y);
-                roomPutAble.set(x, y, 0);
-            }
+        walkable.forBorder((x: number, y: number) => {
+            walkable.forNear((x1: number, y1: number, val1: number) => {
+                if (val1) roomPutAble.set(x1, y1, 0);
+            }, x, y);
+            roomPutAble.set(x, y, 0);
         });
 
         // 计算 controller/mineral/source 附近可以放 container/link 的格子
@@ -695,7 +692,7 @@ const managerPlanner = {
         // 权值模型：中心格权重 12（spawn 位），斜向 1（road），正交 8（extension），供 BFS 求距离
         const setModel = function (xx: number, yy: number): void {
             const checkAble = (x: number, y: number): boolean =>
-                (x >= 0 && y >= 0 && x <= 49 && y <= 49) && roomManor.get(x, y) > 0 && !roomStructs.get(x, y);
+                (x >= 2 && y >= 2 && x <= 47 && y <= 47) && roomManor.get(x, y) > 0 && !roomStructs.get(x, y);
             for (let i = -1; i <= 1; i++) {
                 for (let j = -1; j <= 1; j++) {
                     const x = xx + i + j;
