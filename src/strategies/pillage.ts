@@ -7,6 +7,9 @@
  * 只有认领房负责 spawn，避免多房重复派发。
  */
 
+/** 只搬这些建筑的废墟（storage/terminal/lab/factory），忽略 extension/spawn 等能量小废墟。 */
+const LOOT_RUIN_TYPES = new Set<string>([STRUCTURE_STORAGE, STRUCTURE_TERMINAL, STRUCTURE_LAB, STRUCTURE_FACTORY]);
+
 /** spawning 时记录旗标的 spawnTime（按旗控制重派）。 */
 Creep.prototype.registerPillage = function (this: any): void {
     if (this.spawning) {
@@ -83,6 +86,7 @@ const pro: any = {
         // 扫描全房间所有废墟，而不是只取最近一座：否则会先搬门口 200 energy 的小废墟，
         // 把中心大废墟里的高价强化资源排在后面。同价位按距离、堆量择优。
         for (const ruin of creep.room.find(FIND_RUINS) || []) {
+            if (!LOOT_RUIN_TYPES.has(ruin.structure && ruin.structure.structureType)) continue;
             scanStore(ruin, rangeTo(ruin));
         }
         // storage（废弃房间的 storage 也能搬）

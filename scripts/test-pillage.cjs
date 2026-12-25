@@ -5,7 +5,7 @@
  *  2. 按 RES_PRIORITY_MAP 单位价值排序：XZHO2 优先于 XGHO2/XUH2O，T3 优先于 purifier/X/energy；
  *  3. 同价位选更近的废墟；
  *  4. ZK/UL 等未在 RES_PRIORITY_MAP 的中间化合物仍排在 energy 之前；
- *  5. Store 原型/辅助方法不会被当成资源。
+ *  5. Store 原型/辅助方法不会被当成资源；只扫 storage/terminal/lab/factory 废墟，忽略 extension/spawn 等。
  */
 const assert = require('node:assert/strict');
 const mock = require('./mock-sandbox.cjs');
@@ -38,8 +38,8 @@ function makeStore(init) {
     return store;
 }
 
-function makeRuin(x, y, init) {
-    return { id: `ruin_${x}_${y}`, pos: makePos(x, y), store: makeStore(init) };
+function makeRuin(x, y, init, structureType = s.STRUCTURE_STORAGE) {
+    return { id: `ruin_${x}_${y}`, pos: makePos(x, y), store: makeStore(init), structure: { structureType } };
 }
 
 function makeRoom(ruins, extra = {}) {
@@ -101,12 +101,25 @@ function bestFor(ruins, creepPos = [25, 25], extra = {}) {
 {
     const store = makeStore({ energy: 200 });
     store.helperValue = 'not-a-resource';
-    const ruin = { id: 'r1', pos: makePos(20, 20), store };
+    const ruin = { id: 'r1', pos: makePos(20, 20), store, structure: { structureType: s.STRUCTURE_STORAGE } };
     const best = bestFor([ruin]);
     assert.equal(best.resType, 'energy', '只应统计数值资源键');
 }
 
-// 6. 己方 terminal 不搬；无 rampart 覆盖的非己方 terminal 参与排序
+// 6. 只搬 storage/terminal/lab/factory 废墟；extension/spawn 等小废墟即使有高价资源也跳过
+{
+    const spawnRuin = makeRuin(25, 26, { energy: 300, XGHO2: 5000 }, s.STRUCTURE_SPAWN);
+    const extRuin = makeRuin(25, 27, { energy: 200 }, s.STRUCTURE_EXTENSION);
+    const labRuin = makeRuin(24, 26, { energy: 2000 });
+    labRuin.structure.structureType = s.STRUCTURE_LAB;
+    const best = bestFor([spawnRuin, extRuin, labRuin]);
+    assert.equal(best.target, labRuin, '忽略 spawn/extension 废墟，只从 lab/storage/terminal/factory 废墟选');
+    assert.equal(best.resType, 'energy');
+    const onlySpawn = bestFor([spawnRuin, extRuin]);
+    assert.equal(onlySpawn, undefined, '没有允许类型废墟时不返回目标');
+}
+
+// 7. 己方 terminal 不搬；无 rampart 覆盖的非己方 terminal 参与排序
 {
     const enemyTerm = {
         id: 't1', my: false, pos: makePos(21, 30),
