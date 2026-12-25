@@ -628,11 +628,13 @@ const pro: any = {
             [RESOURCE_MIST]: RESOURCE_ESSENCE,
             [RESOURCE_BIOMASS]: RESOURCE_ORGANISM,
         };
-        const hasL5Factory = !!(global.ManagerRooms?.getNormalRoom && global.StrategyFactoryPowerCreep?.getPowerFactoryLevel
-            && ManagerRooms.getNormalRoom().some((r: any) => r?.factory && (StrategyFactoryPowerCreep.getPowerFactoryLevel(r) || 0) === 5));
+        const l5Room = (global.ManagerRooms?.getNormalRoom && global.StrategyFactoryPowerCreep?.getPowerFactoryLevel)
+            ? ManagerRooms.getNormalRoom().find((r: any) => r?.factory && r?.terminal?.my
+                && (StrategyFactoryPowerCreep.getPowerFactoryLevel(r) || 0) === 5)
+            : undefined;
         const prod = l5Map[deposit];
-        if (hasL5Factory && prod && pro.factoryQuote) {
-            const fq = pro.factoryQuote(room, prod);
+        if (l5Room && prod && pro.factoryQuote) {
+            const fq = pro.factoryQuote(l5Room, prod);
             const rawPer = depositPerUnitOf(prod, deposit);
             if (fq?.viable && fq.profit > 0 && rawPer > 0) {
                 // 折算时按 0.7 保守系数留给工厂槽位/CPU/盘口波动风险，且不低于纯原料利润分摊
@@ -654,12 +656,17 @@ const pro: any = {
      * 无市场数据（如单测/私服冷启动）时返回 undefined，交由调用方回退到 hardCap。
      */
     depositProfitableCooldown(room: any, deposit: string, pathTime = 150, walkable = 1, hardCap = 100): number | undefined {
+        const trip = pathTime > 0 ? Math.min(400, pathTime) : 150;
+        const shareKey = walkable >= 2 ? 2 : 1;
+        const cacheKey = `${room?.name || ""}|${deposit}|${Math.round(trip / 50)}|${shareKey}|${hardCap}`;
+        const cache: any = (global._depCdCache = global._depCdCache || {});
+        const hit = cache[cacheKey];
+        if (hit && Game.time - hit.t < 200) return hit.maxCd;
         const info = pro.depositUnitValue(room, deposit);
         if (!info || !(info.energyPrice > 0) || !(info.value >= 0)) return undefined;
         const safetyMargin = Math.max(1.1, Number(Memory.marketSettings?.depositProfitMargin) || 1.3);
         // harDeposits: 22W/6C/22M = 3600 E；carrierDeposits: 25C/25M = 2500 E（多矿位共享摊销）
         const carrierShare = walkable >= 2 ? 1250 : 2500;
-        const trip = pathTime > 0 ? Math.min(400, pathTime) : 150;
         const workingTicks = Math.max(200, 1450 - 2 * trip);
         const maxEnergyPerDeposit = info.value / (info.energyPrice * safetyMargin);
         let maxCd = 0;
@@ -669,6 +676,7 @@ const pro: any = {
             maxCd = minHarvests > 0 ? Math.floor(workingTicks / minHarvests) - 1 : hardCap;
         }
         maxCd = Math.max(0, Math.min(hardCap, maxCd));
+        cache[cacheKey] = { t: Game.time, maxCd };
         Memory.depositProfitInfo = Memory.depositProfitInfo || {};
         Memory.depositProfitInfo[deposit] = {
             t: Game.time, value: Math.round(info.value * 100) / 100,

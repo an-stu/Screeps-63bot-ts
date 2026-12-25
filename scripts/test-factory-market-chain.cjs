@@ -1296,4 +1296,38 @@ test('noLevel：小批原矿(500 metal)可正常造 5 周期 alloy；shard3 不�
     }
 });
 
+test('depositUnitValue 使用实际 L5 工厂房调用 factoryQuote，且 depositProfitableCooldown 缓存 200 tick 避免 init CPU 尖峰', () => {
+    resetMarket();
+    delete S.global._depCdCache;
+    state.hist.metal = 300; state.hist.energy = 50;
+    const home = makeRoom('E41S29', { L: 2 });
+    const l5 = makeRoom('E51S26', { L: 5 });
+    state.roomLevels.E51S26 = 5;
+    state.rooms = [home, l5];
+    const origGetRooms = S.ManagerRooms.getNormalRoom;
+    const origFQ = S.StrategyMarket.factoryQuote;
+    let fqCalls = 0;
+    const seenRooms = [];
+    S.ManagerRooms.getNormalRoom = () => [home, l5];
+    S.StrategyMarket.factoryQuote = (room, key) => {
+        fqCalls++;
+        seenRooms.push(room.name);
+        if (room.name === 'E51S26' && key === 'machine') return { viable: true, profit: 18000000, cost: 27000000, net: 45000000, depth: 5 };
+        return { viable: false, profit: 0 };
+    };
+    try {
+        const cd1 = S.StrategyMarket.depositProfitableCooldown(home, 'metal', 150, 1, 100);
+        assert.deepEqual(seenRooms, ['E51S26'], '必须用实际 L5 工厂房 E51S26 估值而非出兵房 E41S29');
+        assert.ok(cd1 === 100, `L5 machine 利润丰厚时应保留高 cooldown 上限，实际 ${cd1}`);
+        const callsAfterFirst = fqCalls;
+        S.Game.time += 50;
+        const cd2 = S.StrategyMarket.depositProfitableCooldown(home, 'metal', 150, 1, 100);
+        assert.equal(cd2, cd1);
+        assert.equal(fqCalls, callsAfterFirst, '200 tick 缓存窗口内不重复调用 factoryQuote');
+    } finally {
+        S.ManagerRooms.getNormalRoom = origGetRooms;
+        S.StrategyMarket.factoryQuote = origFQ;
+    }
+});
+
 console.log(`done: ${passed} passed${process.exitCode ? ' (with failures)' : ''}`);
