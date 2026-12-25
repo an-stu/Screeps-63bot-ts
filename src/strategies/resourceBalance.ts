@@ -638,7 +638,15 @@ const pro: any = {
         // 工厂生产由后续流程恢复；普通 terminal/storage 平衡不依赖其商品表。
         if (!global.StationFactory || !global.BALANCE_POWER_FACTORY_LIST || !global.BALANCE_POWER_FACTORY_MAP) return;
         if ((Game.time + room.hashCode()) % 10 !== 0) return;
-        const level = StrategyFactoryPowerCreep.getPowerFactoryLevel(room);
+        const hasOpfFlag = (r: any): boolean => {
+            if (!r) return false;
+            if (typeof r.flags === "function" && r.flags("OPF").length > 0) return true;
+            if (global.ManagerFlags?.getFlagsByPrefix) {
+                return ManagerFlags.getFlagsByPrefix("OPF").some((f: any) => f?.pos?.roomName === r.name);
+            }
+            return false;
+        };
+        const level = StrategyFactoryPowerCreep.getPowerFactoryLevel(room) || (hasOpfFlag(room) ? (room.factory?.level || 0) : 0);
         const trade = room.flags("trade").length > 0 || room.name === TRADE_ROOM_NAME;
         if (level && room.factory && room.terminal && room.storage && !room.terminal.cooldown && (!room.factory.level || room.factory.level === level)) {
             const stock = (r: any, k: string): number => (r.terminal.store[k] || 0) + (r.storage?.store[k] || 0) + (r.factory?.store[k] || 0);

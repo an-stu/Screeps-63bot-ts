@@ -136,9 +136,11 @@ const pro = {
         if (pc.needGenerateOps()) pc.generateOps();
         if (mainRoom.name === "W31N55" && Game.shard?.name === "shard3"
             && pc.serviceReliefSpawn?.(mainRoom)) return;
-        // needPower 纯读；会改任务栈的停车抢占分支要么提前 return、要么不进 isFree 链。
+        // needPower 纯读；要求 PC 当前真能放技能（ops>=100 且冷却为 0），避免无 ops/冷却中空抢 goToNearPop
+        const opfPower = pc.powers[PWR_OPERATE_FACTORY];
         const factoryNeedsPower = !!(global.StationFactory && mainRoom.factory
-            && pc.powers[PWR_OPERATE_FACTORY] && StationFactory.needPower(mainRoom));
+            && opfPower && !opfPower.cooldown && (pc.store[RESOURCE_OPS] || 0) >= (POWER_INFO[PWR_OPERATE_FACTORY]?.ops || 100)
+            && StationFactory.needPower(mainRoom));
         // 工厂卡在 produce + !powered 时 PC 可能正停在 goToNearPop 上，导致 needPower
         // 永远轮不到。停车可以稍后再做，先把工厂的电补上（E53S21 曾 16k tick 不推进）。
         if (factoryNeedsPower) {
@@ -154,12 +156,12 @@ const pro = {
         if (pc.isFree()) {
             let obj: any;
             if (pc.needGetOps()) pc.getRoomOps();
-            else if ((obj = pc.needOpExt())) pc.addTask(UtilsTask.task(obj, "OpExt"));
             else if (mainRoom.storage && (obj = pc.needOpStorage(mainRoom.storage))) pc.addTask(UtilsTask.task(obj, "OpStorage"));
+            else if (factoryNeedsPower) pc.addTask(UtilsTask.task(mainRoom.factory, "OpFactory"));
+            else if ((obj = pc.needOpExt())) pc.addTask(UtilsTask.task(obj, "OpExt"));
             else if ((obj = pc.needOpSource())) pc.addTask(UtilsTask.task(obj, "OpSource"));
             else if ((obj = pc.needOpSpawn())) pc.addTask(UtilsTask.task(obj, "OpSpawn"));
             else if ((obj = pc.needOpTower())) pc.addTask(UtilsTask.task(obj, "OpTower"));
-            else if (factoryNeedsPower) pc.addTask(UtilsTask.task(mainRoom.factory, "OpFactory"));
             else if ((obj = pc.needOpPowerSpawn())) pc.addTask(UtilsTask.task(obj, "OpPowerSpawn"));
             else if ((obj = pc.needOpMineral())) pc.addTask(UtilsTask.task(obj, "OpMineral"));
             else if (pc.needSaveOps()) pc.saveRoomOps();

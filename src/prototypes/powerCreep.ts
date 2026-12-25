@@ -450,8 +450,10 @@ PowerCreep.prototype.OpPowerSpawn = function (this: any): void {
     }
     if (!this.pos.inRangeTo(powerSpawn, 3)) {
         this.moveTo(powerSpawn, { reusePath: 25 });
+        return;
     }
-    this.usePower(PWR_OPERATE_POWER, powerSpawn);
+    const code = this.usePower(PWR_OPERATE_POWER, powerSpawn);
+    if (code !== OK && code !== ERR_NOT_IN_RANGE) this.popTask().execLastTask();
 };
 
 /** 给 factory 放 OP_FACTORY，非成功且非射程错误一律弹栈。 */

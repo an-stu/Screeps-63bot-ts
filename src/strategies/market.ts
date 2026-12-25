@@ -636,9 +636,17 @@ const pro: any = {
             [RESOURCE_MIST]: RESOURCE_ESSENCE,
             [RESOURCE_BIOMASS]: RESOURCE_ORGANISM,
         };
+        const hasOpfFlag = (r: any): boolean => {
+            if (!r) return false;
+            if (typeof r.flags === "function" && r.flags("OPF").length > 0) return true;
+            if (global.ManagerFlags?.getFlagsByPrefix) {
+                return ManagerFlags.getFlagsByPrefix("OPF").some((f: any) => f?.pos?.roomName === r.name);
+            }
+            return false;
+        };
         const l5Room = (global.ManagerRooms?.getNormalRoom && global.StrategyFactoryPowerCreep?.getPowerFactoryLevel)
             ? ManagerRooms.getNormalRoom().find((r: any) => r?.factory && r?.terminal?.my
-                && ((StrategyFactoryPowerCreep.getPowerFactoryLevel(r) || 0) === 5 || r.factory?.level === 5))
+                && ((StrategyFactoryPowerCreep.getPowerFactoryLevel(r) || 0) === 5 || (hasOpfFlag(r) && r.factory?.level === 5)))
             : undefined;
         const prod = l5Map[deposit];
         if (l5Room && prod && pro.factoryQuote) {
@@ -1458,7 +1466,7 @@ const pro: any = {
         if (!marketSlowPass(room)) return;
         const keep = Number(Memory.marketSettings && Memory.marketSettings.baseDepositKeep !== undefined
             ? Memory.marketSettings.baseDepositKeep
-            : 100000);
+            : -1);
         const plan = pro.activeFactoryChain();
         const allMyOrders = _.values(Game.market.orders);
         const ordersOf = (resType: string): any[] => allMyOrders.filter((e: any) => e.remainingAmount > 0
@@ -1497,7 +1505,7 @@ const pro: any = {
             // L0 挂卖只在 shard2 按 metal/alloy 比价策略执行；shard3 等非 shard2 一律不挂 L0 卖单，
             // 并撤掉本房 L0 卖单（L0 如 cell 留作 organism 等高级链原料合成高级品卖更高利润）。
             if (Game.shard.name === "shard2" && q && q.makeL0) {
-                if (keep >= 0) cancelAll(ordersOf(deposit), "l0 more profitable");
+                cancelAll(ordersOf(deposit), "l0 more profitable or keep<0");
                 const l0TargetLocal = plan?.localTargets?.[room.name]?.[l0] || 0;
                 const l0Keep = Math.max(L0_WORKING_RESERVE, l0TargetLocal);
                 const totalL0 = (room.storage.store[l0] || 0) + (room.terminal.store[l0] || 0);
@@ -1576,7 +1584,11 @@ const pro: any = {
                 ? ordersOf(l0).filter((o: any) => tracked[o.id] || o.resourceType === RESOURCE_CELL)
                 : ordersOf(l0);
             cancelAll(l0Cancel, Game.shard.name !== "shard2" ? "no L0 sell off-shard2" : "raw more profitable");
-            if (keep < 0) continue;
+            if (keep < 0) {
+                // 用户确认不单卖原矿：撤掉存量原矿卖单，全部留给 L5 合成链
+                cancelAll(ordersOf(deposit), "keep<0 no raw deposit sell");
+                continue;
+            }
             const total = (room.storage.store[deposit] || 0) + (room.terminal.store[deposit] || 0);
             const sellAmount = total - keep;
             if (sellAmount < 100) {

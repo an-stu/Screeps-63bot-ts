@@ -233,9 +233,18 @@ const pro = {
             return gameAny._factoryPlan = Memory.factoryChain;
 
         const rooms = ManagerRooms.getNormalRoom().filter((r: any) => r.factory && r.terminal && r.storage);
-        // PC 临时阵亡/续命期间（如 P8 51m respawn 冷却）仍认 factory.level===5，避免整条 L1~L4 上游停摆
-        const finalRooms = rooms.filter((r: any) =>
-            StrategyFactoryPowerCreep.getPowerFactoryLevel(r) === 5 || r.factory?.level === 5);
+        const hasOpfFlag = (r: any): boolean => {
+            if (!r) return false;
+            if (typeof r.flags === "function" && r.flags("OPF").length > 0) return true;
+            if (global.ManagerFlags?.getFlagsByPrefix) {
+                return ManagerFlags.getFlagsByPrefix("OPF").some((f: any) => f?.pos?.roomName === r.name);
+            }
+            return false;
+        };
+        const effectiveLevel = (r: any): number =>
+            StrategyFactoryPowerCreep.getPowerFactoryLevel(r) || (hasOpfFlag(r) ? (r.factory?.level || 0) : 0);
+        // PC 临时阵亡/续命期间（如 P8 51m respawn 冷却）仅在房间确有 OPF 旗帜时仍认 factory.level===5
+        const finalRooms = rooms.filter((r: any) => effectiveLevel(r) === 5);
         if (!finalRooms.length) return undefined;
         const final = finalRooms[0];
         const availStock: any = {};
@@ -318,9 +327,10 @@ const pro = {
         }
 
         // 各 OPF 房本地缓冲目标：本房等级上属于链上的产品，其直接组件备足数批本地生产用量。
+        // PC 临时阵亡期间只要房里有 OPF 旗帜仍保留备料目标，无 OPF 旗帜的升级厂（如 E48S41）绝不盲送。
         const localTargets: any = {};
         for (const room of rooms) {
-            const L = StrategyFactoryPowerCreep.getPowerFactoryLevel(room) || 0;
+            const L = effectiveLevel(room);
             if (!L) continue;
             const lt: any = {};
             for (const pKey of Object.keys((HIGH_LEVEL_COMMODITIES as any)[L] || {})) {

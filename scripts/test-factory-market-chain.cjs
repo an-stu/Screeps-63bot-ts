@@ -323,6 +323,8 @@ test('autoSellDeposit：metal 更赚时撤 alloy 卖单、卖溢出 metal，低�
     const aOrd = { id: 'old_alloy_sell', type: 'sell', resourceType: 'alloy', roomName: 'E41S19', price: 1500, totalAmount: 2000, remainingAmount: 2000 };
     S.Game.market.orders[aOrd.id] = aOrd;
     const room = makeRoom('E41S19', { L: 0, storage: { metal: 100000, alloy: 4800 }, terminal: { metal: 5000, energy: 50000 } });
+    // 显式开启 baseDepositKeep = 100000 才测试原矿直卖（代码默认已改为 -1 不单卖原矿）
+    S.Memory.marketSettings.baseDepositKeep = 100000;
     state.deals.length = 0;
     S.StrategyMarket.autoSellDeposit(room);
     assert.equal(S.Game.market.orders[aOrd.id], undefined, 'raw 模式下 alloy 卖单被撤');
@@ -1339,16 +1341,23 @@ test('chainPlan：L5 PC 临时阵亡时按 factory.level===5 维持计划且纳�
             organism: { bid: 74880000, market: 73070000, cost: 7630000, depth: 5 },
         },
     });
-    // 模拟 shard2 P8 阵亡：getPowerFactoryLevel(E51S26) = 0，但 factory.level = 5
+    // 模拟 shard2 P8 阵亡：getPowerFactoryLevel(E51S26) = 0，但 factory.level = 5 且存在 OPF 旗帜
     state.roomLevels.E51S26 = 0;
     rooms.E51S26._L = 0;
     rooms.E51S26.factory.level = 5;
+    rooms.E51S26.flags = (p) => (p === 'OPF' ? [{ name: 'OPF_P8', pos: { roomName: 'E51S26' } }] : []);
+    // 再造一座升级到 L5 但没有 OPF 旗帜的房间，确认不得给它生成 localTargets
+    const noFlagL5 = makeRoom('E48S41', { L: 0, factoryLevel: 5, storage: { energy: 150000 }, terminal: {} });
+    noFlagL5.flags = () => [];
+    state.rooms.push(noFlagL5);
     // 把 hydraulics 放进库存使 needUnits.hydraulics 可能为 0，仍须锁住不外卖
     S.Game.time = clock + 5000;
     delete S.Game._factoryPlan;
     delete S.Memory.factoryChain;
     const plan = S.StationFactory.chainPlan();
-    assert.ok(plan && plan.v === 2, 'L5 PC 阵亡期间 chainPlan 依然维持不瘫痪');
+    assert.ok(plan && plan.v === 2, 'L5 PC 阵亡但房内有 OPF 旗帜时 chainPlan 依然维持不瘫痪');
+    assert.ok(plan.localTargets.E51S26 && Object.keys(plan.localTargets.E51S26).length > 0, '有 OPF 旗帜的 E51S26 仍保留 localTargets 预备料');
+    assert.equal(plan.localTargets.E48S41, undefined, '无 OPF 旗帜的 E48S41 不得生成 localTargets 盲送原料');
     for (const l5 of ['machine', 'essence', 'device', 'organism']) {
         assert.ok(plan.sell.includes(l5), `全部 4 个 viable L5 均应纳入 plan.sell：缺 ${l5}`);
     }
@@ -1356,6 +1365,18 @@ test('chainPlan：L5 PC 临时阵亡时按 factory.level===5 维持计划且纳�
     assert.equal(S.StrategyMarket.chainReservedForSale('hydraulics'), true, '即使短期 needUnits=0，L5 直接组件 hydraulics 也不得单独外卖');
     assert.equal(S.StrategyMarket.chainReservedForSale('organoid'), true, 'L5 直接组件 organoid 不得单独外卖');
     assert.equal(S.StrategyMarket.chainReservedForSale('machine'), false, 'L5 成品自身允许成交');
+});
+
+test('autoSellDeposit 默认 baseDepositKeep=-1：不挂卖原矿且自动撤掉残留原矿卖单', () => {
+    resetMarket();
+    state.hist.metal = 600; state.hist.alloy = 1000; state.hist.Z = 100; state.hist.energy = 50;
+    addExternalOrder('metal', 'buy', 600, 10000);
+    const oldOrd = { id: 'old_raw_m', type: 'sell', resourceType: 'metal', roomName: 'E41S29', price: 650, totalAmount: 20000, remainingAmount: 20000 };
+    S.Game.market.orders[oldOrd.id] = oldOrd;
+    const room = makeRoom('E41S29', { L: 0, storage: { metal: 400000 }, terminal: { metal: 5000, energy: 50000 } });
+    S.StrategyMarket.autoSellDeposit(room);
+    assert.equal(S.Game.market.orders[oldOrd.id], undefined, '默认不卖原矿：残留 metal 卖单被撤');
+    assert.equal(state.createdOrders.filter(o => o.resourceType === 'metal').length, 0, '不新建原矿卖单');
 });
 
 console.log(`done: ${passed} passed${process.exitCode ? ' (with failures)' : ''}`);
