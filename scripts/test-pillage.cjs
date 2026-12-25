@@ -135,4 +135,57 @@ function bestFor(ruins, creepPos = [25, 25], extra = {}) {
     assert.equal(bestOwn.target, ruin, '己方 terminal 交给资源平衡处理');
 }
 
+// 8. 强化 pillager：4C1M4C1M... 满体型 50 部件 + 全 T3 boost (XKH2O 1200 + XZHO2 300)
+{
+    const body = pro.getBoostPillagerBodyConfig(5600);
+    assert.equal(body.length, 50, '满体型应为 50 部件');
+    for (let i = 0; i < 50; i++) {
+        assert.equal(body[i], i % 5 === 4 ? s.MOVE : s.CARRY, `第 ${i} 部件应符合 4C1M 交错排列`);
+    }
+    assert.equal(pro.getBoostPillagerBodyConfig(2500).length, 50);
+    assert.equal(pro.getBoostPillagerBodyConfig(2250).length, 45);
+
+    const spawned = [];
+    let checkedBoost = null;
+    let boostOpts = null;
+    s.Game.time = 3000;
+    s.Game.creeps = {};
+    const flag = {
+        name: 'pillage_W32N52_boost_1',
+        pos: makePos(21, 30, 'W32N52'),
+        memory: { spawnRoom: 'W33N53' },
+        getRoomName: () => 'W32N52',
+    };
+    const spawnRoom = {
+        name: 'W33N53',
+        my: true,
+        level: 8,
+        storage: {},
+        hashCode: () => 0,
+        getEnergyCapacityAvailable: () => 5600,
+    };
+    s.Game.rooms = { W33N53: spawnRoom };
+    s.ManagerFlags = { getFlagsByPrefix: () => [flag] };
+    s.StationLab = {
+        boostAble(_room, resMap) { checkedBoost = JSON.parse(JSON.stringify(resMap)); return true; },
+        generatorBoostResTask(resMap, _room, opts) {
+            boostOpts = opts;
+            return [{ taskName: 'boostCreepBodyPart', data: resMap }];
+        },
+    };
+    s.StationHive = {
+        trySpawn(_room, _home, spawnBody, role, tasks) {
+            spawned.push({ spawnBody: [...spawnBody], role, tasks: JSON.parse(JSON.stringify(tasks)) });
+        },
+    };
+    pro.exec(spawnRoom);
+    assert.deepEqual(checkedBoost, { XKH2O: 1200, XZHO2: 300 });
+    assert.deepEqual(JSON.parse(JSON.stringify(boostOpts)), { requireFullT3: true });
+    assert.equal(spawned.length, 1);
+    assert.equal(spawned[0].role, 'pillager');
+    assert.equal(spawned[0].spawnBody.length, 50);
+    assert.equal(spawned[0].tasks[0].taskName, 'pillage');
+    assert.equal(spawned[0].tasks[1].taskName, 'boostCreepBodyPart');
+}
+
 console.log('test-pillage ok');

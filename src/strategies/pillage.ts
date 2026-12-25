@@ -127,9 +127,15 @@ const pro: any = {
         return ManagerCreeps.calcBodyPart({ [CARRY]: num, [MOVE]: num });
     },
 
-    /** 强化版 pillager 体型：原模块未实现（空实现，保留接口）。 */
-    getBoostPillagerBodyConfig(energy: number): void {
-        void energy;
+    /** 强化版 pillager 体型：4C1M4C1M... 满体型 50 部件（40 CARRY + 10 MOVE，共 2500 能量）。 */
+    getBoostPillagerBodyConfig(energy: number): BodyPartConstant[] {
+        const groupCost = BODYPART_COST[CARRY] * 4 + BODYPART_COST[MOVE];
+        const groups = Math.min(10, Math.floor(energy / groupCost));
+        const body: BodyPartConstant[] = [];
+        for (let i = 0; i < groups; i++) {
+            body.push(CARRY, CARRY, CARRY, CARRY, MOVE);
+        }
+        return body;
     },
 
     exec(room: any): void {
@@ -157,10 +163,17 @@ const pro: any = {
             if (flag.name.indexOf("boost") === -1) {
                 StationHive.trySpawn(spawnRoom, spawnRoom.name,
                     pro.getPillagerBodyConfig(spawnRoom.getEnergyCapacityAvailable()), "pillager", tasks);
-            } else if (spawnRoom.level >= 7 && StationLab.boostAble(spawnRoom, { KH2O: 30 * 25 })) {
-                tasks = tasks.concat(StationLab.generatorBoostLevelTask(spawnRoom, "capacity", 25, 1));
-                StationHive.trySpawn(spawnRoom, spawnRoom.name,
-                    pro.getPillagerBodyConfig(spawnRoom.getEnergyCapacityAvailable()), "pillager", tasks);
+            } else if (spawnRoom.level >= 7 && spawnRoom.getEnergyCapacityAvailable() >= 2500) {
+                const boostRes = { XKH2O: 40 * 30, XZHO2: 10 * 30 };
+                if (StationLab.boostAble(spawnRoom, boostRes)) {
+                    const boostTasks = StationLab.generatorBoostResTask
+                        ? StationLab.generatorBoostResTask(boostRes, spawnRoom, { requireFullT3: true })
+                        : StationLab.generatorBoostLevelTask(spawnRoom, "capacity", 40, 2)
+                            .concat(StationLab.generatorBoostLevelTask(spawnRoom, "fatigue", 10, 2));
+                    tasks = tasks.concat(boostTasks);
+                    StationHive.trySpawn(spawnRoom, spawnRoom.name,
+                        pro.getBoostPillagerBodyConfig(spawnRoom.getEnergyCapacityAvailable()), "pillager", tasks);
+                }
             }
         });
     },
