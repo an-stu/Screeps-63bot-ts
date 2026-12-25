@@ -1,12 +1,15 @@
-// Border planner & defense rampart diagnostic regression test.
+// Border planner dual-mode comparison & web-build flag regression test.
 const assert = require("node:assert/strict");
 const mock = require("./mock-sandbox.cjs");
 
 const { sandbox: s } = mock.loadTsBundle({ extraConstants: mock.loadOfficialConstants() });
+s.COLOR_ORANGE = 7;
+s.COLOR_YELLOW = 6;
 const planner = s.ManagerPlanner;
+const autoPlanner = s.ManagerAutoPlanner;
 const defense = s.StationDefense;
 
-// 1. Verify getBlockPutAbleCnt excludes x<=1 / x>=48 / y<=1 / y>=48 even next to natural walls.
+// 1. Verify getBlockPutAbleCnt respects strictInnerBorder=true vs false.
 const walkable = new s.RoomArray();
 const visited = new s.RoomArray();
 const queMin = new s.PriorityQueue(true);
@@ -16,7 +19,6 @@ visited.init();
 uf.init();
 for (let x = 0; x < 50; x++) {
     for (let y = 0; y < 50; y++) {
-        // Make x=0/49 and y=0/49 natural walls except one exit at (0, 20)
         const isBorderWall = (x === 0 || x === 49 || y === 0 || y === 49) && !(x === 0 && y === 20);
         walkable.set(x, y, isBorderWall ? 0 : 1);
     }
@@ -28,27 +30,110 @@ for (let x = 1; x <= 48; x++) {
     }
 }
 const tarRoot = uf.find(root);
-const putAbleCacheMap = {};
-const allCacheMap = {};
-const [innerList, allList] = planner.getBlockPutAbleCnt(
-    walkable, visited, queMin, uf, tarRoot, putAbleCacheMap, allCacheMap
-);
-assert.ok(allList.length > 0, "expected non-empty manor");
-assert.ok(innerList.length > 0, "expected non-empty inner manor");
-const borderHitAll = allList.filter(p => p.x <= 1 || p.x >= 48 || p.y <= 1 || p.y >= 48);
-const borderHitInner = innerList.filter(p => p.x <= 1 || p.x >= 48 || p.y <= 1 || p.y >= 48);
-assert.equal(borderHitAll.length, 0, "allCacheMap must exclude x<=1/x>=48/y<=1/y>=48 even next to wall borders");
-assert.equal(borderHitInner.length, 0, "innerPutAbleList must exclude x<=1/x>=48/y<=1/y>=48 even next to wall borders");
+const [, safeAll] = planner.getBlockPutAbleCnt(walkable, visited, queMin, uf, tarRoot, {}, {}, true);
+assert.ok(safeAll.length > 0, "expected non-empty safe manor");
+assert.equal(safeAll.filter(p => p.x <= 1 || p.x >= 48 || p.y <= 1 || p.y >= 48).length, 0,
+    "strictInnerBorder=true must exclude x<=1/x>=48/y<=1/y>=48 even next to wall borders");
 
-// 2. Verify StationDefense records ERR_INVALID_TARGET on border rampart without blocking next tile,
-//    ignores benign already-queued site errors during force plating, and clears failure on OK.
+visited.init();
+queMin.clear();
+const [, looseAll] = planner.getBlockPutAbleCnt(walkable, visited, queMin, uf, tarRoot, {}, {}, false);
+assert.ok(looseAll.filter(p => p.x === 1 || p.x === 48 || p.y === 1 || p.y === 48).length > 0,
+    "strictInnerBorder=false must allow x=1/48,y=1/48 next to natural walls");
+
+// 2. Verify computeManor dual-mode selection rules.
+const origWithMode = planner.computeManorWithMode;
+function makePlan(ramCount, borderTiles = []) {
+    return {
+        roomName: "E51S9",
+        structMap: {
+            spawn: [[10, 10]],
+            rampart: Array.from({ length: ramCount }, (_, i) => borderTiles[i] || [5 + (i % 10), 5 + Math.floor(i / 10)]),
+            wall: [],
+            extension: [],
+        },
+    };
+}
+
+// 2a. diff === 5 -> keep safe
+planner.computeManorWithMode = (_rn, _pts, _blk, strict) => strict ? makePlan(25) : makePlan(20, [[1, 22], [1, 33]]);
+let chosen = planner.computeManor("E51S9", []);
+assert.equal(chosen.borderPlanMode, "safe");
+assert.equal(chosen.manualBorderSites.length, 0);
+
+// 2b. diff === 6 (> 5) -> choose loose and collect manualBorderSites
+planner.computeManorWithMode = (_rn, _pts, _blk, strict) => strict ? makePlan(26) : makePlan(20, [[1, 22], [1, 33]]);
+chosen = planner.computeManor("E51S9", []);
+assert.equal(chosen.borderPlanMode, "loose");
+assert.equal(chosen.borderPlanReason, "rampart_diff");
+assert.equal(chosen.borderRamDiff, 6);
+assert.deepEqual(JSON.parse(JSON.stringify(chosen.manualBorderSites)), [
+    { x: 1, y: 22, structureType: "rampart" },
+    { x: 1, y: 33, structureType: "rampart" },
+]);
+
+// 2c. safe fails -> choose loose
+planner.computeManorWithMode = (_rn, _pts, _blk, strict) => strict ? undefined : makePlan(18, [[1, 33]]);
+chosen = planner.computeManor("E51S9", []);
+assert.equal(chosen.borderPlanMode, "loose");
+assert.equal(chosen.borderPlanReason, "safe_failed");
+assert.deepEqual(JSON.parse(JSON.stringify(chosen.manualBorderSites)), [
+    { x: 1, y: 33, structureType: "rampart" },
+]);
+
+planner.computeManorWithMode = origWithMode;
+
+// 3. Flag placement & auto-cleanup helpers
+s.Game.flags = {};
+const createdFlags = [];
+const removedFlags = [];
+s.RoomPosition.prototype.createFlag = function (name, color, secondaryColor) {
+    createdFlags.push({ name, x: this.x, y: this.y, roomName: this.roomName, color, secondaryColor });
+    s.Game.flags[name] = {
+        name,
+        pos: this,
+        remove() {
+            removedFlags.push(name);
+            delete s.Game.flags[name];
+        },
+    };
+    return name;
+};
+
+autoPlanner.reportManualBorderSites("E51S9", {
+    borderPlanReason: "rampart_diff",
+    borderRamDiff: 8,
+    manualBorderSites: [{ x: 1, y: 22, structureType: "rampart" }, { x: 1, y: 33, structureType: "rampart" }],
+});
+assert.equal(createdFlags.length, 2);
+assert.equal(createdFlags[0].name, "WB_E51S9_rampart_1_22");
+assert.equal(createdFlags[0].color, s.COLOR_ORANGE);
+assert.equal(createdFlags[0].secondaryColor, s.COLOR_YELLOW);
+
+// Calling again does not duplicate existing flags
+autoPlanner.reportManualBorderSites("E51S9", {
+    borderPlanReason: "rampart_diff",
+    borderRamDiff: 8,
+    manualBorderSites: [{ x: 1, y: 22, structureType: "rampart" }],
+});
+assert.equal(createdFlags.length, 2);
+
+// 4. StationDefense records ERR_INVALID_TARGET, creates web-build flag once, and removes it once site/structure exists.
+s.Game.flags = {};
+createdFlags.length = 0;
+removedFlags.length = 0;
 s.Game.time = 5000;
 s.Game.constructionSites = { a: {}, b: {} };
 const attempts = [];
 const sitesByPos = {};
+const withHead = arr => {
+    arr.head = () => arr[0];
+    arr.filter = function (fn) { return withHead(Array.prototype.filter.call(this, fn)); };
+    return arr;
+};
 s.RoomPosition.prototype.lookFor = function (type) {
-    if (type === s.LOOK_CONSTRUCTION_SITES) return sitesByPos[this.x + "," + this.y] || [];
-    return [];
+    if (type === s.LOOK_CONSTRUCTION_SITES) return withHead((sitesByPos[this.x + "," + this.y] || []).slice());
+    return withHead([]);
 };
 s.RoomPosition.prototype.isTerrainWall = function () { return true; };
 s.RoomPosition.prototype.nearPos = function () { return []; };
@@ -85,23 +170,29 @@ assert.deepEqual(JSON.parse(JSON.stringify(room.memory.autoBuild.rampartFailure)
     y: 33,
     globalSites: 2,
 });
+assert.ok(s.Game.flags["WB_E51S9_rampart_1_33"], "must place web-build flag for blocked border rampart");
 
-// ERR_FULL must not overwrite an active ERR_INVALID_TARGET diagnostic.
-attempts.length = 0;
-s.RoomPosition.prototype.createConstructionSite = function (structType) {
-    attempts.push([this.x, this.y, structType]);
-    return s.ERR_FULL;
-};
+// Once user places rampart construction site at (1, 33), flag is auto-removed.
+sitesByPos["1,33"] = [{ structureType: "rampart" }];
+defense.update(room);
+assert.equal(s.Game.flags["WB_E51S9_rampart_1_33"], undefined, "must remove flag once site exists");
+delete sitesByPos["1,33"];
+
+// Re-place flag, then verify ERR_FULL does not overwrite ERR_INVALID_TARGET.
+defense.update(room);
+assert.ok(s.Game.flags["WB_E51S9_rampart_1_33"]);
+s.RoomPosition.prototype.createConstructionSite = function () { return s.ERR_FULL; };
 room.memory.structMap.rampart = s.Utils.encodePosArray([{ x: 2, y: 33 }]);
 defense.update(room);
 assert.equal(room.memory.autoBuild.rampartFailure.code, s.ERR_INVALID_TARGET);
 assert.equal(room.memory.autoBuild.rampartFailure.x, 1);
 
-// OK on the previously failed tile clears rampartFailure.
+// OK on previously failed tile clears rampartFailure and removes flag.
 room.memory.structMap.rampart = s.Utils.encodePosArray([{ x: 1, y: 33 }]);
 s.RoomPosition.prototype.createConstructionSite = function () { return s.OK; };
 defense.update(room);
 assert.equal(room.memory.autoBuild.rampartFailure, undefined);
+assert.equal(s.Game.flags["WB_E51S9_rampart_1_33"], undefined);
 
 // Force plating on a tile that already has a rampart construction site must not record failure.
 room.memory.structMap.rampart = "";
@@ -112,4 +203,21 @@ s.RoomPosition.prototype.createConstructionSite = function () { return s.ERR_INV
 defense.update(room);
 assert.equal(room.memory.autoBuild.rampartFailure, undefined);
 
-console.log("PASS border planner exclusion and rampart failure diagnostics");
+// 5. ManagerAutoPlanner.tryCreateCons places & cleans up border flag for extension ERR_INVALID_TARGET.
+s.Game.flags = {};
+s.RoomPosition.prototype.createConstructionSite = function () { return s.ERR_INVALID_TARGET; };
+s.Game.rooms = {
+    E51S9: {
+        name: "E51S9",
+        constructionSite: [],
+        memory: {},
+    },
+};
+const extPos = new s.RoomPosition(1, 27, "E51S9");
+autoPlanner.tryCreateCons(extPos, s.STRUCTURE_EXTENSION);
+assert.ok(s.Game.flags["WB_E51S9_extension_1_27"], "must place flag for blocked border extension");
+sitesByPos["1,27"] = [{ structureType: s.STRUCTURE_EXTENSION }];
+autoPlanner.tryCreateCons(extPos, s.STRUCTURE_EXTENSION);
+assert.equal(s.Game.flags["WB_E51S9_extension_1_27"], undefined, "must remove extension flag once site exists");
+
+console.log("PASS border planner dual-mode comparison, web-build flags, and rampart diagnostics");

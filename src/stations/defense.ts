@@ -6,6 +6,8 @@
  * 塔的集火/维修在 station_tower；战斗队伍在 war_* / team*。
  */
 
+import { isBorderBand, syncWebBuildFlag } from "../managers/planner";
+
 // Opt-in on the local shard. Geometry comes from the room plan, never
 // from a room name. Flag removal takes effect on the next tick.
 function specialDefense(room: any): any {
@@ -1277,17 +1279,32 @@ const pro: any = {
             } else {
                 existing = pos.lookFor(LOOK_STRUCTURES).filter((e: any) => e.structureType === structType).head();
             }
+            if (existing) {
+                if (isBorderBand(pos.x, pos.y)) syncWebBuildFlag(room.name, pos.x, pos.y, structType, false);
+                return existing;
+            }
             if (!existing && (force || !hasConSite) && !created) {
                 const code = pos.createConstructionSite(structType as BuildableStructureConstant);
                 if (OK === code) {
                     created = true;
+                    if (isBorderBand(pos.x, pos.y)) syncWebBuildFlag(room.name, pos.x, pos.y, structType, false);
                     const failure = room.memory.autoBuild?.rampartFailure;
                     if (failure && failure.x === pos.x && failure.y === pos.y && failure.structType === structType) {
                         delete room.memory.autoBuild.rampartFailure;
                     }
                 } else {
-                    const alreadyQueued = force
+                    const onBorder = isBorderBand(pos.x, pos.y);
+                    const alreadyQueued = (force || onBorder)
                         && pos.lookFor(LOOK_CONSTRUCTION_SITES).some((s: any) => s.structureType === structType);
+                    if (onBorder) {
+                        if (alreadyQueued) {
+                            syncWebBuildFlag(room.name, pos.x, pos.y, structType, false);
+                        } else if (code === ERR_INVALID_TARGET
+                            && syncWebBuildFlag(room.name, pos.x, pos.y, structType, true)) {
+                            Logger.warning("Defense",
+                                `${room.name} (${pos.x},${pos.y}) ${structType} 位于边界两格被 runtime 拦截(-7)，已插旗，请在网页端手动建造`);
+                        }
+                    }
                     const prev = room.memory.autoBuild?.rampartFailure;
                     const keepPrev = prev && prev.code === ERR_INVALID_TARGET && code === ERR_FULL;
                     if (!alreadyQueued && !keepPrev) {
@@ -1303,7 +1320,6 @@ const pro: any = {
                     }
                 }
             }
-            if (existing) return existing;
             return undefined;
         }
 

@@ -13,6 +13,7 @@
  */
 import { RoomArray } from "../core/roomArray";
 import { PriorityQueue } from "../core/priorityQueue";
+import { isBorderBand, syncWebBuildFlag } from "./planner";
 
 /** “保存蓝图”触发旗标名。 */
 const SAVE_BLUEPRINT_FLAG = "saveBlueprint";
@@ -309,13 +310,22 @@ const managerAutoPlanner = {
             || (struct === STRUCTURE_ROAD && roomAny._recoveryRoadPlacement)) {
             const head = pos.lookFor(LOOK_STRUCTURES).filter((e: any) => e.structureType === struct).head();
             const site = pos.lookFor(LOOK_CONSTRUCTION_SITES).filter((e: any) => e.structureType === struct).head();
+            if ((head || site) && isBorderBand(pos.x, pos.y)) {
+                syncWebBuildFlag(room.name, pos.x, pos.y, struct, false);
+            }
             if (!head && !site) {
                 const code = pos.createConstructionSite(struct as BuildableStructureConstant);
                 if (code === OK) {
+                    if (isBorderBand(pos.x, pos.y)) syncWebBuildFlag(room.name, pos.x, pos.y, struct, false);
                     roomAny._construct_builed = (roomAny._construct_builed || 0) + 1;
                     roomAny._constructIntents = roomAny._constructIntents || {};
                     roomAny._constructIntents[intentKey] = true;
                     return true;
+                }
+                if (code === ERR_INVALID_TARGET && isBorderBand(pos.x, pos.y)
+                    && syncWebBuildFlag(room.name, pos.x, pos.y, struct, true)) {
+                    Logger.warning("Planner",
+                        `${room.name} (${pos.x},${pos.y}) ${struct} 位于边界两格被 runtime 拦截(-7)，已插旗，请在网页端手动建造`);
                 }
                 // Construction failures were previously silent, which made a
                 // global site cap indistinguishable from a broken blueprint.
@@ -991,6 +1001,21 @@ const managerAutoPlanner = {
         return roomArray;
     },
 
+    /** 选用 loose 边界规划时，为所有 x<=1/x>=48/y<=1/y>=48 格插旗并告警。 */
+    reportManualBorderSites(roomName: string, roomStructsData: any): void {
+        const sites = roomStructsData?.manualBorderSites;
+        if (!Array.isArray(sites) || !sites.length) return;
+        for (const site of sites) {
+            syncWebBuildFlag(roomName, site.x, site.y, site.structureType, true);
+        }
+        const reason = roomStructsData.borderPlanReason === "rampart_diff"
+            ? `避开边界比旧规划多 ${roomStructsData.borderRamDiff} 个 rampart(>5)`
+            : "避开边界两格后无法完成有效规划";
+        const preview = sites.slice(0, 10).map((s: any) => `${s.structureType}@(${s.x},${s.y})`).join(", ");
+        Logger.warning("Planner",
+            `${roomName} ${reason}，已保留边界规划并在 ${sites.length} 处插旗，请在网页端手动建立对应工地: ${preview}${sites.length > 10 ? " ..." : ""}`);
+    },
+
     /** autoBlueprint 旗子：为旗子所在房间计算并保存蓝图。 */
     computeAnyRoom(): void {
         const p = Game.flags.autoBlueprint;
@@ -1004,6 +1029,7 @@ const managerAutoPlanner = {
         if (pa && pc && pm) {
             const roomStructsData = ManagerPlanner.computeManor(p.pos.roomName, [pc, pm, pa, pb], blocked);
             if (roomStructsData) {
+                managerAutoPlanner.reportManualBorderSites(roomStructsData.roomName, roomStructsData);
                 Memory.rooms[roomStructsData.roomName] = Memory.rooms[roomStructsData.roomName] || {};
                 _.keys(roomStructsData.structMap).forEach((e: string) => {
                     roomStructsData.structMap[e] = Utils.encodePosArray(roomStructsData.structMap[e].map((t: any) => ({ x: t[0], y: t[1] })));
@@ -1036,6 +1062,7 @@ const managerAutoPlanner = {
             Number.isInteger(x) && Number.isInteger(y) && x > 0 && x < 49 && y > 0 && y < 49)) {
             return { ok: false, reason: "missing_spawn_slot" };
         }
+        managerAutoPlanner.reportManualBorderSites(name, roomStructsData);
         _.keys(roomStructsData.structMap).forEach((e: string) => {
             roomStructsData.structMap[e] = Utils.encodePosArray(roomStructsData.structMap[e].map((t: any) => ({ x: t[0], y: t[1] })));
         });

@@ -15,8 +15,75 @@ import { UnionFind } from "../core/algorithm";
 /** 内部布局最小面积：实测 140 是基本最低配置。 */
 global.minPlaneCnt = 140;
 
+/** 避开边界两格后多出的 rampart 超过该阈值时，保留旧边界规划并插旗提示网页端补建。 */
+const RAM_BORDER_DIFF_THRESHOLD = 5;
+
 /** 手动指定 storage 位置的旗帜名（放旗后规划器会按它落位）。 */
 const STORAGE_POS_FLAG = "storagePos";
+
+/** 是否处于官服 runtime 可能返回 ERR_INVALID_TARGET 的边界两格环带。 */
+export function isBorderBand(x: number, y: number): boolean {
+    return x <= 1 || x >= 48 || y <= 1 || y >= 48;
+}
+
+/** 生成网页端手动建工地提示旗帜名。 */
+export function webBuildFlagName(roomName: string, structureType: string, x: number, y: number): string {
+    return `WB_${roomName}_${structureType}_${x}_${y}`;
+}
+
+/**
+ * 同步网页端手动建造提示旗帜：
+ * - needed=true：若尚未插旗则在目标格插橙黄旗，新建返回 true（便于单次告警不刷屏）；
+ * - needed=false：若已存在提示旗帜则自动移除。
+ */
+export function syncWebBuildFlag(
+    roomName: string,
+    x: number,
+    y: number,
+    structureType: string,
+    needed: boolean,
+): boolean {
+    const name = webBuildFlagName(roomName, structureType, x, y);
+    const existing = Game.flags?.[name];
+    if (!needed) {
+        if (existing && typeof existing.remove === "function") {
+            existing.remove();
+            return true;
+        }
+        return false;
+    }
+    if (existing || typeof RoomPosition !== "function") return false;
+    const pos = new RoomPosition(x, y, roomName);
+    if (typeof pos.createFlag !== "function") return false;
+    return pos.createFlag(name, COLOR_ORANGE, COLOR_YELLOW) === name;
+}
+
+function collectManualBorderSites(structMap: any): { x: number; y: number; structureType: string }[] {
+    const seen = new Set<string>();
+    const out: { x: number; y: number; structureType: string }[] = [];
+    for (const structureType of Object.keys(structMap || {})) {
+        const list = structMap[structureType];
+        if (!Array.isArray(list)) continue;
+        for (const pt of list) {
+            const x = Array.isArray(pt) ? pt[0] : pt?.x;
+            const y = Array.isArray(pt) ? pt[1] : pt?.y;
+            if (!Number.isInteger(x) || !Number.isInteger(y) || !isBorderBand(x, y)) continue;
+            const key = `${structureType}:${x},${y}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            out.push({ x, y, structureType });
+        }
+    }
+    return out;
+}
+
+function rampartCount(plan: any): number {
+    return (plan?.structMap?.rampart?.length || 0) + (plan?.structMap?.wall?.length || 0);
+}
+
+function isValidPlan(plan: any): boolean {
+    return !!plan?.structMap?.[STRUCTURE_SPAWN]?.length;
+}
 
 /** 洪水填充的访问标记（50×50）。 */
 let visited: RoomArray | null = new RoomArray();
@@ -104,7 +171,8 @@ const managerPlanner = {
      * @param AllCacheMap 区块 -> 全部可放置列表
      */
     getBlockPutAbleCnt(roomWalkable: any, visited: any, queMin: any, unionFind: any,
-        tarRoot: number, putAbleCacheMap: { [root: number]: any[] }, AllCacheMap: { [root: number]: any[] }): [any[], any[]] {
+        tarRoot: number, putAbleCacheMap: { [root: number]: any[] }, AllCacheMap: { [root: number]: any[] },
+        strictInnerBorder = true): [any[], any[]] {
         if (putAbleCacheMap[tarRoot]) return [putAbleCacheMap[tarRoot], AllCacheMap[tarRoot]];
         const roomManor = routeDistance as any;
         roomManor.init();
@@ -142,11 +210,14 @@ const managerPlanner = {
         };
         roomManor.forEach((x: number, y: number, val: number) => { dfsMoreManor(x, y, val); });
 
-        // 贴着边界的格子不能放建筑或墙：除出口旁外，自然墙边界相邻的 x=1/48、y=1/48
-        // 在官服 runtime 的 Room.createConstructionSite 中也会返回 ERR_INVALID_TARGET(-7)。
-        roomWalkable.forBorder((x: number, y: number) => {
-            roomManor.forNear((x1: number, y1: number) => { roomManor.set(x1, y1, 0); }, x, y);
-            roomManor.set(x, y, 0);
+        // strictInnerBorder=true：无论出口还是自然墙边界，全部清空 x<=1/x>=48/y<=1/y>=48 的 roomManor，
+        // 避免官服 runtime Room.createConstructionSite 返回 ERR_INVALID_TARGET(-7)；
+        // false：仅清空出口周围，用于对比墙体数量或兜底无解地形。
+        roomWalkable.forBorder((x: number, y: number, val: number) => {
+            if (strictInnerBorder || val) {
+                roomManor.forNear((x1: number, y1: number) => { roomManor.set(x1, y1, 0); }, x, y);
+                roomManor.set(x, y, 0);
+            }
         });
 
         const innerPutAbleList: any[] = [];
@@ -195,7 +266,7 @@ const managerPlanner = {
      *
      * @returns [unionFind, sizeMap, roomWalkable, nearWall, putAbleCacheMap, allCacheMap]
      */
-    computeBlock(roomName: string, blocked?: any): any[] {
+    computeBlock(roomName: string, blocked?: any, strictInnerBorder = true): any[] {
         const walkable: any = roomWalkable;
         const visitedA: any = visited;
         const nearWallA: any = nearWall;
@@ -241,11 +312,13 @@ const managerPlanner = {
 
         const roomPutAble: any = routeDistanceA;
         roomPutAble.initRoomTerrainWalkAble(roomName);
-        walkable.forBorder((x: number, y: number) => {
-            walkable.forNear((x1: number, y1: number, val1: number) => {
-                if (val1) roomPutAble.set(x1, y1, 0);
-            }, x, y);
-            roomPutAble.set(x, y, 0);
+        walkable.forBorder((x: number, y: number, val: number) => {
+            if (strictInnerBorder || val) {
+                walkable.forNear((x1: number, y1: number, val1: number) => {
+                    if (val1) roomPutAble.set(x1, y1, 0);
+                }, x, y);
+                roomPutAble.set(x, y, 0);
+            }
         });
 
         // 计算 controller/mineral/source 附近可以放 container/link 的格子
@@ -448,10 +521,10 @@ const managerPlanner = {
             let targetBlockPutAbleCnt = 0;
             let ndkBlockPutAbleCnt = 0;
             if (minSize > minPlaneCnt) {
-                targetBlockPutAbleCnt = (managerPlanner.getBlockPutAbleCnt(walkable, visitedA, queMin2A, unionFindA, targetPos, putAbleCacheMap, allCacheMap) as any)[0].length;
+                targetBlockPutAbleCnt = (managerPlanner.getBlockPutAbleCnt(walkable, visitedA, queMin2A, unionFindA, targetPos, putAbleCacheMap, allCacheMap, strictInnerBorder) as any)[0].length;
             }
             if (nd.k > minPlaneCnt) {
-                ndkBlockPutAbleCnt = (managerPlanner.getBlockPutAbleCnt(walkable, visitedA, queMin2A, unionFindA, nd.v, putAbleCacheMap, allCacheMap) as any)[0].length;
+                ndkBlockPutAbleCnt = (managerPlanner.getBlockPutAbleCnt(walkable, visitedA, queMin2A, unionFindA, nd.v, putAbleCacheMap, allCacheMap, strictInnerBorder) as any)[0].length;
             }
 
             // 合并：两个块都还不够放核心建筑时合并，直到够大
@@ -491,12 +564,40 @@ const managerPlanner = {
      * @param blocked 可选屏蔽位（如已有建筑）
      * @returns { roomName, structMap }
      */
+    /**
+     * 对比“避开边界两格（safe）”与“仅避开出口（loose）”两种规划：
+     * - safe 规划失败（无有效布局/无 spawn）或比 loose 多出超过 5 个 rampart 时，
+     *   选用 loose 规划并在需要网页端手动建造的边界格清单中标注出来；
+     * - 否则优先选用全自动可建的 safe 规划。
+     */
     computeManor(roomName: string, points: any[], blocked?: any): any {
+        const safePlan = managerPlanner.computeManorWithMode(roomName, points, blocked, true);
+        const loosePlan = managerPlanner.computeManorWithMode(roomName, points, blocked, false);
+        const safeOk = isValidPlan(safePlan);
+        const looseOk = isValidPlan(loosePlan);
+        if (!safeOk && !looseOk) return undefined;
+        const safeRam = rampartCount(safePlan);
+        const looseRam = rampartCount(loosePlan);
+        const useLoose = looseOk && (!safeOk || (safeRam - looseRam) > RAM_BORDER_DIFF_THRESHOLD);
+        if (!useLoose) {
+            safePlan.borderPlanMode = "safe";
+            safePlan.manualBorderSites = [];
+            return safePlan;
+        }
+        loosePlan.borderPlanMode = "loose";
+        loosePlan.manualBorderSites = collectManualBorderSites(loosePlan.structMap);
+        loosePlan.borderPlanReason = safeOk ? "rampart_diff" : "safe_failed";
+        if (safeOk) loosePlan.borderRamDiff = safeRam - looseRam;
+        return loosePlan;
+    },
+
+    /** 按指定边界策略计算单次整房布局。 */
+    computeManorWithMode(roomName: string, points: any[], blocked?: any, strictInnerBorder = true): any {
         managerPlanner.init();
         for (const p of points) {
             if (p.pos && p.pos.roomName === roomName) objects.push(p.pos);
         }
-        const blockArray = managerPlanner.computeBlock(roomName, blocked) as any[];
+        const blockArray = managerPlanner.computeBlock(roomName, blocked, strictInnerBorder) as any[];
         const unionFindA: any = blockArray[0];
         const sizeMap: any = blockArray[1];
         const walkable: any = blockArray[2];
@@ -524,7 +625,7 @@ const managerPlanner = {
         // 选中心区块：可放面积够大、墙最少、内部空间足够开阔
         _.keys(sizeMap).forEach((pos: string) => {
             const key = Number(pos);
-            managerPlanner.getBlockPutAbleCnt(walkable, visitedA, queMinA, unionFindA, key, putAbleCacheMap, allCacheMap);
+            managerPlanner.getBlockPutAbleCnt(walkable, visitedA, queMinA, unionFindA, key, putAbleCacheMap, allCacheMap, strictInnerBorder);
             const currentPutAbleList = putAbleCacheMap[key];
             const allList = allCacheMap[key];
             if (currentPutAbleList.length < minPlaneCnt) return;
@@ -690,9 +791,11 @@ const managerPlanner = {
         structMap.road.forEach((e: any) => roomStructs.set(e[0], e[1], 1));
 
         // 权值模型：中心格权重 12（spawn 位），斜向 1（road），正交 8（extension），供 BFS 求距离
+        const minCoord = strictInnerBorder ? 2 : 0;
+        const maxCoord = strictInnerBorder ? 47 : 49;
         const setModel = function (xx: number, yy: number): void {
             const checkAble = (x: number, y: number): boolean =>
-                (x >= 2 && y >= 2 && x <= 47 && y <= 47) && roomManor.get(x, y) > 0 && !roomStructs.get(x, y);
+                (x >= minCoord && y >= minCoord && x <= maxCoord && y <= maxCoord) && roomManor.get(x, y) > 0 && !roomStructs.get(x, y);
             for (let i = -1; i <= 1; i++) {
                 for (let j = -1; j <= 1; j++) {
                     const x = xx + i + j;
