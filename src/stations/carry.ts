@@ -10,10 +10,7 @@
 global.STORE_IN = 0;
 global.STORE_CACHE = 1;
 global.STORE_OUT = 2; // 只存储能量
-// shard3 节能：低于该 CPU bucket 时暂停 power 烧制（每次 processPower
-// 对 powerSpawn 是一次结构 intent，且同 tick 还会被两条路径重复调用）。
-const POWER_BURN_MIN_BUCKET = 6000;
-
+const BURN_POWER_KEEP = 3000;
 /** 登记掉落物拾取占用。 */
 Creep.prototype.registerStationCarryDrop = function (this: any): void {
     const room = Game.rooms[this.memory.roomName];
@@ -48,17 +45,133 @@ const pro = {
             return !!gameAny._opPowerRoomMap.map[room.name];
         }
         const map: { [name: string]: boolean } = {};
+        const lvls: { [name: string]: number } = {};
         const powerId = typeof PWR_OPERATE_POWER !== "undefined" ? PWR_OPERATE_POWER : 16;
         for (const key in Game.powerCreeps) {
             const pc: any = Game.powerCreeps[key];
             if (!pc || !pc.ticksToLive || !pc.powers || !pc.powers[powerId]) continue;
+            const lv = pc.powers[powerId].level || 1;
             const here: string | undefined = pc.room?.name || pc.pos?.roomName;
-            if (here) map[here] = true;
+            if (here) { map[here] = true; lvls[here] = lv; }
             const home: string | undefined = pc.memory?.roomName;
-            if (home) map[home] = true;
+            if (home) { map[home] = true; lvls[home] = lv; }
         }
-        gameAny._opPowerRoomMap = { tick: Game.time, map };
+        gameAny._opPowerRoomMap = { tick: Game.time, map, levels: lvls };
         return !!map[room.name];
+    },
+
+    /** 集中烧周期规格：perCall = 1 + OP_POWER 等级，一周期 power = perCall * duration。 */
+    opPowerCycle(room: any): { level: number; perCall: number; duration: number; powerNeed: number; energyNeed: number } {
+        const powerId = typeof PWR_OPERATE_POWER !== "undefined" ? PWR_OPERATE_POWER : 16;
+        const s: any = room.powerSpawn;
+        const fx = s && s.effects ? s.effects.find((e: any) => e.power === powerId) : undefined;
+        let level = fx ? (fx.level || 1) : 0;
+        if (!level) {
+            pro.hasOpPowerPc(room);
+            const gameAny = Game as any;
+            const lvls = gameAny._opPowerRoomMap?.levels || {};
+            level = lvls[room.name] || 1;
+        }
+        const duration = (typeof POWER_INFO !== "undefined" && POWER_INFO[powerId]?.duration) || 1000;
+        const perCall = 1 + level;
+        const powerNeed = perCall * duration;
+        const ratio = typeof POWER_SPAWN_ENERGY_RATIO !== "undefined" ? POWER_SPAWN_ENERGY_RATIO : 50;
+        return { level, perCall, duration, powerNeed, energyNeed: powerNeed * ratio };
+    },
+
+    /** 当前所有集中烧目标房（有 OpPower PC 的自有带 powerSpawn/storage/terminal 的房）。 */
+    burnTargetRooms(): any[] {
+        const gameAny = Game as any;
+        if (gameAny._burnTargetRooms && gameAny._burnTargetRooms.tick === Game.time) return gameAny._burnTargetRooms.list;
+        const list: any[] = [];
+        for (const name in Game.rooms) {
+            const r: any = Game.rooms[name];
+            if (r && r.my && r.powerSpawn && r.storage && r.terminal && pro.hasOpPowerPc(r)) list.push(r);
+        }
+        gameAny._burnTargetRooms = { tick: Game.time, list };
+        return list;
+    },
+
+    /** 跨房发料运费预算：复用 StrategyResourceBalance.freightBudget，缺失时保守夹能量。 */
+    burnFreightBudget(fromRoom: any, toRoomName: string, resType: string, amount: number): number {
+        const rb: any = global.StrategyResourceBalance;
+        if (rb && typeof rb.freightBudget === "function") return rb.freightBudget(fromRoom, toRoomName, resType, amount);
+        const e = fromRoom.terminal.store[RESOURCE_ENERGY] || 0;
+        if (e < 5000) return 0;
+        return Math.max(0, Math.min(amount, Math.floor((e - 3000) / (resType === RESOURCE_ENERGY ? 1.5 : 0.6))));
+    },
+
+    /**
+     * 其余房间把富余 power 和能量转运给集中烧房（有 OpPower PC 的房间）：
+     * 集中烧房 power > 本周期需求（cycle.powerNeed）时不转运 power；能量够本周期需求+底线时不转运能量。
+     */
+    supplyBurnRooms(room: any, cycle: { powerNeed: number; energyNeed: number }): void {
+        if (!room.terminal || !room.storage) return;
+        const targets = pro.burnTargetRooms().filter((t: any) => t.name !== room.name);
+        const isSelfTarget = pro.hasOpPowerPc(room);
+        const hash = typeof room.hashCode === "function" ? room.hashCode() : (parseInt(String(room.name).replace(/\D/g, ""), 10) || 0);
+        if ((Game.time + hash) % 10 !== 0) return;
+        if (isSelfTarget || !targets.length || room.terminal.cooldown > 0 || room.terminal._send) return;
+        if (typeof room.terminal.isActive === "function" && !room.terminal.isActive()) return;
+
+        targets.sort((a: any, b: any) => Game.map.getRoomLinearDistance(a.name, room.name) - Game.map.getRoomLinearDistance(b.name, room.name));
+        const target = targets.find((t: any) => {
+            if (t.terminal.store.getFreeCapacity() < 20000) return false;
+            if (typeof Utils !== "undefined" && Utils.terminalLinked && !Utils.terminalLinked(room.name, t.name)) return false;
+            return true;
+        });
+        if (!target) return;
+
+        // 1) power：只有目标房 power <= 一个周期需求量时才转运缺口
+        const targetPower = pro.roomMassStoreCnt(target, RESOURCE_POWER);
+        if (targetPower <= cycle.powerNeed) {
+            const gap = Math.min(20000, Math.ceil(cycle.powerNeed - targetPower));
+            const totalPower = pro.roomMassStoreCnt(room, RESOURCE_POWER);
+            const spare = totalPower - BURN_POWER_KEEP;
+            const termP = room.terminal.store[RESOURCE_POWER] || 0;
+            if (spare > 0 && termP < Math.min(gap, 2000)) {
+                const freeTerm = room.terminal.store.getFreeCapacity();
+                const needInTerm = Math.min(spare, gap, freeTerm);
+                if (needInTerm >= 100 && !room._burnFeedCarry && typeof room.creeps === "function") {
+                    const carrier = room.creeps("carrier").filter((c: any) => c && c.isFree?.() && c.storeEmpty?.() && c.ticksToLive > 40)[0];
+                    const cap = carrier ? Math.floor(Math.min(2000, needInTerm, carrier.store.getCapacity() || 2000)) : 0;
+                    if (carrier && cap >= 100) {
+                        carrier.addTask([
+                            UtilsTask.task(room.terminal, "fillRes", undefined, { resType: RESOURCE_POWER, resCount: cap }),
+                            UtilsTask.task(room.storage, "carryRes", undefined, { resType: RESOURCE_POWER, resCount: cap }),
+                        ]);
+                        room._burnFeedCarry = true;
+                    }
+                }
+            }
+            let amount = Math.floor(Math.min(gap, spare, termP, target.terminal.store.getFreeCapacity()));
+            amount = pro.burnFreightBudget(room, target.name, RESOURCE_POWER, amount);
+            if (amount >= 100) {
+                if (room.terminal.send(RESOURCE_POWER, amount, target.name) === OK) {
+                    room.terminal._send = true;
+                    return;
+                }
+            }
+        }
+
+        // 2) energy：集中烧房 storage 能量不够本周期需求+底线时才转本房富余能量
+        const ms = Memory.marketSettings || {};
+        const floorE = Number(ms.powerSpawnEnergy) > 0 ? Number(ms.powerSpawnEnergy) : 100000;
+        const targetE = target.storage ? (target.storage.store[RESOURCE_ENERGY] || 0) : 0;
+        const needE = cycle.energyNeed + floorE;
+        const surplusLine = Number(ms.powerSpawnOpenEnergy) > 0 ? Number(ms.powerSpawnOpenEnergy) : 150000;
+        const myStorageE = room.storage.store[RESOURCE_ENERGY] || 0;
+        if (targetE < needE && myStorageE > surplusLine) {
+            const spareE = myStorageE - surplusLine;
+            const termE = room.terminal.store[RESOURCE_ENERGY] || 0;
+            const amount0 = Math.floor(Math.min(needE - targetE, spareE, termE - 5000, target.terminal.store.getFreeCapacity(), 30000));
+            const amount = pro.burnFreightBudget(room, target.name, RESOURCE_ENERGY, amount0);
+            if (amount >= 100 && amount < Math.floor(termE)) {
+                if (room.terminal.send(RESOURCE_ENERGY, amount, target.name) === OK) {
+                    room.terminal._send = true;
+                }
+            }
+        }
     },
 
     /** 生成从 storage/terminal 取 resCount 的搬运任务（按需拆分）。 */
@@ -250,88 +363,55 @@ const pro = {
     },
 
     /**
-     * 集中烧 power：`powerSpawn.processPower()`。
-     *
-     * 集中烧目标房 = 有 OpPower（PWR_OPERATE_POWER）PC 的房间（不再写死固定试点房 W32N56）。
-     * 能量充足才烧，攒一批烧一批（滞回），不能见 power 就烧。
-     * 旋钮（Memory.marketSettings，改完立刻生效）：
-     *   powerSpawnHigh    开烧门槛（默认 500 power）
-     *   powerSpawnLow     停烧水位（默认 100 power）
-     *   powerSpawnEnergy  本房能量下限（默认 100000）
-     *   powerBurning      运行时状态（代码自己写，别手改）
+     * 集中烧任务（以 OP_POWER 周期为单位）：
+     * - 派新任务：集中烧房（有 OpPower PC）在 bucket > 6000 且 power/能量够本周期时建立 burnTask；
+     * - 周期内烧制：OP_POWER 窗口存在期间，哪怕 bucket < 6000 只要 bucket > 2000 且 power/能量够
+     *   就每 tick 连续 processPower，不因低桶停任务；bucket <= 2000 只暂停当 tick 保留任务；
+     * - 窗口外不慢烧，周期结束清理 burnTask。其余房由 supplyBurnRooms 按缺口转运 power/能量。
      */
     tryProcessPower(room: any): void {
         if (global.StationDefense?.conserving?.(room)) return;
-        const ms = Memory.marketSettings || (Memory.marketSettings = {});
-        const s = room.powerSpawn;
+        const s: any = room.powerSpawn;
         if (!s || !s.store) return;
-        if (Game.shard?.name === "shard3") {
-            if (typeof MIN_CPU !== "undefined" && MIN_CPU) return;
-            const bucket = Game.cpu && typeof Game.cpu.bucket === "number" ? Game.cpu.bucket : 10000;
-            if (bucket < POWER_BURN_MIN_BUCKET) {
-                if (!s.effects || !s.effects.some((e: any) => e.power === PWR_OPERATE_POWER)) {
-                    ms.powerBurning = false;
-                    ms.powerBurnCredit = 0;
-                }
-                return;
-            }
-        }
-        const low = Number(ms.powerSpawnLow) >= 0 ? Number(ms.powerSpawnLow) : 100;
-        const floor = Number(ms.powerSpawnEnergy) > 0 ? Number(ms.powerSpawnEnergy) : 100000;
-        const power = pro.roomMassStoreCnt(room, RESOURCE_POWER);
-        // 能量口径 = **storage 单口径**（2026-11-07，0.78.214）：terminal 是市场储备、
-        // 不给可选消耗背书。旧的质量口径（storage+terminal）在市场房 terminal 堆货时
-        // 会把 storage 见底的房也算成「可烧」。
-        const energy = room.storage ? (room.storage.store[RESOURCE_ENERGY] || 0) : 0;
-        const isTarget = pro.hasOpPowerPc(room);
-        // 没有 OPERATE_POWER 效果的房间：正常烧（一次 1 power + 50 能量）。
-        // 只受本房 power/能量下限约束；可用 powerSpawnOtherRooms=false 关掉。
-        const fx0 = s.effects && s.effects.find((e: any) => e.power === PWR_OPERATE_POWER);
-        if (!fx0) {
-            // ★ 2026-11-11（0.78.238）：**没有效果窗口就不许留着窗口状态**。
-            // powerBurning / powerBurnCredit 只在 fx 分支里写，效果一过期就从这个
-            // return 溜走 ⇒ Memory 里长期挂着上一次窗口的残值。
-            // 后果：补料闸吃这个 true 永远走「30k 就灌料」；下个窗口 credit 已够
-            // ~32 发满速 ⇒ 配速在最需要时失效。改法只清状态，阈值/节奏一律不动。
-            ms.powerBurning = false;
-            ms.powerBurnCredit = 0;
-            if (!isTarget && ms.powerSpawnOtherRooms === false) return;
-            if (power <= low) return;
-            // 非试点房开闸线 = 停烧线 + 5 万恢复带（滞回，与 strategy_highLevel 的
-            // POWER_SPAWN_ENERGY_OPEN 同源同旋钮 powerSpawnOpenEnergy）。
-            if (isTarget) {
-                if (energy < floor) return;
-            } else {
-                const open = Number(ms.powerSpawnOpenEnergy) > 0 ? Number(ms.powerSpawnOpenEnergy) : floor + 50000;
-                if (energy < open) return;
-            }
-            if ((room as any)._powerProcessedTick === Game.time) return;
-            (room as any)._powerProcessedTick = Game.time;
-            s.processPower();
-            return;
-        }
-        // 烧制窗口 = OPERATE_POWER 生效期间：一次 processPower = 1+level 个 power。
-        const fx = fx0;
-        if (power <= low || energy <= floor) {
-            ms.powerBurning = false;
-            ms.powerBurnCredit = 0;
-            return;
-        }
-        ms.powerBurning = true;
+        const cycle = pro.opPowerCycle(room);
+        pro.supplyBurnRooms(room, cycle);
 
-        // ★ 配速（用户 2026-10-21：剩下的部分不要作废，尽可能烧完整一个周期）：
-        // 若剩余能量不足以把效果按满速烧完，就按「剩余能量 / 剩余 tick」摊薄 ——
-        // 隔几个 tick 烧一次，把整段效果期均匀用掉。
+        const ms: any = Memory.marketSettings || (Memory.marketSettings = {});
+        const rm: any = room.memory || (room.memory = {});
+        const floor = Number(ms.powerSpawnEnergy) > 0 ? Number(ms.powerSpawnEnergy) : 100000;
+        const powerId = typeof PWR_OPERATE_POWER !== "undefined" ? PWR_OPERATE_POWER : 16;
+        const fx = s.effects ? s.effects.find((e: any) => e.power === powerId) : undefined;
+        const bucket = Game.cpu && typeof Game.cpu.bucket === "number" ? Game.cpu.bucket : 10000;
+
+        if (!fx) {
+            if (rm.burnTask && Game.time > rm.burnTask.end) delete rm.burnTask;
+            ms.powerBurning = false;
+            ms.powerBurnCredit = 0;
+            const hasOp = pro.hasOpPowerPc(room);
+            if (!hasOp || rm.burnTask) return;
+            const storageE = room.storage ? (room.storage.store[RESOURCE_ENERGY] || 0) : 0;
+            const power = pro.roomMassStoreCnt(room, RESOURCE_POWER);
+            // 派新任务闸：bucket > 6000 且 power/能量够本周期
+            if (bucket > 6000 && power >= cycle.powerNeed && storageE >= floor + cycle.energyNeed) {
+                rm.burnTask = { start: Game.time, end: Game.time + cycle.duration, powerNeed: cycle.powerNeed };
+            }
+            return;
+        }
+
+        // 周期进行中：任务周期跟随 OP_POWER 窗口
+        rm.burnTask = { start: rm.burnTask?.start ?? Game.time, end: Game.time + Math.max(0, fx.ticksRemaining || 0), powerNeed: cycle.powerNeed };
+        ms.powerBurning = true;
+        ms.powerBurnCredit = 0;
+        // 持续烧制闸：只看 bucket > 2000（周期内低于 6000 也不停），低于/等于 2000 暂停当 tick 但保留任务
+        if (bucket <= 2000) return;
         const perCall = 1 + (fx.level || 0);
-        const need = perCall * 50;
-        const remain = Math.max(1, fx.ticksRemaining || 1);
-        const budgetPerTick = Math.max(0, energy - floor) / remain;
-        ms.powerBurnCredit = (ms.powerBurnCredit || 0) + budgetPerTick;
-        if (ms.powerBurnCredit < need) return;
+        const ratio = typeof POWER_SPAWN_ENERGY_RATIO !== "undefined" ? POWER_SPAWN_ENERGY_RATIO : 50;
+        const energy = room.storage ? (room.storage.store[RESOURCE_ENERGY] || 0) : 0;
+        const power = pro.roomMassStoreCnt(room, RESOURCE_POWER);
+        if (energy < floor || power < perCall) return;
+        if ((s.store[RESOURCE_POWER] || 0) < perCall || (s.store[RESOURCE_ENERGY] || 0) < perCall * ratio) return;
         if ((room as any)._powerProcessedTick === Game.time) return;
         (room as any)._powerProcessedTick = Game.time;
-        ms.powerBurnCredit -= need;
-        // powerSpawn 自己的 store 里必须有 ≥50 能量 + ≥1 power；不够时返回 ERR。
         s.processPower();
     },
 
@@ -352,7 +432,8 @@ const pro = {
         const burnRoom = pro.hasOpPowerPc(room) || hasFx;
         const highC = Number(msC.powerSpawnHigh) > 0 ? Number(msC.powerSpawnHigh) : 500;
         const floorC = Number(msC.powerSpawnEnergy) > 0 ? Number(msC.powerSpawnEnergy) : 100000;
-        const wantBurn = burnRoom && (!!msC.powerBurning || (powerCnt >= highC && energyCnt >= floorC));
+        const inBurnTask = hasFx || !!(room.memory?.burnTask && Game.time <= room.memory.burnTask.end);
+        const wantBurn = burnRoom && (inBurnTask || !!msC.powerBurning || (powerCnt >= highC && energyCnt >= floorC));
         // **灌料闸门必须与烧制闸门同源**（2026-11-10，0.78.229）：两道闸之间留着
         // 15~17 万的死区时，房间会「被授权烧制、却不给补料」——powerSpawn 缓冲烧完
         // 就归零，processPower 恒错，storage 卡在闸门下方再也翻不过去。修法只统一口径，

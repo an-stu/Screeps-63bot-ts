@@ -432,9 +432,11 @@ PowerCreep.prototype.needOpPowerSpawn = function (this: any): any {
         || room.storage.store[RESOURCE_ENERGY] < batchEnergy) return false;
     if (StationCarry.roomMassStoreCnt(room, RESOURCE_OPS) < 600) return false;
     const pcPower = this.powers[PWR_OPERATE_POWER];
-    if (pcPower && pcPower.cooldown < OP_SOURCE_WAIT_TIME) {
+    // 开新 OP_POWER 周期窗口只在 bucket > 6000 时发起；周期内的持续烧制由 tryProcessPower 按 >2000 闸维持。
+    if (pcPower && pcPower.cooldown < OP_SOURCE_WAIT_TIME && Game.cpu && Game.cpu.bucket > 6000) {
         const s = room.powerSpawn;
-        if (!s || !s.effects || !s.effects.length || s.effects.head().ticksRemaining <= 0) {
+        if (!s || !s.effects || !s.effects.length
+            || s.effects.head().ticksRemaining <= pcPower.cooldown + 20) {
             return s;
         }
     }
