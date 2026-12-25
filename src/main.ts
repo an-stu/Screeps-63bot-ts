@@ -194,9 +194,18 @@ const pro: any = {
     init(): void {
         // MIN_CPU 滞回：进入 <2000、退出 ≥2400。原来无滞回时 bucket 在 2000 线上
         // 逐 tick 翻转（实测 1997↔2005），角色过滤/经济间隔随 tick 抖动。
-        MIN_CPU = isSaveCpu && (!!Memory.mincpu || (MIN_CPU ? Game.cpu.bucket < 2400 : Game.cpu.bucket < 2000));
-        // 每 tick 重读开关，修改 Memory.taskDispatchThrottle 后下一 tick 生效
-        taskDispatchThrottle = isSaveCpu && Memory.taskDispatchThrottle !== false;
+        if (Game.shard?.name === "shard2") {
+            global.isSaveCpu = false;
+            MIN_CPU = false;
+            global.MIN_CPU = false;
+            taskDispatchThrottle = false;
+            if (Memory.mincpu) delete Memory.mincpu;
+            const cf = Memory.cpuFeatures || (Memory.cpuFeatures = {});
+            for (const k of Object.keys(CPU_FEATURES)) cf[k] = true;
+        } else {
+            MIN_CPU = isSaveCpu && (!!Memory.mincpu || (MIN_CPU ? Game.cpu.bucket < 2400 : Game.cpu.bucket < 2000));
+            taskDispatchThrottle = isSaveCpu && Memory.taskDispatchThrottle !== false;
+        }
         if (MIN_CPU && Game.time % 100 === 0) Logger.log("Core", "warning : min cpu on");
         const objects = getTickObjects();
         if (global.StationDefense && typeof StationDefense.prepareNukeEvacuation === "function") {
@@ -419,7 +428,7 @@ const pro: any = {
             HelperError.catchError(() => StrategyMarket.autoBuy());
         }
         // 迁移既有路网（独立于完整规划器）：每槽最多一房、只在有富余 CPU 时做，绝不重规划建筑
-        const workTileInterval = Game.cpu.bucket <= 6000 ? 13 : 5;
+        const workTileInterval = Game.shard?.name === "shard3" && Game.cpu.bucket <= 6000 ? 13 : 5;
         if (!MIN_CPU && global.ManagerAutoPlanner && (!taskDispatchThrottle || Game.time % workTileInterval === 4)
             && (!isSaveCpu || Game.cpu.bucket > 3000) && Game.cpu.getUsed() < Game.cpu.limit && canRunColdOptional(16)) {
             HelperError.catchError(() => ManagerAutoPlanner.updateWorkTileRoads(objects.rooms), "workTileRoads");

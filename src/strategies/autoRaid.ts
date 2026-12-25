@@ -173,6 +173,7 @@ const pro: any = {
     },
 
     allowedHaulers(): number {
+        if (Game.shard?.name !== "shard3") return 4;
         if (typeof MIN_CPU !== "undefined" && MIN_CPU) return 1;
         const b = Game.cpu.bucket;
         if (b < 1200) return 1;

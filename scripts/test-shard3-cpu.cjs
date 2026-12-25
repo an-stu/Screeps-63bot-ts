@@ -176,4 +176,119 @@ function loadShard(name) {
     assert.equal(orderCalls, firstCalls, "shard3 must reuse global _l0QuoteCache across ticks for 600t");
 }
 
+// 6. shard2: all features forced on, no MIN_CPU / isSaveCpu / taskDispatchThrottle at low bucket; shard3 unchanged.
+{
+    const s2 = loadShard("shard2");
+    s2.Memory.cpuFeatures.npcConvoy = false;
+    s2.Memory.cpuFeatures.market = false;
+    s2.Memory.mincpu = true;
+    s2.Memory.taskDispatchThrottle = true;
+    s2.isSaveCpu = true;
+    s2.MIN_CPU = true;
+    s2.Game.cpu.bucket = 300;
+    s2.Game.time = 1000;
+    assert.equal(s2.isCpuFeatureEnabled("npcConvoy"), true, "shard2 isCpuFeatureEnabled must ignore explicit false");
+    assert.equal(s2.module.exports.loop(), undefined);
+    assert.equal(s2.isSaveCpu, false, "shard2 must never enable isSaveCpu");
+    assert.equal(s2.MIN_CPU, false, "shard2 must never enter MIN_CPU even with mincpu flag and bucket 300");
+    assert.equal(s2.taskDispatchThrottle, false, "shard2 must disable taskDispatchThrottle");
+    assert.equal(s2.Memory.mincpu, undefined, "shard2 clears stale Memory.mincpu");
+    assert.equal(s2.Memory.cpuFeatures.npcConvoy, true, "shard2 rewrites Memory.cpuFeatures to true");
+    assert.equal(s2.Memory.cpuFeatures.market, true);
+    assert.equal(s2.StrategyAutoRaid.allowedHaulers(), 4, "shard2 autoRaid haulers not bucket-throttled");
+
+    const s3 = loadShard("shard3");
+    s3.Memory.cpuFeatures.market = false;
+    s3.Memory.mincpu = true;
+    s3.Game.cpu.bucket = 500;
+    s3.Game.time = 1000;
+    assert.equal(s3.isCpuFeatureEnabled("market"), false, "shard3 still respects Memory.cpuFeatures false");
+    assert.equal(s3.module.exports.loop(), undefined);
+    assert.equal(s3.MIN_CPU, true, "shard3 keeps MIN_CPU CPU-saving rule");
+}
+
+// 7. shard2 execLocal: auto-watch E50S30 from SCOUT_WATCH_ROOMS -> auto flag + intel + haulers (boosted 1x or 33C17M squad).
+function runLocalConvoyScenario(boostOk) {
+    const s2 = loadShard("shard2");
+    s2.Game.flags = {};
+    s2.Game.creeps = {};
+    s2.ManagerFlags.getFlagsByPrefix = () => [];
+    s2.Game.map.getRoomLinearDistance = () => 1;
+    const createdFlags = [];
+    s2.RoomPosition.prototype.createFlag = function (name) {
+        createdFlags.push(name);
+        s2.Game.flags[name] = { name, memory: {}, remove() { delete s2.Game.flags[name]; } };
+        return name;
+    };
+    const cargo = {
+        name: "creep" + "a".repeat(24) + "_5",
+        my: false,
+        owner: { id: "59ce491bd1d0df62f816a8e6", username: "Screeps" },
+        store: { XGH2O: 5000, getUsedCapacity: () => 5000 },
+        body: [{ type: s2.CARRY, hits: 100 }],
+        ticksToLive: 200,
+        pos: { x: 36, y: 21 },
+        getActiveBodyparts: () => 0,
+    };
+    const home = {
+        name: "E51S29", my: true, storage: { my: true, store: {} },
+        currentEnergyAvailable: 100000, energyAvailable: 100000, level: 8,
+    };
+    const target = {
+        name: "E50S30", controller: {},
+        getHostileCreeps: () => [cargo],
+        find: () => [],
+    };
+    s2.Game.rooms = { E51S29: home, E50S30: target };
+    s2.StationLab.boostAble = () => boostOk;
+    s2.StationLab.generatorBoostResTask = (need) => ({ head: () => ({ taskName: "generatorBoostRes", need }) });
+    const spawned = [];
+    s2.StationHive.trySpawn = (h, targetRoom, body, role, tasks) => {
+        spawned.push({ room: targetRoom, body, role, tasks });
+        return "haul" + spawned.length;
+    };
+    s2.Game.time = 1000;
+    s2.StrategyNpcConvoy.execLocal();
+    return { s2, createdFlags, spawned, cargo };
+}
+
+{
+    const r = runLocalConvoyScenario(true);
+    assert.ok(r.createdFlags.includes("npcConvoy_E51S29_E50S30"), "scanning E50S30 auto-creates npcConvoy flag without manual setup");
+    const intel = r.s2.Memory.npcConvoyLocal.E50S30;
+    assert.ok(intel && intel.amount === 5000 && intel.resource === "XGH2O", "local intel recorded");
+    assert.equal(r.spawned.length, 1, "boost plan dispatches first boosted hauler immediately");
+    assert.equal(r.spawned[0].role, "npcSalvage");
+    assert.equal(r.spawned[0].tasks[0].taskName, "npcConvoySalvageLocal");
+    const body = r.spawned[0].body;
+    assert.equal(body.filter(p => p === r.s2.CARRY).length, 25);
+    assert.equal(body.filter(p => p === r.s2.MOVE).length, 25);
+    assert.ok(r.spawned[0].tasks.some(t => t.taskName === "generatorBoostRes"), "boosted 25C/25M carries XKH2O boost task");
+    // Simulate 1 active hauler: capacity is 5,000 (one-trip full load), must not spawn extra haulers.
+    r.s2.Game.creeps.h1 = { memory: { tasks: [{ taskName: "npcConvoySalvageLocal", room: "E50S30" }] } };
+    r.s2.Game.time = 1010;
+    r.s2.StrategyNpcConvoy.execLocal();
+    assert.equal(r.spawned.length, 1, "boosted plan capped at 1 hauler for 5,000 cargo");
+
+    const f = runLocalConvoyScenario(false);
+    assert.equal(f.spawned.length, 1);
+    const fb = f.spawned[0].body;
+    assert.equal(fb.length, 50);
+    assert.equal(fb.filter(p => p === f.s2.CARRY).length, 33);
+    assert.equal(fb.filter(p => p === f.s2.MOVE).length, 17);
+    assert.equal(f.spawned[0].tasks.length, 1, "33C17M fallback needs no lab boost task");
+    // Simulate 3 big haulers -> next spawn is the small remainder body (50 left -> 1C1M); then capped at 4 total.
+    for (let i = 1; i <= 3; i++) f.s2.Game.creeps["a" + i] = { memory: { tasks: [{ taskName: "npcConvoySalvageLocal", room: "E50S30" }] } };
+    f.s2.Game.time = 1010;
+    f.s2.StrategyNpcConvoy.execLocal();
+    assert.equal(f.spawned.length, 2, "after 3 big haulers exactly 1 small remainder hauler is spawned");
+    const sb = f.spawned[1].body;
+    assert.equal(sb.filter(p => p === f.s2.CARRY).length, 1, "small remainder hauler has 1 CARRY (50 capacity)");
+    assert.equal(sb.filter(p => p === f.s2.MOVE).length, 1);
+    f.s2.Game.creeps.a4 = { memory: { tasks: [{ taskName: "npcConvoySalvageLocal", room: "E50S30" }] } };
+    f.s2.Game.time = 1020;
+    f.s2.StrategyNpcConvoy.execLocal();
+    assert.equal(f.spawned.length, 2, "4 active haulers reach total capacity 5,000 -> no further spawn");
+}
+
 console.log("PASS shard3 CPU throttling and shard2 efficiency parity");

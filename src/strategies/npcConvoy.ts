@@ -1254,25 +1254,50 @@ function removeAutoFlag(w: any): void {
 }
 
 const LOCAL_HAULER_PAIRS = 25;
-const LOCAL_HAULER_CAPACITY = LOCAL_HAULER_PAIRS * 50; // 官方 CARRY_CAPACITY
-function localHaulerCount(amount: any): number {
-    return Math.min(LOCAL_MAX_HAULERS, Math.max(1, Math.ceil((amount || 0) / LOCAL_HAULER_CAPACITY)));
+const LOCAL_HAULER_CAPACITY = LOCAL_HAULER_PAIRS * (typeof CARRY_CAPACITY !== "undefined" ? CARRY_CAPACITY : 50);
+const LOCAL_FALLBACK_CARRY = 33;
+const LOCAL_FALLBACK_MOVE = 17;
+const LOCAL_FALLBACK_MAX = 8;
+
+/** 33C/17M（50 部件）：17 组交替 C/M + 16 CARRY，不依赖实验室强化。 */
+function localFallbackBody(): any[] {
+    const body: any[] = [];
+    for (let i = 0; i < LOCAL_FALLBACK_MOVE; i++) body.push(CARRY, MOVE);
+    for (let i = LOCAL_FALLBACK_MOVE; i < LOCAL_FALLBACK_CARRY; i++) body.push(CARRY);
+    return body;
 }
-function localCapacityBoost(home: any, amount: any, count: any): any {
-    // 和 deposit carrier 同口径：一趟装不下时才考虑容量强化（KH 起步），
-    // 且必须当前实验室确实能配出 30/part 的资源，否则不挂注定卡住的 boost 任务。
-    if (!home || !(amount > count * LOCAL_HAULER_CAPACITY)) return null;
-    if (!global.StationLab || !StationLab.boostAble) return null;
-    const res = BOOST_RES && BOOST_RES.capacity && BOOST_RES.capacity[1];
-    if (!res) return null;
-    const need: { [res: string]: number } = { [res]: 30 * LOCAL_HAULER_PAIRS };
-    return StationLab.boostAble(home, need) ? need : null;
+
+/**
+ * 不杀车队、只搬战利品的本地派车方案：
+ * 1) 实验室能配出 XKH2O 就用 25C/25M 强化车（25×50×4=5,000 容量），一趟搬完全部货；
+ * 2) 配不出强化则退回 33C/17M 无强化大车（如 5,000 货 3 只大车装 4,950）+ 1 只按尾差定制的 1C1M 小车补齐。
+ */
+function localHaulerPlan(home: any, amount: any, index: number): { body: any[]; boostRes: any; count: number } {
+    const amt = Math.max(1, Number(amount) || LOCAL_HAULER_CAPACITY);
+    const carryCap = typeof CARRY_CAPACITY !== "undefined" ? CARRY_CAPACITY : 50;
+    const mult = (typeof BOOSTS !== "undefined" && (BOOSTS as any).capacity?.[CARGO_BOOST]?.capacity) || 4;
+    const boostedCap = LOCAL_HAULER_PAIRS * carryCap * mult;
+    const need: { [res: string]: number } = { [CARGO_BOOST]: LOCAL_HAULER_PAIRS * LAB_BOOST_MINERAL };
+    if (global.StationLab && typeof StationLab.boostAble === "function" && StationLab.boostAble(home, need)) {
+        const count = Math.min(LOCAL_MAX_HAULERS, Math.max(1, Math.ceil(amt / boostedCap)));
+        return { body: haulerBody(LOCAL_HAULER_PAIRS), boostRes: need, count };
+    }
+    const fallbackCap = LOCAL_FALLBACK_CARRY * carryCap;
+    const fullCount = Math.min(LOCAL_FALLBACK_MAX - 1, Math.floor(amt / fallbackCap));
+    const rem = amt - fullCount * fallbackCap;
+    const count = fullCount + (rem > 0 ? 1 : 0);
+    if (index < fullCount || rem <= 0) return { body: localFallbackBody(), boostRes: null, count };
+    const smallPairs = Math.max(1, Math.ceil(rem / carryCap));
+    const body: any[] = [];
+    for (let i = 0; i < smallPairs; i++) body.push(CARRY, MOVE);
+    return { body, boostRes: null, count };
 }
 
 /**
  * 本地 salvage 调度：自动看护旗（npcConvoy_<home>_<room>）优先，
- * 兼容 Memory.npcConvoyLocalWatch = [{room, home}, ...]。
- * 有视野才更新 intel；无视野只在没有有效一次性情报时请求 observer 扫描；
+ * 兼容 Memory.npcConvoyLocalWatch = [{room, home}, ...]；
+ * shard2 自动把 SCOUT_WATCH_ROOMS 中有本地满配 home 的点纳入看护（扫到即插旗派车）。
+ * 不主动击杀车队：搬运爬提前到位贴身跟车，等自然到期后抢墓碑/掉落运回主房。
  * 死亡前 LOCAL_LEAD + 行军时间派第一波，之后随死随补。
  */
 function execLocal(): void {
@@ -1292,6 +1317,15 @@ function execLocal(): void {
         if (!w || !w.room || !w.home || covered.has(w.room)) continue;
         covered.add(w.room);
         watches.push({ room: w.room, home: w.home, flag: null });
+    }
+    if (Game.shard?.name === TARGET_SHARD) {
+        for (const w of SCOUT_WATCH_ROOMS) {
+            if (covered.has(w.room)) continue;
+            const home = Game.rooms[w.home];
+            if (!home || !home.my || !home.storage) continue;
+            covered.add(w.room);
+            watches.push({ room: w.room, home: w.home, flag: Game.flags[localFlagName(w.home, w.room)] || null });
+        }
     }
     if (!watches.length) return;
     const state = Memory.npcConvoyLocal = Memory.npcConvoyLocal || {};
@@ -1361,15 +1395,15 @@ function execLocal(): void {
         const travel = Game.map.getRoomLinearDistance(home.name, w.room) * 55 + 80;
         if (Game.time < deathTick - travel - LOCAL_LEAD) continue;
         const amount = Number(intel.amount) || LOCAL_HAULER_CAPACITY;
-        const wanted = localHaulerCount(amount);
         const active = Object.values(Game.creeps).filter((c: any) => {
             const t = c.memory && c.memory.tasks && c.memory.tasks[0];
             return t && t.taskName === "npcConvoySalvageLocal" && t.room === w.room;
         });
-        if (active.length >= wanted) continue;
-        const body = haulerBody(LOCAL_HAULER_PAIRS);
+        const plan = localHaulerPlan(home, amount, active.length);
+        if (active.length >= plan.count) continue;
+        const body = plan.body;
         if ((home.currentEnergyAvailable ?? home.energyAvailable) < Utils.getBodyEnergyNeed(body)) continue;
-        const boostRes = localCapacityBoost(home, amount, wanted);
+        const boostRes = plan.boostRes;
         const slot = intel.cargo[active.length % intel.cargo.length] || intel.cargo[0];
         const liveFlag = Game.flags[localFlagName(w.home, w.room)];
         const task = UtilsTask.taskData("npcConvoySalvageLocal", undefined, {
