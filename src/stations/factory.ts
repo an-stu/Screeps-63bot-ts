@@ -233,7 +233,9 @@ const pro = {
             return gameAny._factoryPlan = Memory.factoryChain;
 
         const rooms = ManagerRooms.getNormalRoom().filter((r: any) => r.factory && r.terminal && r.storage);
-        const finalRooms = rooms.filter((r: any) => StrategyFactoryPowerCreep.getPowerFactoryLevel(r) === 5);
+        // PC 临时阵亡/续命期间（如 P8 51m respawn 冷却）仍认 factory.level===5，避免整条 L1~L4 上游停摆
+        const finalRooms = rooms.filter((r: any) =>
+            StrategyFactoryPowerCreep.getPowerFactoryLevel(r) === 5 || r.factory?.level === 5);
         if (!finalRooms.length) return undefined;
         const final = finalRooms[0];
         const availStock: any = {};
@@ -252,14 +254,16 @@ const pro = {
             const r = (COMMODITIES as any)[key];
             qMap[key] = q;
             allL5.push({
-                key, target: Math.max(8, Math.min(24, (q.depth || 1) * 2)),
+                key, target: Math.max(10, Math.min(28, (q.depth || 1) * 3)),
                 profit: Math.floor(q.profit), cost: Math.ceil(q.cost),
                 net: Math.floor(q.net), weight: q.profit * r.amount / r.cooldown,
             });
         }
         allL5.sort((a: any, b: any) => b.weight - a.weight);
         const l5Order = allL5.map((p: any) => p.key);
-        const products = allL5.slice(0, 3);
+        // 纳入全部 viable 的 L5 商品（最多 4 种），避免第 4 个高利润 L5（如 shard3 的 machine）
+        // 掉出计划导致其中间品 hydraulics/frame 被零散外卖。
+        const products = allL5.slice(0, 4);
         const sell = products.map((p: any) => p.key);
 
         const L0_SELLABLE = new Set<string>([RESOURCE_WIRE, RESOURCE_ALLOY, RESOURCE_CONDENSATE, RESOURCE_CELL]);
@@ -816,9 +820,10 @@ const pro = {
             if (sm.stat === STAT_CLEAR) { // 清理阶段
                 sm.powered = false;
                 if (room.factory.store.getAllResTypeCount() === 0) {
-                    // Restrict new batches on the CPU-constrained shard only.
-                    if (Game.shard.name === "shard3" && (Game.cpu.bucket < 5000 ||
-                        Game.cpu.bucket < 8000 && (Game as any)._factoryStarted)) {
+                    // shard3 低 bucket 保护（用户要求尽可能拉满 L5）：仅在 bucket<1000 紧急态全停；
+                    // 1000~3000 时每 tick 限启 1 座且优先 OPF 高级工厂；>=3000 全部放行，避免卡死 14 座工厂。
+                    if (Game.shard.name === "shard3" && (Game.cpu.bucket < 1000 ||
+                        (Game.cpu.bucket < 3000 && ((Game as any)._factoryStarted || !(room.factory?.level > 0))))) {
                         sm.lastCooldown = Game.time + FACTORY_SLEEP_TIME + 1;
                         return;
                     }

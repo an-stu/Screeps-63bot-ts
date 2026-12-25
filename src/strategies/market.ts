@@ -491,13 +491,21 @@ const pro: any = {
         if (totalDeals > 0) Memory.diagPlanSell = { t: Game.time, n: totalDeals, last: lastDealInfo };
     },
 
-    /** 该资源是否为当前链急需、暂不该被普通商品 deal 卖掉的中间品。 */
+    /** 该资源是否为当前链急需（或任一计划内 L5 的直接/链上组件）、不该被普通商品 deal 单独卖掉的中间品。 */
     chainReservedForSale(resType: string): boolean {
         if (Game.shard.name !== "shard2" && Game.shard.name !== "shard3") return false;
         const plan = pro.activeFactoryChain();
         if (!plan) return false;
-        if ((plan.sell || []).includes(resType)) return false;
-        return !!(plan.needUnits && plan.needUnits[resType] > 0 && plan.chainInputs && plan.chainInputs[resType]);
+        const sellList: string[] = plan.sell || [];
+        if (sellList.includes(resType)) return false;
+        if (plan.chainInputs && plan.chainInputs[resType]) {
+            if (plan.needUnits && plan.needUnits[resType] > 0) return true;
+            // 即使短期库存垫够，只要它是任意 viable L5 的直接/上游组件就锁住不单独外卖
+            if (sellList.some((p: string) => (COMMODITIES as any)?.[p]?.components?.[resType])) return true;
+            const lv = (COMMODITIES as any)?.[resType]?.level || 0;
+            if (lv >= 3 && sellList.some((p: string) => depositPerUnitOf(p, resType) > 0)) return true;
+        }
+        return false;
     },
 
     /** 从 roomName 出发吃外部可达买单的最高到手净单价（扣除能量路费与能量成本，默认过滤小额异常单）。 */
@@ -630,7 +638,7 @@ const pro: any = {
         };
         const l5Room = (global.ManagerRooms?.getNormalRoom && global.StrategyFactoryPowerCreep?.getPowerFactoryLevel)
             ? ManagerRooms.getNormalRoom().find((r: any) => r?.factory && r?.terminal?.my
-                && (StrategyFactoryPowerCreep.getPowerFactoryLevel(r) || 0) === 5)
+                && ((StrategyFactoryPowerCreep.getPowerFactoryLevel(r) || 0) === 5 || r.factory?.level === 5))
             : undefined;
         const prod = l5Map[deposit];
         if (l5Room && prod && pro.factoryQuote) {

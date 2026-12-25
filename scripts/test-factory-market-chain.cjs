@@ -1330,4 +1330,32 @@ test('depositUnitValue 使用实际 L5 工厂房调用 factoryQuote，且 deposi
     }
 });
 
+test('chainPlan：L5 PC 临时阵亡时按 factory.level===5 维持计划且纳入全部 4 个 viable L5；chainReservedForSale 锁住全部 L5 组件', () => {
+    const rooms = setupOpfChainRooms({
+        viable: {
+            machine: { bid: 45670000, market: 45670000, cost: 8500000, depth: 5 },
+            essence: { bid: 90160000, market: 83170000, cost: 14740000, depth: 3 },
+            device: { bid: 62270000, market: 65790000, cost: 5600000, depth: 5 },
+            organism: { bid: 74880000, market: 73070000, cost: 7630000, depth: 5 },
+        },
+    });
+    // 模拟 shard2 P8 阵亡：getPowerFactoryLevel(E51S26) = 0，但 factory.level = 5
+    state.roomLevels.E51S26 = 0;
+    rooms.E51S26._L = 0;
+    rooms.E51S26.factory.level = 5;
+    // 把 hydraulics 放进库存使 needUnits.hydraulics 可能为 0，仍须锁住不外卖
+    S.Game.time = clock + 5000;
+    delete S.Game._factoryPlan;
+    delete S.Memory.factoryChain;
+    const plan = S.StationFactory.chainPlan();
+    assert.ok(plan && plan.v === 2, 'L5 PC 阵亡期间 chainPlan 依然维持不瘫痪');
+    for (const l5 of ['machine', 'essence', 'device', 'organism']) {
+        assert.ok(plan.sell.includes(l5), `全部 4 个 viable L5 均应纳入 plan.sell：缺 ${l5}`);
+    }
+    plan.needUnits.hydraulics = 0;
+    assert.equal(S.StrategyMarket.chainReservedForSale('hydraulics'), true, '即使短期 needUnits=0，L5 直接组件 hydraulics 也不得单独外卖');
+    assert.equal(S.StrategyMarket.chainReservedForSale('organoid'), true, 'L5 直接组件 organoid 不得单独外卖');
+    assert.equal(S.StrategyMarket.chainReservedForSale('machine'), false, 'L5 成品自身允许成交');
+});
+
 console.log(`done: ${passed} passed${process.exitCode ? ' (with failures)' : ''}`);
