@@ -486,31 +486,58 @@ export const sourceMethods6: any = {
         return undefined;
     },
     /**
-     * 该提前多少 tick 派防守爬接替：实测行军时间（pathTime，退回路线长度）+ 150（50 部件生成）
-     * + 实测 spawn 排队耗时（defSpawnQueueWait，封顶 600）+ 10（余量）+ 100（重叠期）。
-     * 例：W34N55 最长 pathTime 85、排队实测 150 → 150+85+150+10+100 = **495**。
+     * 当前有效的 spawn 排队等待估计：历史峰值按半衰期衰减；没有时间戳的旧值
+     * （升级前写入的裸数字）无法判断新旧，直接按 0 处理，避免永久抬高提前量。
      */
-    outerDefenseReplaceLead(roomName: any, spawnRoom: any) {
+    defenseQueueWait(spawnRoom: any): number {
+        const mem = spawnRoom && spawnRoom.memory;
+        if (!mem) return 0;
+        const value = Number(mem.defSpawnQueueWait) || 0;
+        if (value <= 0) return 0;
+        const at = Number(mem.defSpawnQueueWaitAt) || 0;
+        if (!at) return 0;
+        const elapsed = Math.max(0, Game.time - at);
+        return value * Math.pow(0.5, elapsed / srcConst.OUTER_DEFENSE_QUEUE_WAIT_HALF_LIFE);
+    },
+    /** 记录一次实测 spawn 排队等待：与旧峰值的衰减值取 max 后封顶 600，并刷新时间戳。 */
+    recordDefenseSpawnQueueWait(spawnRoom: any, wait: number): void {
+        const mem = spawnRoom && spawnRoom.memory;
+        if (!mem) return;
+        const next = Math.min(600, Math.max(wait, pro.defenseQueueWait(spawnRoom)));
+        mem.defSpawnQueueWait = Math.round(next * 10) / 10;
+        mem.defSpawnQueueWaitAt = Game.time;
+    },
+    /**
+     * 该提前多少 tick 派防守爬接替：接替兵岗位（被接替者的 outerDefense 任务矿点）的
+     * pathTime（退回路线长度；拿不到岗位才退回全房最大）+ 150（50 部件生成）
+     * + max(衰减后的 defSpawnQueueWait, 150) + 10（余量）+ 100（重叠期）。
+     */
+    outerDefenseReplaceLead(roomName: any, spawnRoom: any, front?: any) {
         const fixed = Number(Memory.marketSettings && Memory.marketSettings.outerDefenseReplaceTtl);
         if (fixed > 0) return fixed;
-        // 行军时间优先用**实测值**：`pathTime` 是 keeper 实打实走完这条路花的 tick 数，已含
-        // 拥堵、沼泽、跨房这些真实因素；拿不到才退回路线长度（1 格/tick 的理想值）。
-        // keeper 与防守爬都是 1 格/tick 档，可以直接借用。取该房**所有矿点里最长的那个**
-        // —— 防守爬要能覆盖全房，按最坏情况留提前量。
-        let travel = 0;
-        const mem = Memory.rooms[roomName.name || roomName];
+        const targetName = roomName.name || roomName;
+        const mem = Memory.rooms[targetName];
         const stations = mem && mem[pro.stationName];
-        if (stations) {
+        const stationTravel = (e: any): number => {
+            if (!e || !e.id) return 0;
+            return e.pathTime > 0 ? e.pathTime : (pro.getOuterRoadPath(e) || []).length;
+        };
+        // 接替兵会继承被接替者的岗位（outerDefenseAssignmentForSpawn），行军路线就是
+        // 该岗位对应矿点的路线；按全房最长矿点算会多提前几十到上百 tick。
+        let travel = 0;
+        const task = front && (typeof front.headTask === "function"
+            ? front.headTask()
+            : front.memory && front.memory.tasks && front.memory.tasks[0]);
+        const postStation = task && task.id && stations && stations[task.id];
+        if (postStation) travel = stationTravel(postStation);
+        if (!travel && stations) {
             _.values(stations).forEach((e: any) => {
-                if (!e || !e.id) return;
-                const t = e.pathTime > 0 ? e.pathTime : (pro.getOuterRoadPath(e) || []).length;
+                const t = stationTravel(e);
                 if (t > travel) travel = t;
             });
         }
         if (!travel) travel = srcConst.OUTER_DEFENSE_TRAVEL_FALLBACK;
-        // 排队耗时用**实测值**：没观测过就先给 150 的保守底（首次接替按这个算），每次成功
-        // 接替后自动校准（见 trySpawnOuterDefenser 的记录逻辑）。
-        const queueWait = spawnRoom.memory && spawnRoom.memory.defSpawnQueueWait || 0;
+        const queueWait = pro.defenseQueueWait(spawnRoom);
         return srcConst.OUTER_DEFENSE_SPAWN_TICKS + travel + Math.max(queueWait, 150)
             + srcConst.OUTER_DEFENSE_REPLACE_MARGIN + srcConst.OUTER_DEFENSE_REPLACE_OVERLAP;
     },

@@ -295,7 +295,7 @@ export const sourceMethods7: any = {
         let replacingFront = false;
         if (isInvader) {
             if (!front) needSpawn = true;
-            else if (front.ticksToLive <= pro.outerDefenseReplaceLead(targetName, spawnRoom)) {
+            else if (front.ticksToLive <= pro.outerDefenseReplaceLead(targetName, spawnRoom, front)) {
                 // 派接替：hasSendSpawn 保证「对同一只老爬只派一次」，避免每 6 tick 重复生。
                 // 但光有这个标记会把补员锁死：派出的接替已经死了标记仍在，老那只又低于
                 // 提前量，就再也不会补 —— 防守直接断档。所以场上数量掉回目标以下时，
@@ -403,9 +403,7 @@ export const sourceMethods7: any = {
             // 实测本次「请求→成功生成」的排队耗时，回写进提前量公式。
             // 取历史最大值（封顶 600）：宁可提前量偏大多站一会，也不要空档。
             if (front.memory.replaceRequestAt) {
-                const mem = spawnRoom.memory;
-                const wait = Game.time - front.memory.replaceRequestAt;
-                mem.defSpawnQueueWait = Math.min(600, Math.max(wait, mem.defSpawnQueueWait || 0));
+                pro.recordDefenseSpawnQueueWait(spawnRoom, Game.time - front.memory.replaceRequestAt);
                 delete front.memory.replaceRequestAt;
             }
         }

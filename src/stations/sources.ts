@@ -36,6 +36,11 @@ const OUTER_DEFENSE_SPAWN_TICKS = 150;
 /** 接替兵提前量的缓冲（tick），见 outerDefenseReplaceLead */
 const OUTER_DEFENSE_REPLACE_MARGIN = 10;
 /**
+ * spawn 排队等待峰值的半衰期（tick）：defSpawnQueueWait 记录实测峰值时按此衰减，
+ * 避免一次 spawn 拥堵把后续几百 tick 的接替提前量永久抬高（只用旧值做保守估计）。
+ */
+const OUTER_DEFENSE_QUEUE_WAIT_HALF_LIFE = 1000;
+/**
  * 接替兵「重叠期」（tick）：新兵要比老兵**早这么多**站到岗位上。
  *
  * 只按「生成 + 行军」派兵，新兵恰好赶在老兵死的那一刻到 —— 余量为零，
@@ -2102,6 +2107,7 @@ Object.assign(srcConst, {
     OUTER_DEFENSE_MAX_DWELL,
     OUTER_DEFENSE_MIN_DWELL,
     OUTER_DEFENSE_PATROL_DWELL,
+    OUTER_DEFENSE_QUEUE_WAIT_HALF_LIFE,
     OUTER_DEFENSE_RECYCLE_QUIET,
     OUTER_DEFENSE_REPLACE_MARGIN,
     OUTER_DEFENSE_REPLACE_OVERLAP,
