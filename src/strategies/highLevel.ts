@@ -31,7 +31,7 @@ const CARRIER_REPLACE_PRESPAWN = 3;
 const WORKER_ENERGY_FLOOR = 10000;
 
 /** powerSpawn 试点房默认值（Memory.marketSettings.powerSpawnRoom 未设时）。 */
-const DEFAULT_POWER_SPAWN_ROOM = "W32N56";
+
 
 /** 旗标名：指定本房最少 worker 数量（旗名 `repair_<x>_<n>` 的第二段）。 */
 const FLAG_REPAIR = "repair";
@@ -1020,8 +1020,8 @@ const pro: any = {
     processPowerSpawn(room: any): void {
         if (global.StationDefense?.conserving?.(room)) return;
         const ms = Memory.marketSettings || {};
-        const target = ms.powerSpawnRoom === undefined ? DEFAULT_POWER_SPAWN_ROOM : ms.powerSpawnRoom;
-        if (target && room.name === target) return;
+        if (global.StationCarry && typeof global.StationCarry.hasOpPowerPc === "function"
+            && global.StationCarry.hasOpPowerPc(room)) return;
         if (ms.powerSpawnOtherRooms === false) return;
         if (Game.shard?.name === "shard3") {
             if (typeof MIN_CPU !== "undefined" && MIN_CPU) return;

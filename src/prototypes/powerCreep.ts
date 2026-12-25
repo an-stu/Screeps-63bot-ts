@@ -427,7 +427,8 @@ PowerCreep.prototype.needOpPowerSpawn = function (this: any): any {
     const batchEnergy = Number((Memory.marketSettings || {}).powerBatchEnergy) > 0
         ? Number(Memory.marketSettings.powerBatchEnergy)
         : 50 * (1 + pcLevel) * 1000;
-    if (this.store[RESOURCE_OPS] < 400 || (room.storage.store[RESOURCE_POWER] || 0) < 3000
+    const opCost = (typeof POWER_INFO !== "undefined" && POWER_INFO[PWR_OPERATE_POWER]?.ops) || 200;
+    if (this.store[RESOURCE_OPS] < opCost || (room.storage.store[RESOURCE_POWER] || 0) < 3000
         || room.storage.store[RESOURCE_ENERGY] < batchEnergy) return false;
     if (StationCarry.roomMassStoreCnt(room, RESOURCE_OPS) < 600) return false;
     const pcPower = this.powers[PWR_OPERATE_POWER];

@@ -4,7 +4,7 @@
  * 职责：mass store 之间的搬运（storage/terminal）、掉落/墓碑/废墟拾取、
  * 中央 link 与矿点 link 的转运、nuker/terminal 补料，以及集中烧 power 的闸门。
  */
-import { POWER_BURN_ROOM } from "../config/rooms";
+
 
 /** 目标容器的搬运意图状态。 */
 global.STORE_IN = 0;
@@ -38,6 +38,27 @@ const pro = {
         if (room.storage) cnt += room.storage.store.getUsedCapacity(resType);
         if (room.terminal) cnt += room.terminal.store.getUsedCapacity(resType);
         return cnt;
+    },
+
+    /** 房间是否有具备 PWR_OPERATE_POWER（op power）的在线 PC（主房或当前驻留本房）。按 tick 缓存。 */
+    hasOpPowerPc(room: any): boolean {
+        if (!room || !room.powerSpawn) return false;
+        const gameAny = Game as any;
+        if (gameAny._opPowerRoomMap && gameAny._opPowerRoomMap.tick === Game.time) {
+            return !!gameAny._opPowerRoomMap.map[room.name];
+        }
+        const map: { [name: string]: boolean } = {};
+        const powerId = typeof PWR_OPERATE_POWER !== "undefined" ? PWR_OPERATE_POWER : 16;
+        for (const key in Game.powerCreeps) {
+            const pc: any = Game.powerCreeps[key];
+            if (!pc || !pc.ticksToLive || !pc.powers || !pc.powers[powerId]) continue;
+            const here: string | undefined = pc.room?.name || pc.pos?.roomName;
+            if (here) map[here] = true;
+            const home: string | undefined = pc.memory?.roomName;
+            if (home) map[home] = true;
+        }
+        gameAny._opPowerRoomMap = { tick: Game.time, map };
+        return !!map[room.name];
     },
 
     /** 生成从 storage/terminal 取 resCount 的搬运任务（按需拆分）。 */
@@ -231,9 +252,9 @@ const pro = {
     /**
      * 集中烧 power：`powerSpawn.processPower()`。
      *
-     * 用户 2026-10-20：能量充足才烧，攒一批烧一批（滞回），不能见 power 就烧。
+     * 集中烧目标房 = 有 OpPower（PWR_OPERATE_POWER）PC 的房间（不再写死固定试点房 W32N56）。
+     * 能量充足才烧，攒一批烧一批（滞回），不能见 power 就烧。
      * 旋钮（Memory.marketSettings，改完立刻生效）：
-     *   powerSpawnRoom    试点房（默认 POWER_BURN_ROOM）；设成 "" 即关闭
      *   powerSpawnHigh    开烧门槛（默认 500 power）
      *   powerSpawnLow     停烧水位（默认 100 power）
      *   powerSpawnEnergy  本房能量下限（默认 100000）
@@ -262,8 +283,7 @@ const pro = {
         // 不给可选消耗背书。旧的质量口径（storage+terminal）在市场房 terminal 堆货时
         // 会把 storage 见底的房也算成「可烧」。
         const energy = room.storage ? (room.storage.store[RESOURCE_ENERGY] || 0) : 0;
-        const target = ms.powerSpawnRoom === undefined ? POWER_BURN_ROOM : ms.powerSpawnRoom;
-        const isTarget = !!target && room.name === target;
+        const isTarget = pro.hasOpPowerPc(room);
         // 没有 OPERATE_POWER 效果的房间：正常烧（一次 1 power + 50 能量）。
         // 只受本房 power/能量下限约束；可用 powerSpawnOtherRooms=false 关掉。
         const fx0 = s.effects && s.effects.find((e: any) => e.power === PWR_OPERATE_POWER);
@@ -327,7 +347,9 @@ const pro = {
         const powerCnt = pro.roomMassStoreCnt(room, RESOURCE_POWER);
         // powerSpawn 只是喷嘴：power 容量 100、能量 5000，每 tick 吃 1 power + 50 能量。
         const msC = Memory.marketSettings || {};
-        const burnRoom = (msC.powerSpawnRoom === undefined ? POWER_BURN_ROOM : msC.powerSpawnRoom) === room.name;
+        const hasFx = !!(room.powerSpawn && room.powerSpawn.effects
+            && room.powerSpawn.effects.some((e: any) => e.power === PWR_OPERATE_POWER));
+        const burnRoom = pro.hasOpPowerPc(room) || hasFx;
         const highC = Number(msC.powerSpawnHigh) > 0 ? Number(msC.powerSpawnHigh) : 500;
         const floorC = Number(msC.powerSpawnEnergy) > 0 ? Number(msC.powerSpawnEnergy) : 100000;
         const wantBurn = burnRoom && (!!msC.powerBurning || (powerCnt >= highC && energyCnt >= floorC));
