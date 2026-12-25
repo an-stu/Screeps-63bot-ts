@@ -455,6 +455,11 @@ const pro: any = {
             && canRunColdOptional(4)) {
             HelperError.catchError(() => HelperVisual.exec());
         }
+        if (!MIN_CPU && global.BetterMove?.recheckAvoidRooms
+            && HelperCpuUsed.shouldRun(100, 41)
+            && (Game.shard?.name !== "shard3" || Game.cpu.bucket >= 2000)) {
+            HelperError.catchError(() => BetterMove.recheckAvoidRooms(), "avoidRecheck");
+        }
         if (cpuProfile) cpuProfile.optional = Game.cpu.getUsed() - phaseStart;
     },
 

@@ -40,14 +40,19 @@ const config: { [key: string]: any } = {
 let pathClearDelay: any = 3000;  // 清理相应时间内都未被再次使用的路径，同时清理死亡 creep 的缓存，undefined 表示不清理
 let hostileCostMatrixClearDelay: any = 500; // 自动清理相应时间前创建的其他玩家房间的 costMatrix
 const coreLayoutRange = 3; // 核心布局半径，离 storage 这个范围内频繁检查对穿（减少堵路等待）
-/** 永不踏入的房间（原 avoidRooms 数组；运行时会转成对象 map 并接受 Memory.betterMoveAvoidRooms 追加）。 */
-const AVOID_ROOMS: string[] = [
-    "W33N51", "W32N52", "W31N53", "E55S33", "E56S33", "E56S38", "W21N54", 'E59S29', 'W36N52',
-    // W31N59：Daozen 的 RCL8 塔房，W31N55 → W31N60（silicon deposit）最短路必经；2026-11-13
-    // 三只 deposit 爬在南入口被塔团灭，绕行后仍可达（7 房 vs 原 5 房，findRoute 已验证）。
-    "W31N59"
+/**
+ * 默认回避房间种子：仅在 Memory.betterMoveAvoidRooms 从未初始化（非数组）时写入一次。
+ * 运行时完全以 Memory.betterMoveAvoidRooms 为唯一来源，不再在代码里写死覆盖。
+ */
+const DEFAULT_AVOID_ROOMS: string[] = [
+    "W33N51", "W31N53", "E55S33", "E56S33", "E56S38", "W21N54", "E59S29", "W36N52", "W31N59",
 ];
-let avoidRooms: { [roomName: string]: number } = {}; // 运行时由 AVOID_ROOMS 构造
+/** 回避房间自动复检默认周期（tick，约 24~36 小时；可在 Memory.betterMoveAvoidRecheckTicks 调整）。 */
+const DEFAULT_AVOID_RECHECK_TICKS = 30000;
+/** 派出 scout 后等待视野回报的超时（超时未达则视为不可达/被塔击杀，等下个周期再检）。 */
+const AVOID_SCOUT_TIMEOUT = 1500;
+let avoidRooms: { [roomName: string]: number } = {}; // 运行时由 Memory.betterMoveAvoidRooms 同步
+let activeBypassAvoidRoom = ""; // avoidCheckScout 专用的单房放行标记
 const avoidExits: any = {
     'fromRoom': 'toRoom'
 };   // 【未启用】单向屏蔽房间的一些出口，永不从 fromRoom 踏入 toRoom
@@ -581,8 +586,9 @@ function trySwap(creep: any, pos: any, bypassHostileCreeps: any, ignoreCreeps: a
 let temporalAvoidFrom = "";
 const temporalAvoidToSet = new Set<string>();
 
-/** 是否在 avoidRooms 里且不是自己的房（自己的房即使被列也照走，防止误封）。 */
+/** 是否在 avoidRooms 里且不是自己的房（自己的房或 scout 目标房放行）。 */
 function isAvoidedRoom(roomName: any): boolean {
+    if (activeBypassAvoidRoom && roomName === activeBypassAvoidRoom) return false;
     return roomName in avoidRooms && !(Game.rooms[roomName] && Game.rooms[roomName].my);
 }
 
@@ -1343,11 +1349,28 @@ function betterMoveTo(this: any, firstArg: any, secondArg?: any, opts?: any): an
  *  初始化
  *  v0.9.x 只启用 moveTo 重写；move / findClosestByPath / flee / autoVisual 保持未启用（与源实现一致）。
  */
-avoidRooms = AVOID_ROOMS.reduce((temp: { [roomName: string]: number }, roomName: string) => {
-    temp[roomName] = 1;
-    return temp;
-}, {} as { [roomName: string]: number });
-for (const roomName of Memory.betterMoveAvoidRooms || []) avoidRooms[roomName] = 1;
+/** 从 Memory.betterMoveAvoidRooms 同步运行时 avoidRooms map（仅在未初始化时用默认种子）。 */
+function syncAvoidRoomsFromMemory(): void {
+    if (!Array.isArray(Memory.betterMoveAvoidRooms)) {
+        Memory.betterMoveAvoidRooms = DEFAULT_AVOID_ROOMS.slice();
+    }
+    const fresh: { [roomName: string]: number } = {};
+    for (const roomName of Memory.betterMoveAvoidRooms) {
+        if (typeof roomName === "string" && roomName) fresh[roomName] = 1;
+    }
+    for (const k in avoidRooms) {
+        if (costMatrixCache[k]?.avoidRoomNames) fresh[k] = 1;
+    }
+    avoidRooms = fresh;
+}
+
+/** 获取当前 avoidRooms 复检周期（tick）。 */
+function avoidRecheckInterval(): number {
+    const v = Number((Memory as any).betterMoveAvoidRecheckTicks);
+    return Number.isFinite(v) && v >= 1000 ? v : DEFAULT_AVOID_RECHECK_TICKS;
+}
+
+syncAvoidRoomsFromMemory();
 
 observers = observers.reduce((temp: any[], id: any) => {
     const ob: any = Game.getObjectById(id);
@@ -1357,7 +1380,34 @@ observers = observers.reduce((temp: any[], id: any) => {
     return temp;
 }, [] as any[]);
 
-creepProto.moveTo = wrapFn(config.changeMoveTo ? betterMoveTo : originMoveTo, 'moveTo');
+const moveToImpl = config.changeMoveTo
+    ? function (this: any, ...args: any[]): any {
+        const prev = activeBypassAvoidRoom;
+        activeBypassAvoidRoom = this?.memory?.avoidCheckTarget || "";
+        try {
+            return betterMoveTo.apply(this, args as any);
+        } finally {
+            activeBypassAvoidRoom = prev;
+        }
+    }
+    : originMoveTo;
+creepProto.moveTo = wrapFn(moveToImpl, 'moveTo');
+
+/** 定期侦察回避房间的 1 MOVE scout 任务：获视野后检查是否仍被他人占领且有活跃塔，随后自杀。 */
+(creepProto as any).avoidCheckScout = function (this: any): void {
+    const task = this.lastTask?.() || {};
+    const targetRoom = this.memory?.avoidCheckTarget || task.roomName;
+    if (!targetRoom) {
+        this.suicide();
+        return;
+    }
+    if (this.room?.name === targetRoom) {
+        betterMoveApi.inspectAvoidRoom(this.room);
+        this.suicide();
+        return;
+    }
+    this.moveTo(new RoomPosition(25, 25, targetRoom), { range: 20, reusePath: 25, ignoreCreeps: true });
+};
 
 // module.exports 等价物：接口键名与源文件 global.BetterMove 完全一致。
 const betterMoveApi: any = {
@@ -1434,6 +1484,105 @@ const betterMoveApi: any = {
     /** 返回内部 avoidRooms map（房间名 → 1）。 */
     getAvoidRoomsMap() {
         return avoidRooms;
+    },
+    /** 按 Memory.betterMoveAvoidRooms 立即刷新运行时回避表。 */
+    syncAvoidRooms() {
+        syncAvoidRoomsFromMemory();
+        return OK;
+    },
+    /**
+     * 检查一个可见房间是否仍需留在 avoidRooms：
+     * 仅当被其他玩家占领且存在至少 1 座活跃塔时保留；否则自动移出 Memory.betterMoveAvoidRooms。
+     */
+    inspectAvoidRoom(room: any) {
+        if (!room?.name) return undefined;
+        const rn = room.name;
+        const metaAll: any = ((Memory as any).betterMoveAvoidMeta = (Memory as any).betterMoveAvoidMeta || {});
+        const occupiedByOther = !!(room.controller?.owner && !room.controller.my);
+        const owner = occupiedByOther ? String(room.controller.owner.username || "") : "";
+        let activeTowers = 0;
+        if (occupiedByOther) {
+            const towers: any[] = room.find(FIND_HOSTILE_STRUCTURES, {
+                filter: (s: any) => s.structureType === STRUCTURE_TOWER
+                    && (typeof s.isActive !== "function" || s.isActive()),
+            }) || [];
+            activeTowers = towers.length;
+        }
+        const keepAvoid = occupiedByOther && activeTowers > 0;
+        metaAll[rn] = {
+            lastCheck: Game.time,
+            status: keepAvoid ? "hostile_tower" : "cleared",
+            owner,
+            activeTowers,
+        };
+        if (!keepAvoid) {
+            betterMoveApi.deleteAvoidRooms(rn);
+            betterMoveApi.deleteCostMatrix(rn);
+            global.Logger?.log?.("BetterMove",
+                `avoidRooms 自动解除 ${rn}（owner=${owner || "none"}, activeTowers=${activeTowers}）`);
+        }
+        return metaAll[rn];
+    },
+    /**
+     * 低频复检 Memory.betterMoveAvoidRooms（默认 30000 tick 一轮）：
+     * 有视野直接检；无视野优先用空闲 Observer；否则从附近自有房派 1 只 [MOVE] scout。
+     * 每次调用最多派 1 只 scout。
+     */
+    recheckAvoidRooms() {
+        syncAvoidRoomsFromMemory();
+        const list: string[] = Array.isArray(Memory.betterMoveAvoidRooms) ? Memory.betterMoveAvoidRooms.slice() : [];
+        if (!list.length) return;
+        const metaAll: any = ((Memory as any).betterMoveAvoidMeta = (Memory as any).betterMoveAvoidMeta || {});
+        const interval = avoidRecheckInterval();
+        let dispatched = false;
+        for (const rn of list) {
+            const liveRoom = Game.rooms[rn];
+            if (liveRoom) {
+                betterMoveApi.inspectAvoidRoom(liveRoom);
+                continue;
+            }
+            const meta = metaAll[rn] || (metaAll[rn] = {});
+            // 若此前派出的 scout 超时未回报，记为 unreachable_or_killed，等下一个大周期再检
+            if (meta.scoutedAt && meta.scoutedAt > (meta.lastCheck || -Infinity)) {
+                const activeScout = Object.values(Game.creeps || {}).some(
+                    (c: any) => c.memory?.avoidCheckTarget === rn);
+                if (activeScout) continue;
+                if (Game.time - meta.scoutedAt >= AVOID_SCOUT_TIMEOUT) {
+                    meta.lastCheck = Game.time;
+                    meta.status = "unreachable_or_killed";
+                    delete meta.scoutedAt;
+                } else {
+                    continue;
+                }
+            }
+            if (meta.lastCheck && Game.time - meta.lastCheck < interval) continue;
+            if (dispatched) continue;
+            // 优先使用空闲 Observer（零孵化成本）
+            const obs = Object.values(Game.structures || {}).find((s: any) =>
+                s.my && s.structureType === STRUCTURE_OBSERVER && !s.cooldown
+                && Game.map.getRoomLinearDistance(s.room.name, rn) <= 10) as any;
+            if (obs && typeof obs.observeRoom === "function") {
+                if (obs.observeRoom(rn) === OK) {
+                    meta.scoutedAt = Game.time;
+                    meta.status = "observing";
+                    dispatched = true;
+                }
+                continue;
+            }
+            // 兜底：从距目标 ≤8 房的最近己方房派 1 只 50 能量 [MOVE] scout
+            if (!global.StationHive?.getClosestSpawnRoom || !global.StationHive?.trySpawn) continue;
+            const spawnRoom = StationHive.getClosestSpawnRoom(rn, 4, 3, 8);
+            if (!spawnRoom) continue;
+            const task = { taskName: "avoidCheckScout", roomName: rn, x: 25, y: 25 };
+            const spawned = StationHive.trySpawn(spawnRoom, spawnRoom.name, [MOVE], "scouter", [task], {
+                avoidCheckTarget: rn,
+            });
+            if (spawned) {
+                meta.scoutedAt = Game.time;
+                meta.status = "scouting";
+                dispatched = true;
+            }
+        }
     },
     /** 永久回避某个房间，并写进 Memory.betterMoveAvoidRooms 以便重启后保留。 */
     addAvoidRooms(roomName: any) {
