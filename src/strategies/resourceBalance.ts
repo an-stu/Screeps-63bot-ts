@@ -274,12 +274,18 @@ function exitAmount(from: string, to: string, available: number, energy: number,
 }
 
 function exitSale(room: any, m: any, energy: number): any {
-    const history: number[] = Game.market.getHistory(RESOURCE_ENERGY).slice(-7).map((x: any) => x.avgPrice)
+    const rawHistory: any[] = (global.StrategyMarketPrice?.getHistory
+        ? global.StrategyMarketPrice.getHistory(RESOURCE_ENERGY)
+        : Game.market.getHistory(RESOURCE_ENERGY)) || [];
+    const history: number[] = rawHistory.slice(-7).map((x: any) => x.avgPrice)
         .filter((p: number) => p > 0).sort((a: number, b: number) => a - b);
     const ref = history[Math.floor(history.length / 2)];
     if (!ref) return;
     let best: any;
-    for (const o of Game.market.getAllOrders({ type: ORDER_BUY, resourceType: RESOURCE_ENERGY })) {
+    const buyOrders: any[] = (global.StrategyMarket?.getAllOrdersCacheList
+        ? global.StrategyMarket.getAllOrdersCacheList(RESOURCE_ENERGY, ORDER_BUY)
+        : Game.market.getAllOrders({ type: ORDER_BUY, resourceType: RESOURCE_ENERGY })) || [];
+    for (const o of buyOrders) {
         if (!o.roomName || !o.amount || Game.market.orders[o.id] || Game.rooms[o.roomName]?.controller?.my
             || o.price < ref * 0.8 || !(Game.map as any).hasTerminalConnection(room.name, o.roomName)) continue;
         const amount = exitAmount(room.name, o.roomName, Math.min(50000, o.amount), energy, true);

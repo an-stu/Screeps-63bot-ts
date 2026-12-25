@@ -200,7 +200,10 @@ function estimatePrice(resource: any): number {
     if (Number.isFinite(manual) && manual > 0) return manual;
     const cache = priceCache[resource];
     if (cache && Game.time - cache.tick < 1500) return cache.price;
-    const entries = (Game.market.getHistory(resource) || []).slice(-7);
+    const rawHistory: any[] = (global.StrategyMarketPrice?.getHistory
+        ? global.StrategyMarketPrice.getHistory(resource)
+        : Game.market.getHistory(resource)) || [];
+    const entries = rawHistory.slice(-7);
     let n = 0; let sum = 0;
     for (const e of entries) if (e.volume > 0 && e.avgPrice > 0) { n += e.volume; sum += e.volume * e.avgPrice; }
     const price = n ? sum / n : 0;
@@ -214,7 +217,10 @@ function estimateLootValue(resource: any, amount: any): number {
     if (Number.isFinite(ownUsePrice) && ownUsePrice > 0) return ownUsePrice * amount;
     let quote = buyDepth[resource];
     if (!quote || Game.time - quote.tick >= 300) {
-        const orders = (Game.market.getAllOrders({ type: ORDER_BUY, resourceType: resource }) || [])
+        const rawOrders: any[] = (global.StrategyMarket?.getAllOrdersCacheList
+            ? global.StrategyMarket.getAllOrdersCacheList(resource, ORDER_BUY)
+            : Game.market.getAllOrders({ type: ORDER_BUY, resourceType: resource })) || [];
+        const orders = rawOrders
             .filter((o: any) => o.price > 0 && (o.remainingAmount ?? o.amount) > 0).sort((a: any, b: any) => b.price - a.price);
         quote = buyDepth[resource] = { tick: Game.time, orders };
     }

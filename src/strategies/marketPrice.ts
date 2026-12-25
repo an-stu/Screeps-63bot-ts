@@ -51,8 +51,8 @@ const DEFAULT_PRICE: { [res: string]: number } = (function buildDefaultPrice(): 
 
 /** 价格整体刷新间隔（tick，约 1.5 小时）。 */
 const MAX_DELAY = 86400 / 16;
-const HISTORY_CACHE_TTL = 1000;
-const MARKET_PRICE_MAP_TTL = 1000;
+const HISTORY_CACHE_TTL = Game.shard?.name === "shard3" ? 5000 : 1000;
+const MARKET_PRICE_MAP_TTL = Game.shard?.name === "shard3" ? 5000 : 1000;
 const COMMODITY_ANALYSIS_TTL = 5000;
 
 const historyCache: { [key: string]: { time: number; data: any[] } } = {};

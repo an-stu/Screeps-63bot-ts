@@ -808,7 +808,9 @@ Creep.prototype.harvestEnergyKeeper = function (this: any): void {
         if (!occupied) {
             // 站到容器上：creep 站在 container 上挖矿时，store 满后的溢出能量自动
             // 进入脚下的容器（Screeps 机制），无需每 tick transfer。
-            this.moveTo(container, { range: 0, reusePath: 15, visualizePathStyle: { stroke: "#67ffed" } });
+            const opts: MoveToOpts = { range: 0, reusePath: 15 };
+            if (Game.shard?.name !== "shard3" || Game.cpu.bucket >= 8000) opts.visualizePathStyle = { stroke: "#67ffed" };
+            this.moveTo(container, opts);
             return;
         }
     }
@@ -816,7 +818,9 @@ Creep.prototype.harvestEnergyKeeper = function (this: any): void {
     const source: any = Game.getObjectById(task.id);
     if (!source) return;
     if (!source.pos.isNearTo(this)) {
-        this.moveTo(source, { range: 1, reusePath: 15, visualizePathStyle: { stroke: "#67ffed" } });
+        const opts: MoveToOpts = { range: 1, reusePath: 15 };
+        if (Game.shard?.name !== "shard3" || Game.cpu.bucket >= 8000) opts.visualizePathStyle = { stroke: "#67ffed" };
+        this.moveTo(source, opts);
         return;
     }
     if (task.keeperArrivalPending) pro.recordKeeperArrival(this, task, station);

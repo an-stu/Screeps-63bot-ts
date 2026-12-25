@@ -603,6 +603,7 @@ const managerAutoPlanner = {
             planned[index] = { x: pos.x, y: pos.y };
             layout.extension = Utils.encodePosArray(planned);
             room.memory.extensionCorrection = { tick: Game.time, index, old, slot: planned[index] };
+            if (old) syncWebBuildFlag(room.name, old.x, old.y, STRUCTURE_EXTENSION, false);
             if (room.memory.autoBuild) delete room.memory.autoBuild.extensionFailure;
             return true;
         }
@@ -1020,7 +1021,8 @@ const managerAutoPlanner = {
     computeAnyRoom(): void {
         const p = Game.flags.autoBlueprint;
         if (!p) return;
-        if (global.isSaveCpu !== false && Game.cpu.bucket < 300) return;
+        const minBucket = Game.shard?.name === "shard3" ? 600 : 300;
+        if (global.isSaveCpu !== false && Game.cpu.bucket < minBucket) return;
         const blocked = managerAutoPlanner.getBlocked();
         const pa = Game.flags.pa;
         const pb = Game.flags.pb;
@@ -1048,7 +1050,8 @@ const managerAutoPlanner = {
 
     /** 用房间自身数据（controller/mineral/source）自动规划并写入记忆。 */
     computeRoom(roomObject: any): { ok: boolean; reason?: string } {
-        if (global.isSaveCpu !== false && Game.cpu.bucket < 300) return { ok: false, reason: "insufficient_cpu" };
+        const minBucket = Game.shard?.name === "shard3" ? 600 : 300;
+        if (global.isSaveCpu !== false && Game.cpu.bucket < minBucket) return { ok: false, reason: "insufficient_cpu" };
         const room = roomObject?.room;
         const name = roomObject?.pos?.roomName || room?.name;
         if (!room?.controller?.pos || !room.mineral?.pos || !room.source?.length || !name) {

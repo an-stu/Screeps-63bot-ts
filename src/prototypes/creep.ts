@@ -348,11 +348,28 @@ Creep.prototype.getUnBoostPartCnt = function (this: any, bodyPart: string): numb
 Creep.prototype.goTo = function (this: any, obj?: any): void {
     if (!obj) obj = this.lastTask();
     if (!obj) return;
-    if (obj.pos) {
-        this.moveTo(obj.pos, { visualizePathStyle: { stroke: "#ff0374" } });
-    } else if (Number.isInteger(obj.x) && Number.isInteger(obj.y)) {
-        this.moveTo(new RoomPosition(obj.x, obj.y, obj.roomName), { visualizePathStyle: { stroke: "#ff0374" } });
+    let target: RoomPosition | undefined;
+    if (obj.pos) target = obj.pos;
+    else if (Number.isInteger(obj.x) && Number.isInteger(obj.y)) target = new RoomPosition(obj.x, obj.y, obj.roomName);
+    if (!target) return;
+    if (Game.shard?.name === "shard3") {
+        const key = `${target.roomName}:${target.x},${target.y}`;
+        const blocked = this.memory?._goToNoPath;
+        if (blocked && blocked.key === key && blocked.until > Game.time) return;
+        const opts: MoveToOpts = {
+            reusePath: Game.cpu.bucket < 5000 ? 30 : 20,
+            ignoreCreeps: true,
+        };
+        if (Game.cpu.bucket >= 8000) opts.visualizePathStyle = { stroke: "#ff0374" };
+        const code = this.moveTo(target, opts);
+        if (code === ERR_NO_PATH && this.memory) {
+            this.memory._goToNoPath = { key, until: Game.time + 15 };
+        } else if (blocked && blocked.key === key) {
+            delete this.memory._goToNoPath;
+        }
+        return;
     }
+    this.moveTo(target, { visualizePathStyle: { stroke: "#ff0374" } });
 };
 
 /** 侦察兵：到达目标房后刷新情报并自杀，没情报时先去刷新。 */

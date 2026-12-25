@@ -70,10 +70,16 @@ function t3BoostSellBatchSize(): number {
     return Math.min(T3_BOOST_SELL_MAX_BATCH, Math.max(500, Math.floor(v / 50) * 50));
 }
 
-/** 慢通道周期（tick）：默认 80，`Memory.marketSettings.slowPassTicks` 可调。 */
+/** 慢通道周期（tick）：默认 80，`Memory.marketSettings.slowPassTicks` 可调；shard3 低 bucket 自动拉长周期省 CPU，shard2 不限速。 */
 function marketSlowPassTicks(): number {
     const v = Memory.marketSettings && Memory.marketSettings.slowPassTicks;
-    return v > 0 ? v : 80;
+    if (v > 0) return v;
+    if (Game.shard?.name === "shard3") {
+        const b = Game.cpu.bucket;
+        if (b < 5000) return 320;
+        if (b < 8000) return 160;
+    }
+    return 80;
 }
 
 /**
@@ -781,8 +787,13 @@ const pro: any = {
     getAllOrdersCacheList(resourceType: any, type: any): any[] {
         const key = type + ":" + resourceType;
         const cached = orderCache[key];
-        const ttl = (Game.shard.name === "shard2" || Game.shard.name === "shard3")
-            && type === ORDER_BUY && (COMMODITIES as any)[resourceType]?.level >= 3 ? 10 : MARKET_ORDER_TTL;
+        const isL3Buy = type === ORDER_BUY && (COMMODITIES as any)[resourceType]?.level >= 3;
+        let ttl = MARKET_ORDER_TTL;
+        if (isL3Buy) {
+            // shard2 效率优先固定 10t；shard3 按 bucket 分档拉长 TTL 减少 getAllOrders 消耗
+            if (Game.shard.name === "shard2") ttl = 10;
+            else if (Game.shard.name === "shard3") ttl = Game.cpu.bucket >= 8000 ? 10 : (Game.cpu.bucket >= 5000 ? MARKET_ORDER_TTL : 300);
+        }
         if (cached && Game.time - cached.time < ttl) return cached.orders;
         const orders: any[] = Game.market.getAllOrders({ type, resourceType }) || [];
         orderCache[key] = { time: Game.time, orders };
@@ -2275,8 +2286,12 @@ const pro: any = {
         if (Game.shard?.name === "shard3") pro.autoSellT3Boost();
         if (global.StrategyResourceBalance?.exitFlag?.(room)) return;
         if (!activeMarketTerminal(room)) return;
-        // plan.sell 低频主卖高级品独立每轮必卖：不受 shard3 shouldRunMarketRoom 的 %30 桶位条件限制。
-        if (Game.shard.name === "shard2" || Game.shard.name === "shard3") pro.dealPlannedCommodities(room);
+        // plan.sell 低频主卖高级品：shard2 每轮必卖；shard3 高 bucket 同样每轮必卖，低 bucket 按周期节流省 CPU。
+        if (Game.shard.name === "shard2"
+            || (Game.shard.name === "shard3" && (Game.cpu.bucket >= 8000
+                || marketSlowPass(room, Game.cpu.bucket >= 5000 ? 80 : 240)))) {
+            pro.dealPlannedCommodities(room);
+        }
         // main.js 已按批（shouldRun(10)+batch）调度；只有 shard3 再加一层 bucket 节流。
         if (!pro.shouldRunMarketRoom()) return;
         if (Game.time - 300 > allRoomRes.updateTime) {

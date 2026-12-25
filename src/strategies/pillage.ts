@@ -36,17 +36,21 @@ Creep.prototype.pillage = function (this: any): void {
         if (!this.memory.concatTime) this.memory.concatTime = (1500 - this.ticksToLive) * 2;
         return this.fillAll(this.mainRoom().storage);
     }
+    // shard3 省 CPU：若刚扫完为空，退避 10 tick，避免对上百废墟房间每 tick 全扫。
+    if (Game.shard?.name === "shard3" && this.memory._nextPillageScan > Game.time) return;
     // 按价值选目标：比较 storage/terminal/废墟里所有资源的单价（如 XGHO2 远贵于 energy），
     // 而不是固定先搬 storage。
     const best = pro.getBestPillageTarget(this);
     if (best) {
+        delete this.memory._nextPillageScan;
         this.addTask(UtilsTask.task(best.target, "carryRes", undefined, { resType: best.resType }));
         return;
     }
-    const drop = this.pos.findClosestByPath(FIND_DROPPED_RESOURCES, {
-        filter: (e: any) => e.amount > 100, ignoreCreeps: true,
+    const drop = this.pos.findClosestByRange(FIND_DROPPED_RESOURCES, {
+        filter: (e: any) => e.amount > 100,
     });
     if (drop) {
+        delete this.memory._nextPillageScan;
         return this.addTask(UtilsTask.task(drop, "pickupRes"));
     } else if (flag.name.indexOf("keeper") === -1) {
         flag.remove();
@@ -54,6 +58,7 @@ Creep.prototype.pillage = function (this: any): void {
         this.fillAll(this.mainRoom().storage);
         this.execLastTask();
     } else {
+        if (Game.shard?.name === "shard3") this.memory._nextPillageScan = Game.time + 10;
         flag.remove();
     }
 };
