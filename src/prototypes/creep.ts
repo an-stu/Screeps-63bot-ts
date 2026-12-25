@@ -905,7 +905,7 @@ Creep.prototype.fillAllMainRoomStorage = function (this: any): void {
 
 /** 为身上每种资源生成一条 fillRes 任务并执行。 */
 Creep.prototype.fillAll = function (this: any, target: any): void {
-    const tasks = _.keys(this.store).map((e: string) =>
+    const tasks = this.store.getResTypeList().map((e: string) =>
         UtilsTask.task(target, "fillRes", undefined, { resType: e }));
     if (tasks.length && target.store.getFreeCapacity(tasks.last().resType) > 0) {
         this.addTask(tasks);
@@ -927,7 +927,7 @@ Creep.prototype.carryAllTask = function (this: any): void {
 /** 按资源优先级为目标每种资源生成 carryRes 任务。 */
 Creep.prototype.carryAll = function (this: any, target: any, register = "registerStationCarryDrop"): void {
     if (target) {
-        this.addTask(_.keys(target.store).sort((a: string, b: string) => RES_PRIORITY_MAP[a] - RES_PRIORITY_MAP[b]).map((e: string) =>
+        this.addTask(target.store.getResTypeList().sort((a: string, b: string) => RES_PRIORITY_MAP[a] - RES_PRIORITY_MAP[b]).map((e: string) =>
             UtilsTask.task(target, "carryRes", register, { resType: e })));
     }
 };
