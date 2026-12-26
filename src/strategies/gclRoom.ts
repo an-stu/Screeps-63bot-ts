@@ -21,6 +21,22 @@ const TERMINAL_SEND_BUDGET = 7;
 const GCL_BOOST_RES = ["XGH2O", "GH2O", "GH"];
 /** terminalProcess 不该外送的资源。 */
 const TERMINAL_AVOID_RES = new Set<string>(["XGH2O", "GH2O", "GH", "energy"]);
+/** RCL<6（或 terminal 未激活）时 GCLCarrier 从供能房背能的上限与供能房保护线。 */
+const GCL_MAX_CARRIERS = 4;
+const GCL_HOME_STORAGE_MIN = 30000;
+const GCL_HOME_TERMINAL_KEEP = 20000;
+const GCL_MIN_UPGRADERS_LOW_RCL = 2;
+
+/** 供能房可供外送的能量来源：优先 storage（>3 万），其次 terminal 富余（>2 万）；都不足返回 undefined。 */
+function gclSupplyDonor(spawnRoom: any): any {
+    if (!spawnRoom) return undefined;
+    const st = spawnRoom.storage;
+    if (st && st.store && (st.store[RESOURCE_ENERGY] || 0) > GCL_HOME_STORAGE_MIN) return st;
+    const tm = spawnRoom.terminal;
+    if (tm && tm.store && (tm.store[RESOURCE_ENERGY] || 0) > GCL_HOME_TERMINAL_KEEP
+        && (typeof tm.isActive !== "function" || tm.isActive())) return tm;
+    return undefined;
+}
 
 /** 记录本中心搬运爬（站在旗上的那只）。 */
 Creep.prototype.RegisterGCLCenterCarrier = function (this: any): void {
@@ -223,13 +239,20 @@ Creep.prototype.RegisterGCLCarrier = function (this: any): void {
     if (!flag.memory.carrier.contains(this.id)) flag.memory.carrier.push(this.id);
 };
 
-/** 无 storage 阶段的搬运爬：从出兵房装能量，送到目标房的升级爬/建筑。 */
+/** 无 storage / RCL<6 阶段的搬运爬：从供能房安全库存装能量，送到目标房的升级爬/建筑。 */
 Creep.prototype.GCLCarrier = function (this: any): void {
     const flag: any = Game.flags[this.headTask().id];
     if (!flag) return;
     const spawnRoom = flag.getRoom();
+    if (!spawnRoom) return;
     if (this.storeEmpty()) {
-        this.addTask(UtilsTask.task(spawnRoom.storage, "carryRes", undefined, { resType: RESOURCE_ENERGY }));
+        const donor = gclSupplyDonor(spawnRoom);
+        if (donor) {
+            this.addTask(UtilsTask.task(donor, "carryRes", undefined, { resType: RESOURCE_ENERGY }));
+        } else if (spawnRoom.storage && !this.pos.inRangeTo(spawnRoom.storage, 4)) {
+            // 供能房低于保护线时停在供能房附近等回血，不空跑背房也不抽干供能房。
+            this.moveTo(spawnRoom.storage, { range: 3, reusePath: 20 });
+        }
     } else if (this.room.name !== flag.pos.roomName) {
         this.moveTo(flag);
     } else {
@@ -303,6 +326,8 @@ const pro: any = {
     getUpgraderCntNeed(flag: any, room: any): number {
         if (room._upgraderCntNeed === undefined) {
             let upgraderCntNeed = room.storage ? (room.storage.store[RESOURCE_ENERGY] / 70000) : 2;
+            // RCL<6 保底 2 只升级爬：storage 为 0 时不归零，配合 GCLCarrier 送能形成正循环。
+            if (room.level < 6) upgraderCntNeed = Math.max(GCL_MIN_UPGRADERS_LOW_RCL, upgraderCntNeed);
             if (room.level >= 8) upgraderCntNeed = 0;
             else if (room.level >= 6 && flag.centerCarrier) upgraderCntNeed = Math.min(upgraderCntNeed, 12);
             else upgraderCntNeed = Math.min(upgraderCntNeed, room.isPowerEnabled ? 7 : 6);
@@ -357,9 +382,14 @@ const pro: any = {
                 StationHive.trySpawn(spawnRoom, spawnRoom.name, pro.centerCarrier, pro.carrierRole, tasks);
             }
 
-            let carrierCntNeed = (!room.storage) ? upgraderCnt * 3 : (3 - room.storage.store[RESOURCE_ENERGY] / 100000) * 3;
-            if (room.level >= 6 && room.terminal) carrierCntNeed = 0;
-            if (!room.terminal && carrierCnt < carrierCntNeed) {
+            // 只有「RCL>=6 且 terminal 已激活」才改用 terminal 送能/买能而停派 GCLCarrier；
+            // RCL<6 即使已有 terminal（未激活、不能用 terminal.send）也必须派 GCLCarrier 背能。
+            const terminalSupply = room.level >= 6 && room.terminal && room.terminal.isActive();
+            let carrierCntNeed = terminalSupply ? 0 : ((!room.storage)
+                ? Math.min(GCL_MAX_CARRIERS, Math.max(2, upgraderCnt * 2))
+                : (3 - room.storage.store[RESOURCE_ENERGY] / 100000) * 3);
+            if (!terminalSupply) carrierCntNeed = Math.max(1, Math.min(GCL_MAX_CARRIERS, carrierCntNeed));
+            if (!terminalSupply && carrierCnt < carrierCntNeed && gclSupplyDonor(spawnRoom)) {
                 const tasks = [UtilsTask.taskFlag(flag, "GCLCarrier", "RegisterGCLCarrier")];
                 StationHive.trySpawn(spawnRoom, spawnRoom.name, pro.carrier, pro.carrierRole, tasks);
             }
