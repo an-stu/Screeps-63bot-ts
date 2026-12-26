@@ -1,4 +1,5 @@
-// Dynamic OP_SPAWN: skip surplus spawn capacity, buff minimal subset, timing-aware target choice.
+// OP_SPAWN: keep only ONE primary spawn buffed without interruption (gapless refresh),
+// add temporary extra buffs only when 1 is not enough (cap N-1), drop extras back to 1 on lower load.
 const assert = require("node:assert/strict");
 const mock = require("./mock-sandbox.cjs");
 
@@ -6,12 +7,20 @@ const { sandbox: s } = mock.loadTsBundle({ otherShard: true, extraConstants: moc
 const PWR_SPAWN = s.PWR_OPERATE_SPAWN;
 
 function makeSpawn(name, remainingTime, buffLevel = 0, buffLeft = 0) {
-    const effects = buffLevel > 0 ? [{ effect: PWR_SPAWN, power: PWR_SPAWN, level: buffLevel, ticksRemaining: buffLeft }] : [];
+    const effects = buffLevel > 0
+        ? [{ effect: PWR_SPAWN, power: PWR_SPAWN, level: buffLevel, ticksRemaining: buffLeft, endAbs: s.Game.time + buffLeft }]
+        : [];
     return {
         name, id: "id_" + name, my: true, effects,
         spawning: remainingTime == null ? null : { name: "c_" + name, remainingTime },
         isActive: () => true,
     };
+}
+
+function syncSpawn(sp, now, nextRemaining) {
+    sp.effects = (sp.effects || []).filter(e => (e.endAbs ?? now) > now)
+        .map(e => Object.assign(e, { ticksRemaining: e.endAbs - now }));
+    sp.spawning = nextRemaining == null ? null : { name: "c_" + sp.name, remainingTime: nextRemaining };
 }
 
 function makePc(room, level = 5, ops = 500) {
@@ -29,11 +38,10 @@ function makePc(room, level = 5, ops = 500) {
     pc.usePower = (powerId, target) => {
         pc.usedPowers = pc.usedPowers || [];
         pc.usedPowers.push([powerId, target.name, s.Game.time]);
-        target.effects = [{ effect: PWR_SPAWN, power: PWR_SPAWN, level, ticksRemaining: 1000 }];
+        target.effects = [{ effect: PWR_SPAWN, power: PWR_SPAWN, level, ticksRemaining: 1000, endAbs: s.Game.time + 1000 }];
         pc.powers[PWR_SPAWN].cooldown = 300;
         return s.OK;
     };
-    pc.addTask = (t) => { pc.headTaskObj = t.obj || t; return pc; };
     return pc;
 }
 
@@ -45,125 +53,136 @@ function makeRoom(name, spawns) {
     };
 }
 
+function castIfRequested(pc, target) {
+    if (!target) return false;
+    // Simulate walking/exec on a later tick without cooldown block interfering with decision: call OpSpawn directly with fresh target ref.
+    pc.headTaskObj = pc.mainRoom().spawn.find(s2 => s2.id === target.id) || target;
+    pc.OpSpawn();
+    return true;
+}
+
 s.Memory.crossShardGarrisons = {};
 s.ManagerFlags.getFlagsByPrefix = () => [];
 
-// 1. E58S26 regression: 3 idle spawns with leftover L4 buffs + garrison backlog -> no new OP_SPAWN,
-//    and once leftovers expire under continued low load, they are NOT refreshed.
-const rE58 = makeRoom("E58S26", [
-    makeSpawn("S1", null, 4, 600),
-    makeSpawn("S2", null, 4, 300),
-    makeSpawn("S3", null, 4, 100),
-]);
-const pE58 = makePc(rE58, 5);
-pE58.hasPBInRoom = () => true; // even with PB task flag, idle capacity means surplus
-s.Game.time = 1000;
-assert.equal(pE58.needOpSpawn(), false, "surplus idle spawns never trigger OP_SPAWN even with PB flag");
-
-for (let t = 1001; t <= 1300; t++) {
+// 1. Surplus idle spawns (E58S26 regression): 3 idle spawns with leftover L4 buffs + PB flag -> no new OP_SPAWN,
+//    and after leftovers expire under low sustained load, never re-cast.
+const rSur = makeRoom("SurplusRoom", [makeSpawn("S1", null, 4, 500), makeSpawn("S2", null, 4, 200), makeSpawn("S3", null)]);
+const pSur = makePc(rSur, 5);
+pSur.hasPBInRoom = () => true;
+let surCasts = 0;
+for (let t = 1000; t <= 1600; t++) {
     s.Game.time = t;
-    // one short creep per 300 ticks on one spawn -> ~10% utilization, all buffs expired by 1600
-    const rem = t % 300 < 30 ? 30 - (t % 300) : null;
-    rE58.spawn = [makeSpawn("S1", rem), makeSpawn("S2", null), makeSpawn("S3", null)];
-    assert.equal(pE58.needOpSpawn(), false, "low sustained load must not refresh expired buffs");
+    pSur.powers[PWR_SPAWN].cooldown = 0;
+    rSur.spawn.forEach((sp, i) => syncSpawn(sp, t, i === 0 && t % 300 < 30 ? 20 : null));
+    if (pSur.needOpSpawn()) surCasts++;
 }
+assert.equal(surCasts, 0, "surplus spawn capacity never casts OP_SPAWN even with PB flag");
 
-// 2. Under moderate sustained load (2/3 busy), L5 PC buffs only ONE spawn, prefers soonest-to-finish busy spawn,
-//    respects cast spacing, and does not stack a second buff while the first already provides ample throughput.
-const rMod = makeRoom("E58S26_mod", [
-    makeSpawn("M1", 400),
-    makeSpawn("M2", 50),
-    makeSpawn("M3", null),
-]);
-const pMod = makePc(rMod, 5);
-let targetMod = null;
-for (let t = 2000; t < 2060; t++) {
+// 2. Default one-spawn mode + gapless continuity over 2000 ticks at moderate load (~65% occupancy).
+const rOne = makeRoom("ModRoom", [makeSpawn("M1", 350), makeSpawn("M2", 40), makeSpawn("M3", null)]);
+const pOne = makePc(rOne, 5);
+let firstCastT = -1;
+let primaryId = null;
+let primaryGapTicks = 0;
+let maxBuffedSeen = 0;
+let castCount = 0;
+
+for (let t = 2000; t < 4500; t++) {
     s.Game.time = t;
-    rMod.spawn[0].spawning.remainingTime = 100 + ((t * 7) % 300);
-    rMod.spawn[1].spawning.remainingTime = 20 + (t % 40);
-    rMod.spawn[2].spawning = t % 3 === 0 ? { remainingTime: 60 } : null; // avg busy ~0.83
-    const tNow = pMod.needOpSpawn();
-    if (tNow) targetMod = tNow;
-}
-assert.ok(targetMod, "sustained high spawn occupancy should trigger OP_SPAWN");
-assert.ok(targetMod.spawning, "target must be a busy spawning spawn, never an idle surplus spawn");
-assert.equal(targetMod.name, "M2", "among unbuffed busy spawns, pick smallest remainingTime to consume buff soonest");
+    pOne.powers[PWR_SPAWN].cooldown = Math.max(0, (pOne.powers[PWR_SPAWN].cooldown || 0) - 1);
+    // Steady ~62% busy: well above start gate 0.55, well below extra-buff overload 0.85.
+    const m1Rem = 100 + ((t * 7) % 200);
+    const m2Rem = t % 3 !== 2 ? 40 + (t % 80) : null; // M2 busy 2/3 of ticks
+    const m3Rem = t % 5 === 0 ? 60 : null;             // M3 busy 1/5 of ticks -> avg (1+0.67+0.2)/3 = 0.62
+    for (const sp of rOne.spawn) sp.spawning = null;
+    syncSpawn(rOne.spawn[0], t, m1Rem);
+    syncSpawn(rOne.spawn[1], t, m2Rem);
+    syncSpawn(rOne.spawn[2], t, m3Rem);
+    // Preserve existing buff objects on primary across syncSpawn (syncSpawn filters endAbs, keeps them).
 
-// Execute OpSpawn task at in-range position.
-s.Game.time = 2100;
-rMod.spawn = [makeSpawn("M1", 350), makeSpawn("M2", 30), makeSpawn("M3", null)];
-pMod.powers[PWR_SPAWN].cooldown = 0;
-pMod.headTaskObj = pMod.needOpSpawn() || rMod.spawn[1];
-pMod.needOpSpawn = s.PowerCreep.prototype.needOpSpawn; // keep prototype
-// Directly invoke OpSpawn with explicit target M2 via needOpSpawn first:
-pMod.powers[PWR_SPAWN].cooldown = 0;
-const realTarget = pMod.needOpSpawn();
-pMod.headTaskObj = realTarget;
-pMod.OpSpawn();
-assert.equal(pMod.usedPowers.length, 1, "OpSpawn casts once on validated target");
-assert.ok(rMod.spawn.some(sp => sp.effects.length), "one spawn now buffed");
-const buffedCountAfterFirst = rMod.spawn.filter(sp => sp.effects.length).length;
-assert.equal(buffedCountAfterFirst, 1);
-
-// 1 spawn with L5 (20% time -> 5x throughput) suffices for a 3-spawn room: keep casting window for 900 ticks, never add 2nd buff.
-const buffLeftMap = {};
-for (const sp of rMod.spawn) buffLeftMap[sp.name] = sp.effects.length ? 1000 : 0;
-for (let t = 2101; t <= 3000; t++) {
-    s.Game.time = t;
-    pMod.powers[PWR_SPAWN].cooldown = 0;
-    rMod.spawn = rMod.spawn.map((sp, i) => {
-        const remaining = 150 + ((t + i * 37) % 100);
-        buffLeftMap[sp.name] = Math.max(0, buffLeftMap[sp.name] - 1);
-        const next = makeSpawn(sp.name, remaining);
-        next.effects = buffLeftMap[sp.name] > 0
-            ? [{ effect: PWR_SPAWN, power: PWR_SPAWN, level: 5, ticksRemaining: buffLeftMap[sp.name] }]
-            : [];
-        return next;
-    });
-    const tPick = pMod.needOpSpawn();
-    if (tPick) {
-        pMod.headTaskObj = tPick;
-        pMod.OpSpawn();
+    const pick = pOne.needOpSpawn();
+    if (pick) {
+        const beforeId = pOne.memory.opSpawnId;
+        castIfRequested(pOne, pick);
+        if (firstCastT < 0) {
+            firstCastT = t;
+            primaryId = pOne.memory.opSpawnId;
+            assert.equal(pick.name, "M2", "initial target picks smallest remainingTime busy spawn");
+        } else {
+            assert.equal(pOne.memory.opSpawnId, primaryId, "never switches primary buffed spawn");
+        }
+        assert.ok(castCount < 20, "sanity");
+        castCount++;
     }
-    const activeBuffs = rMod.spawn.filter(sp => sp.effects && sp.effects.some(e => (e.effect ?? e.power) === PWR_SPAWN && e.ticksRemaining > 0)).length;
-    assert.ok(activeBuffs <= 1, "L5 OP_SPAWN on 3-spawn room keeps at most 1 buffed spawn (t=" + t + ")");
+    if (firstCastT >= 0) {
+        const primarySpawn = rOne.spawn.find(sp => sp.id === primaryId);
+        const hasBuff = primarySpawn.effects.some(e => e.ticksRemaining > 0);
+        if (t > firstCastT && !hasBuff) primaryGapTicks++;
+    }
+    const activeBuffs = rOne.spawn.filter(sp => sp.effects.some(e => e.ticksRemaining > 0)).length;
+    maxBuffedSeen = Math.max(maxBuffedSeen, activeBuffs);
 }
+assert.ok(firstCastT > 0, "moderate sustained load triggers primary buff");
+assert.equal(primaryGapTicks, 0, "primary spawn OP_SPAWN never drops to 0 between refreshes over thousands of ticks");
+assert.equal(maxBuffedSeen, 1, "at moderate load only 1 spawn is OP'd the whole time");
+assert.ok(castCount <= 4, "long duration refresh saves ops instead of casting every cooldown (casts=" + castCount + ")");
 
-// 3. Weak L1 OP_SPAWN (factor 0.9): under extreme sustained load allows more buffed spawns, but never all N (cap N-1 = 2).
-const rL1 = makeRoom("L1Room", [makeSpawn("A", 400), makeSpawn("B", 300), makeSpawn("C", 200)]);
-const pL1 = makePc(rL1, 1);
-for (let t = 4000; t <= 4800; t++) {
+// 3. Escalation when 1 spawn is NOT enough: full saturation -> add temporary buffs but cap at N-1 (=2 of 3),
+//    and primary stays continuously buffed. When load eases, extras expire and return to only 1.
+const rEsc = makeRoom("EscRoom", [makeSpawn("E1", 300), makeSpawn("E2", 280), makeSpawn("E3", 260)]);
+const pEsc = makePc(rEsc, 5);
+let escMaxBuffs = 0;
+let escPrimaryGaps = 0;
+let escPrimaryFirst = -1;
+let escPrimaryId = null;
+
+for (let t = 10000; t < 13500; t++) {
     s.Game.time = t;
-    rL1.spawn = rL1.spawn.map((sp, i) => {
-        const next = makeSpawn(sp.name, 200 + ((t + i * 50) % 200));
-        next.effects = (sp.effects || []).filter(e => t < (e.endAbs || 0));
-        return next;
-    });
-    pL1.powers[PWR_SPAWN].cooldown = 0;
-    pL1.usePower = (pid, target) => {
-        target.effects = [{ effect: PWR_SPAWN, power: PWR_SPAWN, level: 1, ticksRemaining: 1000, endAbs: t + 1000 }];
-        return s.OK;
-    };
-    const pick = pL1.needOpSpawn();
-    if (pick) { pL1.headTaskObj = pick; pL1.OpSpawn(); }
-    const cnt = rL1.spawn.filter(sp => (sp.effects || []).length > 0).length;
-    assert.ok(cnt <= 2, "never buffs all 3 spawns even for weak L1 at full load");
+    pEsc.powers[PWR_SPAWN].cooldown = Math.max(0, (pEsc.powers[PWR_SPAWN].cooldown || 0) - 1);
+    const overloaded = t < 11500; // first 1500 ticks 100% saturated; next 2000 ticks moderate (~60%)
+    for (let i = 0; i < 3; i++) {
+        const rem = overloaded ? 150 + ((t + i * 40) % 200) : (i < 2 ? 120 + ((t + i * 30) % 100) : (t % 4 === 0 ? 50 : null));
+        syncSpawn(rEsc.spawn[i], t, rem);
+    }
+    const pick = pEsc.needOpSpawn();
+    if (pick) {
+        castIfRequested(pEsc, pick);
+        if (escPrimaryFirst < 0) { escPrimaryFirst = t; escPrimaryId = pEsc.memory.opSpawnId; }
+    }
+    if (escPrimaryFirst >= 0 && t > escPrimaryFirst) {
+        const ps = rEsc.spawn.find(sp => sp.id === escPrimaryId);
+        if (!ps.effects.some(e => e.ticksRemaining > 0)) escPrimaryGaps++;
+    }
+    const activeBuffs = rEsc.spawn.filter(sp => sp.effects.some(e => e.ticksRemaining > 0)).length;
+    escMaxBuffs = Math.max(escMaxBuffs, activeBuffs);
 }
-assert.ok(rL1.spawn.filter(sp => (sp.effects || []).length > 0).length >= 1, "weak L1 still buffs under full load");
+assert.equal(escPrimaryGaps, 0, "primary buff stays uninterrupted even while extra buffs come and go");
+assert.equal(escMaxBuffs, 2, "under full overload adds exactly 1 extra buff (cap N-1=2), never buffs all 3");
+// After ~2000 ticks of moderate load (extra buff duration 1000 max, expires within 1000), extras must be gone -> exactly 1 buffed.
+const finalActive = rEsc.spawn.filter(sp => sp.effects.some(e => e.ticksRemaining > 0));
+assert.equal(finalActive.length, 1, "after overload ends, extra buffs expire and only primary 1 remains");
 
-// 4. Cooldown and ops floor still respected.
-s.Game.time = 5000;
-pMod.powers[PWR_SPAWN].cooldown = 20;
-assert.equal(pMod.needOpSpawn(), false, "cooldown > 0 blocks");
-pMod.powers[PWR_SPAWN].cooldown = 0;
-pMod.store.ops = 150; // below 200 floor
-assert.equal(pMod.needOpSpawn(), false, "ops below floor blocked");
+// 4. Gates: cooldown, ops floor, power disabled.
+s.Game.time = 20000;
+const rGate = makeRoom("GateRoom", [makeSpawn("G1", 300), makeSpawn("G2", 300), makeSpawn("G3", null)]);
+const pGate = makePc(rGate, 4);
+for (let t = 19500; t < 19900; t++) { s.Game.time = t; pGate.powers[PWR_SPAWN].cooldown = 0; pGate.needOpSpawn(); }
+s.Game.time = 20000;
+pGate.powers[PWR_SPAWN].cooldown = 20;
+assert.equal(pGate.needOpSpawn(), false, "cooldown > 0 blocks cast");
+pGate.powers[PWR_SPAWN].cooldown = 0;
+pGate.store.ops = 150;
+assert.equal(pGate.needOpSpawn(), false, "ops below floor blocks cast");
+pGate.store.ops = 500;
+rGate.controller.isPowerEnabled = false;
+assert.equal(pGate.needOpSpawn(), false, "power-disabled room never casts OP_SPAWN");
 
-// 5. Single-spawn room can still buff its 1 spawn under full sustained load.
-const rOne = makeRoom("OneSpawn", [makeSpawn("Only", 300)]);
-const pOne = makePc(rOne, 3);
-for (let t = 6000; t < 6060; t++) { s.Game.time = t; pOne.needOpSpawn(); }
-s.Game.time = 6061;
-assert.equal(pOne.needOpSpawn(), rOne.spawn[0], "1-spawn room can buff its only spawn when saturated");
+// 5. Single-spawn room still works and keeps 1 spawn gapless.
+const rSingle = makeRoom("Single", [makeSpawn("Only", 200)]);
+const pSingle = makePc(rSingle, 3);
+for (let t = 30000; t < 30500; t++) { s.Game.time = t; pSingle.powers[PWR_SPAWN].cooldown = 0; pSingle.needOpSpawn(); }
+s.Game.time = 30501;
+const pTarget = pSingle.needOpSpawn();
+assert.ok(pTarget && pTarget === rSingle.spawn[0] || (pTarget && pTarget.id === rSingle.spawn[0].id), "1-spawn room buffs its only spawn");
 
 console.log("test-op-spawn-dynamic ok");

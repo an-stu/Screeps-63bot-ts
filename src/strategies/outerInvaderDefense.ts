@@ -1213,20 +1213,28 @@ function run(creep: any, task: any): any {
     return plan.kind === "pair" ? fightPair(creep, task, op, mates, enemies) : fightSingle(creep, task, op, plan, enemies);
 }
 
-/** 侦察爬主循环（SCOUT）：tripwire 模式只守入口；否则到房记录情报后自尽。 */
+/** 侦察爬主循环（SCOUT）：tripwire 模式只守入口；一次性侦察完成任务立即自杀，不回主房 recycle。 */
 (Creep.prototype as any).outerInvaderScout = function (this: any): any {
     const task = this.lastTask();
     const room = Game.rooms[task.roomName];
-    if (task.keeperReturning)
-        return this.room.name === task.home ? recycle(this, task, false) : moveRoom(this, task.home);
+    // 兼容旧任务上遗留的 keeperReturning 标记：不再走回主房回收，直接就地自尽。
+    if (task.keeperReturning) {
+        const home = Memory.rooms[task.home];
+        if (home?.outerInvaderScout === this.name) delete home.outerInvaderScout;
+        return this.suicide();
+    }
     if (task.garrisonTripwire) {
         const cfg = global.CrossShardGarrison?.config(task.home);
         const report = room && global.CrossShardGarrison?.reportTripwire(room, task.home);
         if (!cfg || cfg.active === false || (!room && Game.time >= task.arriveBy)) task.tripwireReturning = true;
         if (this.room.name === task.roomName && report?.enemies.some((e: any) => (e.attack || e.ranged)
             && Math.max(Math.abs(this.pos.x - e.x), Math.abs(this.pos.y - e.y)) <= 6)) task.tripwireReturning = true;
-        if (task.tripwireReturning)
-            return this.room.name === task.home ? recycle(this, task, false) : moveRoom(this, task.home);
+        if (task.tripwireReturning) {
+            // 守望结束/取消后不跑回主房 recycle，当场释放登记并自杀。
+            const home = Memory.rooms[task.home];
+            if (home?.outerInvaderScout === this.name) delete home.outerInvaderScout;
+            return this.suicide();
+        }
         if (this.room.name !== task.roomName) return moveRoom(this, task.roomName);
         // 只在入口附近保视野，不因接触往深处压；tripwire 不是经济侦察，也不登记外矿
         const { x, y } = this.pos;
@@ -1244,16 +1252,7 @@ function run(creep: any, task: any): any {
         }
         const home = Memory.rooms[task.home];
         if (home?.outerInvaderScout === this.name) delete home.outerInvaderScout;
-        // 中九房（有 keeper lair）没有 Invader：登记完站点记忆就回主房回收，
-        // 不再原地自杀（用户要求零阵亡；1-MOVE 侦察爬在 SK 房边缘也不逗留）。
-        const keeperRoom = room && (room.find(FIND_STRUCTURES)
-            .some((s: any) => s.structureType === STRUCTURE_KEEPER_LAIR)
-            || Number(Memory.rooms[room.name]?.outerLairCount) > 0);
-        if (keeperRoom) {
-            task.keeperReturning = true;
-            return this.room.name === task.home ? recycle(this, task, false) : moveRoom(this, task.home);
-        }
-        // 一次性情报已入库（或到达窗口过期）；无货可回，保留目标房 retry 计时后就地自尽
+        // 一次性情报已入库（或到达窗口过期），包括无防守需求的中九/Keeper Lair 房：一律就地自杀，不回程 recycle。
         return this.suicide();
     }
     return moveRoom(this, task.roomName);

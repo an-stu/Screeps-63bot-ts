@@ -221,7 +221,9 @@ PowerCreep.prototype.hasPBInRoom = function (this: PowerCreep, room: Room): bool
 const OP_SPAWN_LOAD_WINDOW = 200;       // 滚动孵化占用率统计窗口（tick）
 const OP_SPAWN_MIN_AVG_BUSY = 0.55;     // 持续平均占用率低于此值视为 spawn 余量充足
 const OP_SPAWN_MIN_SPAN = 20;           // 至少积累这么久样本才采信滚动均值
-const OP_SPAWN_MIN_CAST_INTERVAL = 60;  // 同房间两次 OP_SPAWN 最小间隔，避免短时把全房挂满
+const OP_SPAWN_MIN_CAST_INTERVAL = 60;  // 新加开/首开时的最小间隔（主位续杯不受此限，保证不断档）
+const OP_SPAWN_REFRESH_LEAD = 40;       // 主加速位效果剩余 <40 tick 时原地续杯，避免断档
+const OP_SPAWN_EXTRA_MIN_BUSY = 0.85;   // 1 个主加速位不够（滚动占用仍 ≥85%）时才加开临时加速
 
 interface SpawnLoadSample { t: number; ratio: number }
 const spawnLoadSamples: Record<string, SpawnLoadSample[]> = {};
@@ -238,20 +240,18 @@ function recordSpawnLoad(room: any, activeCount: number, busyCount: number): { a
     const now = Game.time;
     const list = spawnLoadSamples[key] || (spawnLoadSamples[key] = []);
     const last = list[list.length - 1];
-    if (!last || last.t !== now) {
-        if (last && now - last.t > 1) list.push({ t: now - 1, ratio: last.ratio });
-        list.push({ t: now, ratio });
-    } else {
-        last.ratio = ratio;
-    }
+    if (!last || last.t !== now) list.push({ t: now, ratio });
+    else last.ratio = ratio;
     const cutoff = now - OP_SPAWN_LOAD_WINDOW;
     while (list.length > 2 && list[1].t < cutoff) list.shift();
+    if (list.length > 400) list.splice(0, list.length - 400);
     const start = Math.max(list[0].t, cutoff);
     let weight = 0;
     let busySum = 0;
     for (let i = 0; i < list.length; i++) {
         const a = Math.max(list[i].t, start);
-        const b = i + 1 < list.length ? Math.min(list[i + 1].t, now) : now;
+        // 每个样本最多代表其后 30 tick；未观测的大段空窗不计入分母，避免把旧快照平铺成整段负载。
+        const b = Math.min(i + 1 < list.length ? Math.min(list[i + 1].t, now) : now, a + 30);
         if (b > a) {
             weight += b - a;
             busySum += list[i].ratio * (b - a);
@@ -260,16 +260,16 @@ function recordSpawnLoad(room: any, activeCount: number, busyCount: number): { a
     return { avgBusy: weight > 0 ? busySum / weight : ratio, span: weight };
 }
 
-/** 有 k 个 spawn 带 OP_SPAWN（耗时倍率 f）时的等效孵化吞吐（以未加速 spawn 数计）。 */
-function spawnThroughput(spawnCount: number, buffedCount: number, factor: number): number {
-    const f = factor > 0 && factor <= 1 ? factor : 1;
-    return (spawnCount - buffedCount) + buffedCount / f;
+/** spawn 上生效中的 OP_SPAWN 效果（无则 undefined）。 */
+function opSpawnEffect(spawn: any): any {
+    if (!spawn?.effects) return undefined;
+    return spawn.effects.find((e: any) => (e.effect ?? e.power) === PWR_OPERATE_SPAWN
+        && (e.ticksRemaining == null || e.ticksRemaining > 0));
 }
 
 /** spawn 是否已带有生效中的 OP_SPAWN 效果。 */
 function spawnPowerActive(spawn: any): boolean {
-    return !!(spawn.effects && spawn.effects.some((e: any) => (e.effect ?? e.power) === PWR_OPERATE_SPAWN
-        && (e.ticksRemaining == null || e.ticksRemaining > 0)));
+    return !!opSpawnEffect(spawn);
 }
 
 /** 当前 ops 地板：基础 200，容量悬崖房再加上一次 OP_STORAGE 的 ops。 */
@@ -288,53 +288,17 @@ function garrisonQueue(room: any): boolean {
     });
 }
 
-/**
- * 动态挑选值得放 OP_SPAWN 的 spawn：
- * 1. 当前过半 spawn 空闲（nowBusy < 0.5）说明孵化产能本身有余量，即使挂着 PB/驻军旗也不烧 ops；
- * 2. 要求持续滚动负载达标（或紧急排队/全忙且剩余时间足够长），避免被单 tick 忙毛刺骗出技能；
- * 3. 按 PC 的 OP_SPAWN 等级算有效吞吐 `(N-k) + k/f`，只放行「负载 × 1.25」所需的**最少**加速个数 k，
- *    且 N>=2 时 k 上限恒为 N-1（至少留 1 个普通速度 spawn），不再把全房 spawn 挂满加速；
- * 4. 优先选「正在孵化且 remainingTime 最短（最快出爬接下一单）」的未加速 spawn，而不是空闲 spawn。
- */
-function nextSpawn(pc: any, room: any): any {
-    const spawns = room?.spawn;
-    if (!room?.my || !spawns?.length || room.controller?.isPowerEnabled === false) return false;
-    const activeSpawns = spawns.filter((s: any) => s.my !== false && s.isActive?.() !== false);
+function bestUnbuffedSpawn(room: any, activeSpawns: any[], urgent: boolean, nowBusy: number, excludeId?: string): any {
     const n = activeSpawns.length;
-    if (!n) return false;
     const busyCount = activeSpawns.filter((s: any) => !!(s.spawning || room.spawnedMap?.[s.id])).length;
-    const nowBusy = busyCount / n;
-    const { avgBusy, span } = recordSpawnLoad(room, n, busyCount);
-    if (nowBusy < 0.5) return false;
-
-    const power = pc.powers?.[PWR_OPERATE_SPAWN];
-    const level = power?.level || 1;
-    const factor = POWER_INFO[PWR_OPERATE_SPAWN]?.effect?.[level - 1] ?? 0.5;
-    const urgent = garrisonQueue(room) || pc.hasPBInRoom(room);
-    const longestRemaining = activeSpawns.reduce((m: number, s: any) =>
-        Math.max(m, s.spawning?.remainingTime ?? 0), 0);
-    const sustained = span >= OP_SPAWN_MIN_SPAN ? avgBusy >= OP_SPAWN_MIN_AVG_BUSY : nowBusy >= 0.75;
-    if (!sustained && !(urgent && nowBusy >= 0.67) && !(nowBusy >= 1 && longestRemaining >= 120)) return false;
-
-    if (Game.time - (lastOpSpawnCast[spawnLoadKey(room)] ?? -100000) < OP_SPAWN_MIN_CAST_INTERVAL) return false;
-    const load = Math.max(span >= OP_SPAWN_MIN_SPAN ? avgBusy : 0, nowBusy >= 1 ? 0.85 : 0) * n;
-    const targetCap = load * 1.25;
-    const maxBuffedCap = n >= 2 ? n - 1 : 1;
-    let maxBuffed = maxBuffedCap;
-    for (let k = 1; k <= maxBuffedCap; k++) {
-        if (spawnThroughput(n, k, factor) >= targetCap) { maxBuffed = k; break; }
-    }
-    const buffedCount = activeSpawns.filter(spawnPowerActive).length;
-    if (buffedCount >= maxBuffed) return false;
-
     let best: any;
     let bestKey: [number, number] | undefined;
     for (const s of activeSpawns) {
-        if (spawnPowerActive(s)) continue;
+        if (s.id === excludeId || opSpawnEffect(s)) continue;
         let key: [number, number] | undefined;
         if (s.spawning) {
             key = [0, Math.max(0, s.spawning.remainingTime || 0)];
-        } else if (urgent && busyCount >= n - 1) {
+        } else if (urgent && (busyCount >= n - 1 || nowBusy >= 0.75)) {
             key = [1, room.spawnedMap?.[s.id] ? 1 : 0];
         }
         if (key && (!bestKey || key[0] < bestKey[0] || (key[0] === bestKey[0] && key[1] < bestKey[1]))) {
@@ -345,21 +309,85 @@ function nextSpawn(pc: any, room: any): any {
     return best || false;
 }
 
-/** 是否该给 spawn 放 OP_SPAWN（按实际孵化负载动态决定数量与时机，余量足不放）。 */
+/**
+ * 动态 OP_SPAWN（用户要求：spawn 时间够就只 OP 一个、保证不断档；不够再动态加）：
+ * 1. 默认只锁一个主加速 spawn（memory.opSpawnId），剩余效果 <40 tick 时直接续同一个 spawn，不等归零、不换目标；
+ *    主位续杯不受同房间 60 tick 间隔限制（PC 自身 OP_SPAWN 冷却 300 tick 早已转完），保证加速窗口无缝衔接。
+ * 2. 余量充足（低占用滞回线）时主位不再续、任其自然到期省 ops；之后重新启动仍优先回原主位。
+ * 3. 只有主位效果还很新（>150 tick）且整房 spawn 滚动占用仍 ≥85%（1 个加速不够）时，才逐个临时加开加速，
+ *    上限 N-1（至少留 1 个普通位）；负载低于 85% 后不再续临时位，让其自然到期回落到 1 个主位。
+ */
+function nextSpawn(pc: any, room: any): any {
+    const spawns = room?.spawn;
+    if (!room?.my || !spawns?.length || room.controller?.isPowerEnabled === false) return false;
+    const activeSpawns = spawns.filter((s: any) => s.my !== false && s.isActive?.() !== false);
+    const n = activeSpawns.length;
+    if (!n) return false;
+    const busyCount = activeSpawns.filter((s: any) => !!(s.spawning || room.spawnedMap?.[s.id])).length;
+    const nowBusy = busyCount / n;
+    const { avgBusy, span } = recordSpawnLoad(room, n, busyCount);
+    const urgent = garrisonQueue(room) || pc.hasPBInRoom(room);
+    const longestRemaining = activeSpawns.reduce((m: number, s: any) =>
+        Math.max(m, s.spawning?.remainingTime ?? 0), 0);
+    const sustained = span >= OP_SPAWN_MIN_SPAN ? avgBusy >= OP_SPAWN_MIN_AVG_BUSY : nowBusy >= 0.75;
+
+    pc.memory ||= {};
+    // 只在真正返回施放目标时才写 opSpawnId：未施放的 tick 提前锁定会把首开目标锁死在旧快照上。
+    const primary = activeSpawns.find((s: any) => s.id && s.id === pc.memory.opSpawnId)
+        || bestUnbuffedSpawn(room, activeSpawns, urgent, nowBusy)
+        || activeSpawns.find((s: any) => s.id) || activeSpawns[0];
+    const primaryBuff = primary ? opSpawnEffect(primary) : undefined;
+    const buffedCount = activeSpawns.filter(spawnPowerActive).length;
+
+    // 1) 已有主位加速：按滞回线决定是否继续维持；维持则临到期 <40t 原地续杯，平时不另开新位（除非 1 个不够）。
+    if (primaryBuff) {
+        const keepPrimary = urgent || nowBusy >= 0.34 || avgBusy >= 0.4;
+        if (!keepPrimary) return false;
+        if (primary?.id) pc.memory.opSpawnId = primary.id;
+        const rem = primaryBuff.ticksRemaining;
+        if (rem == null || rem < OP_SPAWN_REFRESH_LEAD) return primary;
+    } else {
+        // 2) 当前主位未加速（首开或到期后重开）：要求负载确实吃紧才开，优先开回主位本身。
+        const want = sustained || (urgent && nowBusy >= 0.67) || (nowBusy >= 1 && longestRemaining >= 120);
+        if (!want) return false;
+        if (Game.time - (lastOpSpawnCast[spawnLoadKey(room)] ?? -100000) < OP_SPAWN_MIN_CAST_INTERVAL) return false;
+        const chosen = (primary && !opSpawnEffect(primary) && (primary.spawning || nowBusy >= 0.67))
+            ? primary : bestUnbuffedSpawn(room, activeSpawns, urgent, nowBusy, undefined);
+        if (chosen) {
+            if (chosen.id) pc.memory.opSpawnId = chosen.id;
+            return chosen;
+        }
+        return false;
+    }
+
+    // 3) 主位加速仍很新且整房仍持续高占用（1 个不够）：临时加开 1 个额外位（上限 N-1，负载回落自动退出）。
+    const primaryFresh = primaryBuff.ticksRemaining == null || primaryBuff.ticksRemaining > 150;
+    const overloaded = span >= 60 && avgBusy >= OP_SPAWN_EXTRA_MIN_BUSY && nowBusy >= 0.75;
+    if (!primaryFresh || !overloaded) return false;
+    const maxBuffedCap = n >= 2 ? n - 1 : 1;
+    if (buffedCount >= maxBuffedCap) return false;
+    if (Game.time - (lastOpSpawnCast[spawnLoadKey(room)] ?? -100000) < OP_SPAWN_MIN_CAST_INTERVAL) return false;
+    return bestUnbuffedSpawn(room, activeSpawns, urgent, nowBusy, primary.id);
+}
+
+/** 是否该给 spawn 放 OP_SPAWN（默认只 OP 一个主位并保证不断档，不够再动态加，余量足不烧 ops）。 */
 PowerCreep.prototype.needOpSpawn = function (this: any): StructureSpawn | false {
     const power = this.powers[PWR_OPERATE_SPAWN];
+    // 冷却中也先调 nextSpawn 采样负载，否则 300t 冷却造成样本空洞、解锁瞬间 avgBusy 失真。
+    const target = power ? nextSpawn(this, this.mainRoom()) : false;
     if (!power || power.cooldown > 0 || (this.store[RESOURCE_OPS] || 0) < spawnOpsFloor(this)) return false;
-    return nextSpawn(this, this.mainRoom());
+    return target;
 };
 
-/** 给 spawn 放 OP_SPAWN；执行前复核需求仍在，成功记录施法时间，失败/冷却/过剩直接弹栈。 */
+/** 给 spawn 放 OP_SPAWN（含主位临到期续杯）；执行前复核仍是当前应放目标，成功记录时间，否则弹栈。 */
 PowerCreep.prototype.OpSpawn = function (this: any): void {
     const power = this.powers[PWR_OPERATE_SPAWN];
     const spawn = this.lastTaskObj();
     const room = this.mainRoom();
-    if (!power || power.cooldown > 0 || !spawn || spawnPowerActive(spawn) || !room
+    const target = room ? nextSpawn(this, room) : false;
+    if (!power || power.cooldown > 0 || !spawn || !room
         || (this.store[RESOURCE_OPS] || 0) < spawnOpsFloor(this)
-        || !nextSpawn(this, room)) {
+        || !target || target.id !== spawn.id) {
         this.popTask().execLastTask();
         return;
     }
