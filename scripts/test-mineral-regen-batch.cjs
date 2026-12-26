@@ -86,6 +86,14 @@ assert.equal(pc.needOpMineral(), mineral, "退避结束重试");
 s.Game.time = 10000;
 delete pc.memory.opMineralBlocked;
 
+// 攒够批量后停止续效果（矿量 >= 10000）
+mineral.mineralAmount = 10000;
+mineral.ticksToRegeneration = 0;
+mineral.effects = [];
+assert.equal(pc.needOpMineral(), false, "矿量达批量后不再续 REGEN 效果");
+mineral.mineralAmount = 500;
+assert.equal(pc.needOpMineral(), mineral, "低于批量恢复续效果");
+
 // 配置覆盖
 s.Memory.marketSettings.mineralRegenOpsFloor = 500;
 pc.store.ops = 499;
@@ -132,8 +140,13 @@ assert.equal(spawnCalls, 0, "有 REGEN_MINERAL 且 5000 < 10000 不派矿爬");
 assert.equal(data.regenHarvesting, undefined);
 
 mineral.mineralAmount = 10000;
+mineral.effects = effects([{ ticksRemaining: 80 }]);
 SM.trySpawnHarKeeper(room);
-assert.equal(spawnCalls, 1, "达到 10000 派矿爬");
+assert.equal(spawnCalls, 0, "达标但 REGEN 效果未到期时不派矿爬（防止采空又被补矿）");
+assert.equal(data.regenHarvesting, undefined);
+mineral.effects = [];
+SM.trySpawnHarKeeper(room);
+assert.equal(spawnCalls, 1, "效果到期后派矿爬");
 assert.equal(data.regenHarvesting, true, "进入一次性采收标记");
 
 // 采收中途矿量降到门槛下但标记已置：允许补员

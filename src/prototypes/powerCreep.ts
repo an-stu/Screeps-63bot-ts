@@ -70,8 +70,10 @@ const OP_SOURCE_WAIT_TIME = 50;
  * source 要几十格，路上每一 tick 都「不在射程内」但一直在动。10-10 第一版写的
  * 就是无条件计数，结果走到第 3 tick 就被判够不到、把 source 冷藏 200 tick ——
  * 12 只 PC 的 2 个 source 全被标记，**26/26 source 一个 REGEN 都没有**。
+ * 2026-12-26 重建后 3 tick 阈值又误伤：新 PC 在 spawn 口被挤住 3 tick 就把两源
+ * 都标记不可达（P0/E58S26 双源 0 覆盖）；提高到 15 tick 容忍临时堵路。
  */
-const OP_SOURCE_STUCK_ATTEMPTS = 3;
+const OP_SOURCE_STUCK_ATTEMPTS = 15;
 /** 记成不可达的时长（tick），到点自动重试，不会永久放弃。 */
 const OP_SOURCE_UNREACHABLE_TTL = 200;
 
@@ -576,9 +578,12 @@ PowerCreep.prototype.needOpMineral = function (this: any): any {
     if (obj.regenHarvesting) return false; // 已攒够，矿爬正在一次性采收：暂停续效果
     const mineral = Game.getObjectById(obj.id);
     // 采尽/再生中的矿不吃 REGEN_MINERAL（usePower 会 OK 但无效果/无冷却，不能每 tick 空放）。
-    if (mineral && (mineral as any).mineralAmount > 0 && !(mineral as any).ticksToRegeneration
-        && (!(mineral as any).effects || !(mineral as any).effects.length
-            || (mineral as any).effects.head().ticksRemaining < 5)) {
+    if (!mineral || !((mineral as any).mineralAmount > 0) || (mineral as any).ticksToRegeneration) return false;
+    // 已攒够批量：不再续效果，等最后一次效果自然走完（<=100t）后由矿爬一次性采到 0。
+    if (global.StationMineral && StationMineral.mineralRegenHarvestAmount
+        && (mineral as any).mineralAmount >= StationMineral.mineralRegenHarvestAmount(room)) return false;
+    if (!(mineral as any).effects || !(mineral as any).effects.length
+        || (mineral as any).effects.head().ticksRemaining < 5) {
         return mineral;
     }
     return false;

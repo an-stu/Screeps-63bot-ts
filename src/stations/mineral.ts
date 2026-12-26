@@ -272,11 +272,13 @@ const pro = {
         });
 
         data.creeps = data.creeps.filter((e: string) => Game.getObjectById(e));
-        // REGEN_MINERAL 房间：矿量没攒到门槛前不派矿爬；达标后进入 harvested 一次性采完（中途补员仍允许）。
+        // REGEN_MINERAL 房间：先攒矿，达标且最后一次 REGEN 效果自然到期后才派矿爬，
+        // 一次性采到 0（中途补员允许），避免采空后又被脉冲补矿、挡住 50k 自然再生。
         if (pro.regenMineralPc(room) && !data.regenHarvesting) {
             if (data.creeps.length) data.regenHarvesting = true;
             else {
                 if (mineral.mineralAmount < pro.mineralRegenHarvestAmount(room)) return;
+                if ((mineral as any).effects && (mineral as any).effects.length) return;
                 data.regenHarvesting = true;
             }
         }
