@@ -164,6 +164,7 @@ const pro = {
             else if ((obj = pc.needOpTower())) pc.addTask(UtilsTask.task(obj, "OpTower"));
             else if ((obj = pc.needOpPowerSpawn())) pc.addTask(UtilsTask.task(obj, "OpPowerSpawn"));
             else if ((obj = pc.needOpMineral())) pc.addTask(UtilsTask.task(obj, "OpMineral"));
+            else if ((obj = pc.needOpLab())) pc.addTask(UtilsTask.task(obj, "OpLab"));
             else if (pc.needSaveOps()) pc.saveRoomOps();
             else if (Game.time % 60 === 0 || (pc.room as any).getHostileCreeps().length) {
                 const obj2 = mainRoom.storage || mainRoom.terminal || mainRoom.powerSpawn;

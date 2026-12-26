@@ -67,4 +67,10 @@ for (const lv of [1, 2, 3]) {
 assert.equal(makePc(4).needOpLab(), labFresh, "shard3 LAB lvl4 保持原有触发");
 assert.equal(makePc(5).needOpLab(), labFresh, "shard3 LAB lvl5 保持原有触发");
 
+// PC 主循环必须真的调用 needOpLab 并挂 OpLab 任务（此前缺挂载导致永远不会施放）
+const factoryPcSrc = require("node:fs").readFileSync(
+    require("node:path").join(__dirname, "..", "src", "strategies", "factoryPowerCreep.ts"), "utf8");
+assert.match(factoryPcSrc, /pc\.needOpLab\(\)/);
+assert.match(factoryPcSrc, /UtilsTask\.task\(obj, "OpLab"\)/);
+
 console.log("test-power-lab-low-level ok");
