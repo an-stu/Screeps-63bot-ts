@@ -575,7 +575,9 @@ PowerCreep.prototype.needOpMineral = function (this: any): any {
     if (!obj || !obj.id) return false;
     if (obj.regenHarvesting) return false; // 已攒够，矿爬正在一次性采收：暂停续效果
     const mineral = Game.getObjectById(obj.id);
-    if (mineral && (!(mineral as any).effects || !(mineral as any).effects.length
+    // 采尽/再生中的矿不吃 REGEN_MINERAL（usePower 会 OK 但无效果/无冷却，不能每 tick 空放）。
+    if (mineral && (mineral as any).mineralAmount > 0 && !(mineral as any).ticksToRegeneration
+        && (!(mineral as any).effects || !(mineral as any).effects.length
             || (mineral as any).effects.head().ticksRemaining < 5)) {
         return mineral;
     }
@@ -586,7 +588,7 @@ PowerCreep.prototype.needOpMineral = function (this: any): any {
 PowerCreep.prototype.OpMineral = function (this: any): void {
     const pcPower = this.powers[PWR_REGEN_MINERAL];
     const mineral = this.lastTaskObj();
-    if (pcPower.cooldown > 5 || !mineral) {
+    if (pcPower.cooldown > 5 || !mineral || !(mineral as any).mineralAmount) {
         this.popTask().execLastTask();
         return;
     }

@@ -188,11 +188,12 @@ const pro = {
         return { mine, stop };
     },
 
-    /** 当前政策下该矿点是否值得采。 */
+    /** 当前政策下该矿点是否值得采；带 REGEN_MINERAL 的房间攒够批量后允许采（否则低价矿永远采不完）。 */
     canMine(room: any, data: any): boolean {
         if (room?.memory?.pauseMineral) return false;
         const policy = pro.getMiningPolicy(data.resType);
-        return policy.mine && (policy.stop === Infinity || pro.getMineralStock(room, data) < policy.stop);
+        const allowed = policy.mine || !!pro.regenMineralPc(room);
+        return allowed && (policy.stop === Infinity || pro.getMineralStock(room, data) < policy.stop);
     },
 
     /** 该矿的现存库存（mass store + 矿点容器）。 */
