@@ -11,8 +11,6 @@
 
 /** 不去打的房间（过道/他人控制房）。 */
 const AVOID_ROOMS: string[] = ["W35N50", "W34N50", "W33N50", "W33N60", "W32N60", "W31N60", "E44S40"];
-/** 历史遇袭过的房间：省 CPU 时也直接按 L2 强化准备。 */
-const HOSTILE_ROOMS: string[] = ['W30N53', "W30N51", "W30N52", "W30N54", "W30N55", 'W36N50', 'W37N50'];
 
 // 少于这个量的不去挖（用户 2026-10-08 从 5000 提到 6000；
 // 用户 2026-12-08：shard2 降到 4000）。
@@ -43,11 +41,15 @@ function isZorteaSpecialRoom(roomName: string): boolean {
     }
 }
 
-/** 强化档位：0 不强化、1 只 damage、2 L1（damage1+attack1）、3 L2（damage2+attack1）。 */
+/** 强化档位：0 不强化、1 只强化 TOUGH（已不作为自动选档结果）、2 L1、3 L2。 */
 const NO_BOOST = 0;
 const BOOST_DAMAGE = 1;
 const BOOST_L1 = 2;
 const BOOST_L2 = 3;
+/** 无抢窝记录时的普通波 index 上限（第 0~3 波）。 */
+const MAX_WAVE_INDEX = 3;
+/** 有玩家抢窝记忆时放宽到第 0~7 波，靠多派兵针对对方的 TOUGH 强化抢窝队。 */
+const CONTESTED_MAX_WAVE_INDEX = 7;
 
 /** 攻击手登记：进 10 格就算到位，顺手把最短 pathTime 记进旗，供后续补员算提前量。 */
 (Creep.prototype as any).registerAttackerPB = function (this: any): void {
@@ -382,29 +384,30 @@ const pro: any = {
     },
     /**
      * 这一 tick 还该不该派新波次。
-     * 当前可见的玩家威胁直接放行；普通波受 4 波上限约束；L1/L2 波要等上一波攻防阵亡。
+     * 当前可见的玩家威胁直接放行；无人抢的普通波受 4 波上限约束（有抢窝记忆放宽到 8 波多派兵）；
+     * L1/L2 波要等上一波攻防阵亡。
      */
-    pbWaveBlocked(flag: any, underAttack = false): boolean {
+    pbWaveBlocked(flag: any, underAttack = false, contested = false): boolean {
         const mem = (flag && flag.memory) || {};
         if (underAttack) return false;
-        if (mem.boostModel !== BOOST_L1 && (mem.index || 0) > 3) return true;
+        const maxIndex = contested ? CONTESTED_MAX_WAVE_INDEX : MAX_WAVE_INDEX;
+        if (mem.boostModel !== BOOST_L1 && (mem.index || 0) > maxIndex) return true;
         return ((mem.boostModel === BOOST_L1 && mem.L1Boosted)
             || (mem.boostModel === BOOST_L2 && mem.L2Boosted)) ? pro.pbFightersAlive(flag) : false;
     },
     /**
-     * 选强化档位：优先 L2，其次 L1，最后只强化 damage（强化不了就 0）。
-     * 历史遇袭过的目标房（HOSTILE_ROOMS）在省 CPU 时也直接按 L2 备料。
+     * 选强化档位：只有有人抢（当前 raider 或 Memory.powerBankAttackedRooms 有记录）才上 L2/L1；
+     * 没人抢一律正常无强化派兵，也不再退回只强化 TOUGH 的 BOOST_DAMAGE 档（不够用数量多派波次补）。
      */
     getPBBoostLevel(room: any, targetRoomName: string, preferStrongBoost: boolean): number {
-        const l2 = HOSTILE_ROOMS.includes(targetRoomName);
-        if ((preferStrongBoost || (isSaveCpu && l2)) && StationLab.boostAble(room,
+        if (preferStrongBoost && StationLab.boostAble(room,
             { [BOOST_RES.damage[2]]: 150, [BOOST_RES.attack[1]]: 600, [BOOST_RES.heal[1]]: 750 })) return BOOST_L2;
-        if ((preferStrongBoost || (isSaveCpu && !l2)) && StationLab.boostAble(room,
+        if (preferStrongBoost && StationLab.boostAble(room,
             {
                 [BOOST_RES.damage[1]]: 150, [BOOST_RES.attack[1]]: 600, [BOOST_RES.heal[0]]: 570,
                 [BOOST_RES.rangedAttack[0]]: 180
             })) return BOOST_L1;
-        return StationLab.boostAbleLevel(room, "damage", 3, 1, 1) === 1 ? BOOST_DAMAGE : NO_BOOST;
+        return NO_BOOST;
     },
     /** 把一次 Observer 判定写进观测记忆（StationObserver.watchRoom(name).pb），原地覆盖、不累积历史。 */
     recordMissionDecision(targetRoomName: string, powerBankData: any, decision: string, spawnRoomName?: string): void {
@@ -761,7 +764,10 @@ const pro: any = {
             }
 
             memory.index = memory.index || 0;
-            const respawnTime = 1450 - (memory.pathTime || 0);
+            const contested = underAttack || !!history?.[memory.roomName];
+            const respawnTime = contested
+                ? Math.max(250, 600 - (memory.pathTime || 0))
+                : 1450 - (memory.pathTime || 0);
             let needSpawn = !queueActive && (underAttack || (memory.lastSpawnTime || 0) + respawnTime < Game.time);
             const bank: any = Game.getObjectById(memory.id);
             const limited = Game.shard?.name === "shard3";
@@ -772,14 +778,14 @@ const pro: any = {
                 needSpawn = !finishing && !memory.directSpawnQueue
                     && (reinforce || (needSpawn && !pro.pbFightersAlive(flag))) && pro.canStartWave(flag);
             }
-            if (needSpawn && !reinforce && pro.pbWaveBlocked(flag, underAttack)) needSpawn = false;
+            if (needSpawn && !reinforce && pro.pbWaveBlocked(flag, underAttack, contested)) needSpawn = false;
+            if (needSpawn && !limited && flag.memory.disappearTime - Game.time <= (memory.pathTime || 150) + 200) needSpawn = false;
             // 出兵房自己的矿点无人 ⇒ 这一波让位（被打时也一样：先把矿挖回来）。
             // 不删旗、不动波次上限、不动任何优先级，keeper 到岗后下一 pass 自然恢复。
             if (needSpawn && pro.spawnRoomMiningBroken(room)) needSpawn = false;
 
             if (needSpawn && StationHive.spawnAble(room)) {
-                const preferStrongBoost = underAttack || !!history?.[memory.roomName];
-                const boostLevel = pro.getPBBoostLevel(room, memory.roomName, preferStrongBoost);
+                const boostLevel = pro.getPBBoostLevel(room, memory.roomName, contested);
                 if (underAttack && boostLevel !== BOOST_L1 && boostLevel !== BOOST_L2) {
                     // 被打了又出不了强化波：只有确定没人可派时才撤掉任务；
                     // 有人在外面就保留旗、只停补员（用户 10-10：任务要么不做、要么做完）
