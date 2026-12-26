@@ -964,7 +964,10 @@ const pro: any = {
         // 接班覆盖：按满配车体的孵化时间前置（body×3）+ 3 tick 余量；覆盖数排除即将老死的
         // 车（它们来不及接班），孵化中的新车算覆盖，所以每只老车在窗口内只补一只。
         const fullCarrierBody = StationCarry.getCarrierBodyConfig(room);
-        const carrierReplaceLead = fullCarrierBody.length * 3 + CARRIER_REPLACE_PRESPAWN;
+        const effSp = (global as any).StationSources?.effectiveSpawnTicks;
+        const spawnTicksForCarrier = effSp ? effSp.call((global as any).StationSources, room, fullCarrierBody)
+            : fullCarrierBody.length * 3;
+        const carrierReplaceLead = spawnTicksForCarrier + CARRIER_REPLACE_PRESPAWN;
         const aliveCarrierCnt = carrierList.filter((e: any) => e.spawning || !e.ticksToLive
             || e.ticksToLive > carrierReplaceLead).length;
         const haulerSaturated = carrierCnt <= 1 || avgBusy > aliveCarrierCnt * 0.85;

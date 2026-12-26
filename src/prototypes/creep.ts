@@ -270,6 +270,11 @@ Creep.prototype.execLastTask = function (this: any): any {
         if (depth === 1 && global.StationSources
             && StationSources.outerHostileSafetyFlee
             && StationSources.outerHostileSafetyFlee(this)) return this;
+        // 搬运爬每 tick 顺手捡当前格墓碑/大掉落能量（不绕路）；捡到后已压好回程任务，下面照常执行本 tick 移动。
+        if (depth === 1 && (memory.role === "outerHarvestEnergyCarrier" || memory.role === "carrier")
+            && (global.StationCarry as any)?.scavengeCurrentEnergy) {
+            (global.StationCarry as any).scavengeCurrentEnergy(this);
+        }
         if (depth === 1 && memory.role === "worker" && this.room.name === memory.roomName
             && this.room.memory?.downgradeReserveTicks && global.StrategyBuildCrossShard?.reserveUpgrade?.(this)) return this;
         // One nearby creep re-signs each owned controller after a sign-set update.

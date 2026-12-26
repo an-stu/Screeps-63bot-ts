@@ -83,12 +83,14 @@ export const sourceMethods7: any = {
         let base = Number(Memory.marketSettings && Memory.marketSettings.outerDefenseBase)
             || srcConst.OUTER_DEFENSE_TARGET_CNT;
         base = Math.max(1, Math.min(4, base));
+        // SK 窝区常态防守默认 1 只：1 只近战防守巡 3 能量源（+矿物）足够（单只闭环 <300t 重生周期）；
+        // 想手动加回多只可在 Memory.marketSettings.outerKeeperDefenseQuota 指定。
+        const keeperBase = Math.max(1, Math.min(4, Number(Memory.marketSettings && Memory.marketSettings.outerKeeperDefenseQuota) || 1));
         roomName = roomName || (room && room.name);
         if (!room) {
             const mem = (roomName && Memory.rooms[roomName]) || {};
-            // keeper 房优先按缓存的窝数算：顺序颠倒会把中九房（4 窝）压到 1 只。
             const lairs = Number(mem.outerLairCount) || 0;
-            if (lairs) return (pro.outerMineralOff(roomName) && lairs <= 4) ? 1 : Math.max(base, Math.min(4, Math.ceil(lairs / 2)));
+            if (lairs) return keeperBase;
             // 普通外矿房（没有 lair 记录）：一只防守就够，不凭想象加派。
             return 1;
         }
@@ -109,16 +111,12 @@ export const sourceMethods7: any = {
         if (invaders.length === 1) {
             const lairs = room.find(FIND_STRUCTURES)
                 .filter((s2: any) => s2.structureType === STRUCTURE_KEEPER_LAIR).length;
-            if (lairs) return Math.max(1, Math.min(4, Math.ceil(lairs / 2)));
+            if (lairs) return keeperBase;
             return 1;
         }
-        // 用户 2026-10-20：编制按 lair 数量 ÷ 2（一爬管两窝），不再按 Source Keeper 1:1。
-        // 一个 keeper 房是 4 lair / 3 源；实测 W34N55 开局 3 只 keeper 派了 3 只，
-        // 清到只剩 1 只后第 3 只就白站（且没有退役逻辑）。
-        const activeLairs = pro.defenseLairsForWork(room).length;
-        if (activeLairs === 3) return 1;
+        // SK 窝区常态配额 keeperBase（默认 1 只，覆盖全部活跃窝；不挖矿物时活跃窝不含远离源 mineral 窝）。
         const lairs = room.find(FIND_STRUCTURES).filter((s2: any) => s2.structureType === STRUCTURE_KEEPER_LAIR).length;
-        if (lairs) return Math.max(base, Math.min(4, Math.ceil(lairs / 2)));
+        if (lairs) return keeperBase;
         // 拿不到 lair 数据时按 Source Keeper 数退回旧口径。
         const keepers = hostiles.filter((c: any) => c.owner && c.owner.username === "Source Keeper").length;
         const otherFoes = hostiles.some((c: any) => !(c.owner && c.owner.username === "Invader"));

@@ -7,6 +7,33 @@ import { sourcesPro as pro, srcConst } from "./sources_shared";
 export const sourceMethods1: any = {
     /** 站点登记表的 Memory 键名（Memory.rooms[room][pro.stationName]）。 */
     stationName: "stationSources",
+
+    /**
+     * 考虑 spawn 上 OP_SPAWN 加速效果后的预期单只孵化耗时（tick）：
+     * 按当前带加速效果的活跃 spawn 占比计算加权平均耗时倍率，避免按未加速满时长过度提前接班。
+     * 最多砍到基础耗时的 50% 兜底（防止落到无加速 spawn 时排队迟到）；无 OP_SPAWN 时与原值完全一致。
+     */
+    effectiveSpawnTicks(spawnRoom: any, bodyOrLen: any): number {
+        const len = typeof bodyOrLen === "number" ? bodyOrLen : (bodyOrLen?.length || 0);
+        const base = len * (typeof CREEP_SPAWN_TIME === "number" ? CREEP_SPAWN_TIME : 3);
+        const spawns = spawnRoom?.spawn;
+        if (!base || !spawns?.length) return base;
+        let sumF = 0;
+        let cnt = 0;
+        for (const s of spawns) {
+            if (s.my === false || s.isActive?.() === false) continue;
+            cnt++;
+            const ef = (s.effects || []).find((e: any) => (e.effect ?? e.power) === PWR_OPERATE_SPAWN
+                && (e.ticksRemaining == null || e.ticksRemaining > 0));
+            const effArr = POWER_INFO[PWR_OPERATE_SPAWN]?.effect;
+            const lvl = ef ? (ef.level || 1) : 0;
+            const f = (ef && effArr && effArr[lvl - 1] > 0) ? effArr[lvl - 1] : 1;
+            sumF += f;
+        }
+        if (!cnt || sumF >= cnt) return base;
+        const avgF = sumF / cnt;
+        return Math.max(Math.ceil(base * 0.5), Math.round(base * avgF));
+    },
     /**
      * 主房能量闸门：可支配能量低于阈值时判定外矿会饿死主房，外矿 keeper/carrier 缓生。
      * 可支配 = storage + terminal 超出市场储备的部分；reserve 夹到阈值本身，
@@ -140,7 +167,7 @@ export const sourceMethods1: any = {
         }
         const value = Memory.marketSettings?.keeperSuccessionMargin;
         const margin = Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : srcConst.KEEPER_SUCCESSION_MARGIN;
-        const spawnTicks = body.length * (typeof CREEP_SPAWN_TIME === "number" ? CREEP_SPAWN_TIME : 3);
+        const spawnTicks = pro.effectiveSpawnTicks(spawnRoom, body);
         const sharedSpawnBuffer = spawnRoom.spawn?.length === 1 ? Math.min(spawnTicks, 30) : 0;
         return Math.min(travel, srcConst.KEEPER_TRAVEL_CAP) + spawnTicks + margin + sharedSpawnBuffer;
     },

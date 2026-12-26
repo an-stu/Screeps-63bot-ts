@@ -542,8 +542,13 @@ export const sourceMethods5: any = {
     },
     /** 这只爬（在孵或寿命未知也算）还能覆盖到下一趟。 */
     outerCarrierCovers(c: any, pathTime: any) {
+        const home = (typeof c.mainRoom === "function" ? c.mainRoom() : null)
+            || Game.rooms?.[c.memory?.roomName];
+        const bodyParts = c.body?.length || 0;
+        const spawnTicks = typeof pro.effectiveSpawnTicks === "function"
+            ? pro.effectiveSpawnTicks(home, bodyParts) : bodyParts * 3;
         return c.spawning || !Number.isFinite(c.ticksToLive)
-            || c.ticksToLive > (c.body?.length || 0) * 3 + pathTime + srcConst.OUTER_CARRIER_PRESPAWN;
+            || c.ticksToLive > spawnTicks + pathTime + srcConst.OUTER_CARRIER_PRESPAWN;
     },
     /** 矿点需求数据是否新鲜：pathTime/carryNeed 都是有限正数，且 carryNeedAt 在 300 tick 内。 */
     outerCarrierNeedKnown(data: any) {

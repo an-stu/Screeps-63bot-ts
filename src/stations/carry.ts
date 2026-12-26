@@ -476,6 +476,73 @@ const pro = {
         }
         return tasks;
     },
+
+    /**
+     * 搬运爬（外矿车 + 主房 carrier）每 tick 只搜**当前所在格**的墓碑与大掉落能量（range 0，不绕路）：
+     * - 寿命不够把货送回主房 storage 的不捡，防止快死的车接力死在同一格再掉一地；
+     * - 捡取成功（withdraw/pickup 返回 OK）后立刻回头填充：
+     *   · 外矿车：只保留外矿主根任务 + 回程两件套（沿缓存路回主房 + fillRes 进 storage，送完自动回主根任务），
+     *     不再留在原地等装满或继续往矿点跑；
+     *   · 主房 carrier：栈顶补一条 home storage 的 fillRes（不在栈上重复叠 fillRes），卸完自动回原任务。
+     */
+    scavengeCurrentEnergy(creep: any): boolean {
+        if (!creep || creep.spawning || !creep.store || creep.store.getFreeCapacity(RESOURCE_ENERGY) <= 0) return false;
+        const ttl = creep.ticksToLive || 0;
+        if (ttl <= 0 || !creep.pos || !creep.room) return false;
+        const home = creep.mainRoom && creep.mainRoom();
+        const homeStorage = home && home.storage;
+        if (!homeStorage || !homeStorage.pos) return false;
+        const dx = creep.room.name === home.name ? Math.abs(creep.pos.x - homeStorage.pos.x) : 25;
+        const dy = creep.room.name === home.name ? Math.abs(creep.pos.y - homeStorage.pos.y) : 25;
+        const distHome = Game.map.getRoomLinearDistance(creep.room.name, home.name) * 50 + Math.max(dx, dy);
+        if (ttl < distHome + 40) return false;
+
+        const TOMB_MIN = 100;
+        const DROP_MIN = 400;
+        let tomb: any = null;
+        let drop: any = null;
+        const tombs = creep.pos.lookFor(LOOK_TOMBSTONES) || [];
+        for (const t of tombs) {
+            const e = t.store && (t.store[RESOURCE_ENERGY] || 0);
+            if (e >= TOMB_MIN) { tomb = t; break; }
+        }
+        if (!tomb) {
+            const drops = creep.pos.lookFor(LOOK_ENERGY) || [];
+            for (const d of drops) {
+                const amount = d.amount || (d.store && d.store[RESOURCE_ENERGY]) || 0;
+                if (amount >= DROP_MIN) { drop = d; break; }
+            }
+        }
+
+        let picked = false;
+        if (tomb) picked = creep.withdraw(tomb, RESOURCE_ENERGY) === OK;
+        else if (drop) picked = creep.pickup(drop) === OK;
+        if (!picked) return false;
+
+        const memory = creep.memory || (creep.memory = {});
+        if (memory.role === "outerHarvestEnergyCarrier") {
+            const rootTask = (memory.tasks || []).find((t: any) => t && t.taskName === "harvestEnergyOuterCarry") || (memory.tasks || [])[0];
+            let dropOff = homeStorage;
+            if (global.StationSources && typeof (global.StationSources as any).outerCarryDropOff === "function") {
+                dropOff = (global.StationSources as any).outerCarryDropOff(home) || homeStorage;
+            }
+            const returnPair: any[] = [UtilsTask.task(homeStorage, "fillRes", undefined, { resType: RESOURCE_ENERGY })];
+            if (dropOff && rootTask && rootTask.roomName && rootTask.id) {
+                returnPair.push(UtilsTask.task(dropOff, "harvestEnergyOuterCarryRoadBuilder", undefined, {
+                    mineRoom: rootTask.roomName, stationId: rootTask.id, roadDir: 1,
+                }));
+            }
+            memory.tasks = (rootTask ? [rootTask] : []).concat(returnPair);
+        } else {
+            memory.tasks = memory.tasks || [];
+            const lastIdx = memory.tasks.length - 1;
+            const top = lastIdx >= 0 ? memory.tasks[lastIdx] : null;
+            if (!top || top.taskName !== "fillRes" || top.id !== homeStorage.id) {
+                memory.tasks.push(UtilsTask.task(homeStorage, "fillRes", undefined, { resType: RESOURCE_ENERGY }));
+            }
+        }
+        return true;
+    },
 };
 
 global.StationCarry = pro;

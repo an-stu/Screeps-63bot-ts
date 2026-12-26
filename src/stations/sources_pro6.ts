@@ -538,7 +538,11 @@ export const sourceMethods6: any = {
         }
         if (!travel) travel = srcConst.OUTER_DEFENSE_TRAVEL_FALLBACK;
         const queueWait = pro.defenseQueueWait(spawnRoom);
-        return srcConst.OUTER_DEFENSE_SPAWN_TICKS + travel + Math.max(queueWait, 150)
+        // OP_SPAWN 加速时适度放缓接班提前量（无加速 spawnRoom 时保持原 150 tick 基准不变）。
+        const baseParts = Math.round(srcConst.OUTER_DEFENSE_SPAWN_TICKS / (typeof CREEP_SPAWN_TIME === "number" ? CREEP_SPAWN_TIME : 3));
+        const spawnTicks = typeof pro.effectiveSpawnTicks === "function"
+            ? pro.effectiveSpawnTicks(spawnRoom, baseParts) : srcConst.OUTER_DEFENSE_SPAWN_TICKS;
+        return spawnTicks + travel + Math.max(queueWait, 150)
             + srcConst.OUTER_DEFENSE_REPLACE_MARGIN + srcConst.OUTER_DEFENSE_REPLACE_OVERLAP;
     },
     /** 一组窝的稳定标识：lair id 排序后用 `|` 连起来（窝被打掉/重建后组号会换含义，id 集合不会）。 */
@@ -851,10 +855,10 @@ export const sourceMethods6: any = {
      * keeper 窝 ticksToSpawn 恒为 undefined 而永远垫底（实测 W34N55 满血 keeper 一天没人碰）。
      */
     outerDefensePatrolTarget(creep: any, posts: any) {
+        // 常态 1 只防守：巡逻范围直接覆盖全部应守 lair（defenseLairsForWork），
+        // 不再被 outerDefensePosts 的半组窝数限制；不挖矿物时 activeLairs 已排除 mineral-only 窝。
         const activeLairs = pro.defenseLairsForWork(creep.room);
-        if (activeLairs.length && activeLairs.length < pro.defenseLairs(creep.room).length) {
-            posts = activeLairs;
-        }
+        if (activeLairs.length) posts = activeLairs;
         const hot = Object.create(null);
         pro.defenseHostiles(creep.room).forEach((h: any) => {
             if (!h.owner || h.owner.username !== "Source Keeper") return;
