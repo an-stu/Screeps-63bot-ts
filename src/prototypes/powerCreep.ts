@@ -522,10 +522,12 @@ PowerCreep.prototype.OpExt = function (this: any): void {
     this.popTask().execLastTask();
 };
 
-/** 是否该对 lab 放 OP_LAB（4 级起、节流检查，lab 有效果剩余不足 50 tick 才放）。 */
+/** 是否该对 lab 放 OP_LAB（节流检查，lab 有效果剩余不足 50 tick 才放）。
+ * shard2 允许低级 LAB（1 级起）也生效；其余分片保持 4 级门槛。 */
 PowerCreep.prototype.needOpLab = function (this: any): any {
     const pcPower = this.powers[PWR_OPERATE_LAB];
-    if (pcPower && pcPower.level < 4) return false;
+    const minLabLevel = Game.shard?.name === "shard2" ? 1 : 4;
+    if (pcPower && pcPower.level < minLabLevel) return false;
     if (pcPower && pcPower.cooldown < OP_SOURCE_WAIT_TIME
         && (global.taskDispatchThrottle === false || Game.time % 5 === 1)) {
         const room = this.mainRoom();
