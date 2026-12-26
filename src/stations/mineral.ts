@@ -5,6 +5,11 @@
  * 矿物搬运任务，以及“能量不足时暂停矿物链”的经济闸门。
  */
 
+/** REGEN_MINERAL 房间的默认采收门槛：攒到 1 万矿（约一只 40W 矿爬一生采集量）再派爬一次性采完。 */
+const MINERAL_REGEN_DEFAULT_HARVEST_AMOUNT = 10000;
+/** 释放 REGEN_MINERAL 前 PC 身上至少保留的 ops（Memory.marketSettings.mineralRegenOpsFloor 可覆盖）。 */
+const MINERAL_REGEN_OPS_FLOOR = 200;
+
 /** 登记矿爬（记录出生时间供错峰换代，并把 creep 加入名单）。 */
 Creep.prototype.registerStationMineral = function (this: any): void {
     const rm = Memory.rooms[this.memory.roomName];
@@ -70,6 +75,7 @@ Creep.prototype.harvestMineralKeeper = function (this: any): void {
                 // Mineral 的属性是 mineralAmount（amount 是 Deposit 的，
                 // 原写法永为 undefined，采尽后的回收/自杀分支是死代码）
                 if (mineral && mineral.mineralAmount === 0) {
+                    if (station) delete station.regenHarvesting;
                     if (this.ticksToLive > 600) {
                         this.popTask()
                             .addTask([UtilsTask.taskData("recycleCreep")])
@@ -105,6 +111,32 @@ const pro = {
      * 闸门只控**生产**（补员）与**采集动作**，不打断在役矿爬的移动/回家逻辑。
      */
     MINERAL_ENERGY_FLOOR: 10000,
+
+    /** 放 REGEN_MINERAL 需要的 PC ops 保底（ops 不足时不放，等产/买 ops）。 */
+    mineralRegenOpsFloor(): number {
+        const v = Number(Memory.marketSettings && Memory.marketSettings.mineralRegenOpsFloor);
+        return v > 0 ? v : MINERAL_REGEN_OPS_FLOOR;
+    },
+
+    /** 带 REGEN_MINERAL 的房间攒到多少矿才允许派矿爬开采（房间/marketSettings 可覆盖）。 */
+    mineralRegenHarvestAmount(room: any): number {
+        const roomV = room && room.memory && Number(room.memory.mineralRegenHarvestAmount);
+        if (roomV > 0) return roomV;
+        const v = Number(Memory.marketSettings && Memory.marketSettings.mineralRegenHarvestAmount);
+        return v > 0 ? v : MINERAL_REGEN_DEFAULT_HARVEST_AMOUNT;
+    },
+
+    /** 本房拥有 REGEN_MINERAL 的 PC（按主房/所在房匹配；未出生的新 PC 以 memory.roomName 为准）。 */
+    regenMineralPc(room: any): any {
+        if (!room || !Game.powerCreeps) return undefined;
+        for (const name in Game.powerCreeps) {
+            const pc: any = Game.powerCreeps[name];
+            if (!pc || !pc.powers || !pc.powers[PWR_REGEN_MINERAL]) continue;
+            if ((pc.memory && pc.memory.roomName === room.name)
+                || (pc.room && pc.room.name === room.name)) return pc;
+        }
+        return undefined;
+    },
 
     /** 本房 storage 能量是否低于矿物链启动线。 */
     energyTooLowToMine(room: any): boolean {
@@ -221,8 +253,12 @@ const pro = {
         if (room.spawnFailure) return null;
         // 能量储备过少 → 暂停矿物链补员（用户 2026-11-29）
         if (pro.energyTooLowToMine(room)) return null;
-        if (room.mineral.ticksToRegeneration > 0) return; // 矿已采尽、正在再生：不补矿爬
         const data = room.memory[StationMineral.stationName];
+        const mineral = room.mineral;
+        if (!mineral || !(mineral.mineralAmount > 0)) {
+            if (data) delete data.regenHarvesting;
+            return; // 矿已采尽：不补矿爬（有 REGEN_MINERAL 时下一轮会重新攒）
+        }
         if (!data || !data.creeps) return; // update 尚未执行时（新占领房间）直接返回
         // 多只矿爬连在一起时死掉一只
         const allCreeps = data.creeps.map((e: string) => Game.getObjectById(e)).filter((e: any) => e && e.ticksToLive);
@@ -235,6 +271,14 @@ const pro = {
         });
 
         data.creeps = data.creeps.filter((e: string) => Game.getObjectById(e));
+        // REGEN_MINERAL 房间：矿量没攒到门槛前不派矿爬；达标后进入 harvested 一次性采完（中途补员仍允许）。
+        if (pro.regenMineralPc(room) && !data.regenHarvesting) {
+            if (data.creeps.length) data.regenHarvesting = true;
+            else {
+                if (mineral.mineralAmount < pro.mineralRegenHarvestAmount(room)) return;
+                data.regenHarvesting = true;
+            }
+        }
         const container: any = Game.getObjectById(data.container);
         if (container && room.extractor && (Game.time - data.spawnTime > 1500 || data.creeps.length === 0)
             && pro.canMine(room, data)) {
@@ -274,6 +318,7 @@ const pro = {
         tmp.creeps = tmp.creeps || [];
         tmp.spawnTime = tmp.spawnTime || 0;
         tmp.container = container ? container.id : undefined;
+        if (mineral.mineralAmount <= 0 && tmp.regenHarvesting) delete tmp.regenHarvesting;
     },
 };
 

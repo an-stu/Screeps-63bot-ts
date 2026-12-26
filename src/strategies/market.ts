@@ -34,11 +34,20 @@ const RES_BUY_MIN_HOLD_ROOM: { [res: string]: number } = {};
         RES_BUY_MIN_HOLD_ROOM[e] = 100000; // 0.1m
     });
     RES_BUY_MAX_PRICE_ROOM.X = 6;
-    // OPs：工厂耗材，价上限 1
-    RES_BUY_MAX_PRICE_ROOM[RESOURCE_OPS] = 1;
-    RES_BUY_AMOUNT_ROOM[RESOURCE_OPS] = 12000;
-    RES_BUY_MIN_HOLD_ROOM[RESOURCE_OPS] = 100000; // 0.1m
+    // OPs 由 autoBuyRoomOps 按房间缺口单独采购（旧价上限 1 永远买不到）。
 }());
+
+/** 房间 ops 缺口补齐：目标存量与可接受单价（Memory.marketSettings 可覆盖）。 */
+const OPS_BUY_TARGET_DEFAULT = 3000;
+const OPS_BUY_MAX_PRICE_DEFAULT = 1000;
+function opsBuyTarget(): number {
+    const v = Number(Memory.marketSettings && Memory.marketSettings.opsBuyTarget);
+    return v > 0 ? v : OPS_BUY_TARGET_DEFAULT;
+}
+function opsBuyMaxPrice(): number {
+    const v = Number(Memory.marketSettings && Memory.marketSettings.opsBuyMaxPrice);
+    return v > 0 ? v : OPS_BUY_MAX_PRICE_DEFAULT;
+}
 
 /** 四条商品线（蓝/黄/粉/绿），键名与 getSeriesMap 对应。 */
 const BLUE: string[] = [RESOURCE_DEVICE, RESOURCE_CIRCUIT, RESOURCE_MICROCHIP, RESOURCE_TRANSISTOR, RESOURCE_SWITCH, RESOURCE_WIRE];
@@ -1738,6 +1747,64 @@ const pro: any = {
      * 按「外部最高买价 + 小幅加价」为缺货房挂买单（受 priceCap 价格封顶与 globalCap 全局存量封顶约束）。
      * 只改自己的买单、价格显著变动才 changeOrderPrice（抬价按增量收 5% 信用点）。
      */
+    /**
+     * 房间 ops 不足（总量低于目标）时从市场卖单直接 deal 补齐。
+     * 不受 80k storage 能量门槛和全局 ops 持仓上限影响，只有 terminal 能量能付运费、
+     * 信用点足够、单价不超过 opsBuyMaxPrice 才买；每次最多成交 3 单。
+     */
+    autoBuyRoomOps(room: any): boolean {
+        const ms = Memory.marketSettings || {};
+        if (ms.opsBuyEnabled === false) return false;
+        if (!room || !room.my || !room.terminal || !room.terminal.my) return false;
+        const terminal = room.terminal;
+        if (terminal.cooldown || terminal._send) return false;
+        let gap = opsBuyTarget() - StationCarry.roomMassStoreCnt(room, RESOURCE_OPS);
+        if (gap <= 0) return false;
+        const freeCap = terminal.store.getFreeCapacity ? terminal.store.getFreeCapacity(RESOURCE_OPS) : 0;
+        gap = Math.min(gap, freeCap, 10000);
+        if (gap < 1) return false;
+        if (Game.market.credits < 100000) return false;
+        let termE = terminal.store[RESOURCE_ENERGY] || 0;
+        if (termE <= 2000) return false;
+        const maxPrice = opsBuyMaxPrice();
+        const energyPrice = StrategyMarketPrice.getResTypeHistory(RESOURCE_ENERGY) || 0;
+        const sellList: any[] = pro.getAllOrdersCacheList(RESOURCE_OPS, ORDER_SELL) || [];
+        const dealed: any = (Game.market as any)._dealedOrder || ((Game.market as any)._dealedOrder = {});
+        const candidates: any[] = [];
+        for (const order of sellList) {
+            if (!order || dealed[order.id] || !isValidExternalOrder(order, room.name, 1)) continue;
+            if (!(order.price > 0) || order.price > maxPrice) continue;
+            const maxA = Math.min(order.amount, gap, 10000);
+            if (maxA < 1) continue;
+            const txUnit = pro.getTxCostUnit(room.name, order.roomName);
+            const effective = order.price + txUnit * energyPrice;
+            if (effective > maxPrice) continue;
+            candidates.push({ order, maxA, txUnit, effective });
+        }
+        if (!candidates.length) return false;
+        candidates.sort((a: any, b: any) => a.effective - b.effective || b.maxA - a.maxA);
+        let bought = 0;
+        let deals = 0;
+        for (const c of candidates) {
+            if (gap < 1 || deals >= 3) break;
+            if (dealed[c.order.id]) continue;
+            let amount = Math.min(c.maxA, gap);
+            const tx = c.txUnit * amount;
+            if (tx > termE - 2000) amount = c.txUnit > 0 ? Math.floor((termE - 2000) / c.txUnit) : amount;
+            if (amount < 1) continue;
+            const code = Game.market.deal(c.order.id, amount, room.name);
+            if (code === OK) {
+                Logger.log("Market", "buy ops: ", amount, c.effective.toFixed(1), c.order.id, room.name, "(need " + gap + ")");
+                dealed[c.order.id] = true;
+                gap -= amount;
+                termE -= c.txUnit * amount;
+                bought += amount;
+                deals++;
+            }
+        }
+        return bought > 0;
+    },
+
     autoBuySome(resType: any, buyCnt = 6000, priceCap?: number, globalCap?: number): void {
         const normalRooms = ManagerRooms.getNormalRoom();
         const myRoomSet = new Set(normalRooms.map((e: any) => e.name));
@@ -2484,6 +2551,8 @@ const pro: any = {
         // 基础矿物：能采就采，超出保留量自动挂卖单（矿物采集已不再因存量暂停）
         if (pro.autoSellMineral(room)) return;
         pro.autoSellDeposit(room);
+        // ops 不足时房间直接从市场补（独立于下面的低能量/全局 ops 持仓闸门）
+        if (pro.autoBuyRoomOps(room)) return;
 
         // 买入低频化：遍历 RES_BUY_AMOUNT_ROOM 每个资源都要查市场卖单，是 CPU 大头。
         // 买入只需每 100 tick 一次（与矿物挂单同频），库存缺口变化慢，不必每 20 tick 全量扫描。
@@ -2493,6 +2562,7 @@ const pro: any = {
         if (Game.market.credits > 100000 && !room.terminal.cooldown && !room.terminal._send) {
             const termE = room.terminal.store[RESOURCE_ENERGY] || 0;
             for (const resType in RES_BUY_AMOUNT_ROOM) {
+                if (resType === RESOURCE_OPS) continue;
                 const roomHave = StationCarry.roomMassStoreCnt(room, resType);
                 const gap = RES_BUY_AMOUNT_ROOM[resType] - roomHave;
                 if (gap > 0 && (allRoomRes.res[resType] || 0) < RES_BUY_MIN_HOLD_ROOM[resType]) {

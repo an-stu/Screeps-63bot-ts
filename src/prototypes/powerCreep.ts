@@ -559,21 +559,25 @@ PowerCreep.prototype.OpLab = function (this: any): void {
     this.usePower(PWR_OPERATE_LAB, lab);
 };
 
-/** 是否该对 mineral 放 OP_MINERAL（快再生的矿物才值得）。 */
+/** 是否该对 mineral 放 OP_MINERAL（ops 充足且不在一次性采收期；低级效果也会积累矿量）。 */
 PowerCreep.prototype.needOpMineral = function (this: any): any {
     const pcPower = this.powers[PWR_REGEN_MINERAL];
-    if (pcPower && pcPower.cooldown < OP_SOURCE_WAIT_TIME) {
-        const room = this.mainRoom();
-        const obj = room.memory[StationMineral.stationName];
-        // 没有矿物记忆的房间（新占/无 mineral）obj 为 undefined，直接取 .id 会抛
-        // TypeError，被 catchError 吞掉后本 PC 整 tick 后续分支全部跳过
-        if (!obj || !obj.id) return false;
-        const mineral = Game.getObjectById(obj.id);
-        if (mineral && !(mineral as any).ticksToRegeneration
-            && (!(mineral as any).effects || !(mineral as any).effects.length
-                || (mineral as any).effects.head().ticksRemaining < 5)) {
-            return mineral;
-        }
+    if (!(pcPower && pcPower.cooldown < OP_SOURCE_WAIT_TIME)) return false;
+    // 只在 ops 充足时使用：PC 身上至少保留保底 ops（不足时由产 ops / 房间采购 / needGetOps 补）。
+    const opsFloor = global.StationMineral && StationMineral.mineralRegenOpsFloor
+        ? StationMineral.mineralRegenOpsFloor() : 200;
+    if ((this.store[RESOURCE_OPS] || 0) < opsFloor) return false;
+    if (this.memory && this.memory.opMineralBlocked && this.memory.opMineralBlocked > Game.time) return false;
+    const room = this.mainRoom();
+    const obj = room && room.memory && room.memory[StationMineral.stationName];
+    // 没有矿物记忆的房间（新占/无 mineral）obj 为 undefined，直接取 .id 会抛
+    // TypeError，被 catchError 吞掉后本 PC 整 tick 后续分支全部跳过
+    if (!obj || !obj.id) return false;
+    if (obj.regenHarvesting) return false; // 已攒够，矿爬正在一次性采收：暂停续效果
+    const mineral = Game.getObjectById(obj.id);
+    if (mineral && (!(mineral as any).effects || !(mineral as any).effects.length
+            || (mineral as any).effects.head().ticksRemaining < 5)) {
+        return mineral;
     }
     return false;
 };
@@ -582,7 +586,7 @@ PowerCreep.prototype.needOpMineral = function (this: any): any {
 PowerCreep.prototype.OpMineral = function (this: any): void {
     const pcPower = this.powers[PWR_REGEN_MINERAL];
     const mineral = this.lastTaskObj();
-    if (pcPower.cooldown > 5 || !mineral || !mineral.mineralAmount) {
+    if (pcPower.cooldown > 5 || !mineral) {
         this.popTask().execLastTask();
         return;
     }
@@ -593,5 +597,11 @@ PowerCreep.prototype.OpMineral = function (this: any): void {
     // 与 OpFactory 同理：ops 耗尽返回 ERR_NOT_ENOUGH_RESOURCES 时必须弹栈，
     // 否则 PC 永久卡死在本任务上（needGetOps 永远轮不到）。
     const code = this.usePower(PWR_REGEN_MINERAL, mineral);
-    if (code !== OK && code !== ERR_NOT_IN_RANGE) this.popTask().execLastTask();
+    if (code === OK) {
+        if (this.memory) delete this.memory.opMineralBlocked;
+    } else if (code !== ERR_NOT_IN_RANGE) {
+        // 采尽/再生中的矿若拒绝目标，不每 tick 重试；退避 100 tick 后再试。
+        if (code === ERR_INVALID_TARGET && this.memory) this.memory.opMineralBlocked = Game.time + 100;
+        this.popTask().execLastTask();
+    }
 };
