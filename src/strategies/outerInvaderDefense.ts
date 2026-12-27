@@ -16,7 +16,7 @@ const SCOUT_WAIT = 220;
 /** 出兵窗口的安全余量（tick），叠加在行军/作战耗时之后。 */
 const FIGHT_MARGIN = 35;
 /** body 策略版本串：参与选型 signature，改策略就换版本。 */
-const BODY_POLICY_VERSION = "unboosted-raid-v3";
+const BODY_POLICY_VERSION = "verified-counter-v1";
 /** 一次「没接触到敌人就过期」的进攻只允许重试一次。 */
 const MAX_UNCONFIRMED_RETRIES = 1;
 /** 允许重试的结果集合（都属「没接战就结束」，不是打输了）。 */
@@ -48,7 +48,8 @@ const hasUnclearedGroup = (intel: any, visible: any): boolean => intel?.units?.l
 /** 是否是已验证过的双只组合（纯 RA 对 / 轻 hybrid 对 / 强化战士+纯奶对等），且两只都还没过期。 */
 const testedGroup = (intel: any): boolean => !intel.mixed && !intel.unknown
     && intel.units.every((u: any) => u?.until > Game.time)
-    && (OuterInvaderPlan.lightWave?.(intel.units)
+    && (OuterInvaderPlan.hasCounter?.(intel.units)
+        || OuterInvaderPlan.lightWave?.(intel.units)
         || OuterInvaderPlan.isTestedRangerPair?.(intel.units)
         || OuterInvaderPlan.isTestedHybridPair?.(intel.units)
         || OuterInvaderPlan.isTestedFighterHealerPair?.(intel.units)
@@ -63,7 +64,7 @@ const isGeneralPlan = (plan: any): boolean => typeof plan?.key === "string" && p
 
 /** 方案是否属于「已验证可单人应对双只」的几种 key（强化混编+纯奶只对已验证组合放行）。 */
 const testedGroupPlan = (plan: any, intel: any): boolean => plan?.bodies?.length === 1
-    && ((plan.key === "light-wave-ranged" || plan.key === "light-wave-melee")
+    && (plan.verifiedCounter === true || (plan.key === "light-wave-ranged" || plan.key === "light-wave-melee")
             && OuterInvaderPlan.lightWave?.(intel?.units) === plan.key
         || plan.key === "two-ranged" || plan.key === "two-boosted-ranged-large" || plan.key === "two-light-hybrid"
         // 强化混编攻击手 + 纯奶：仅对已验证组合放行（2026-12-04 E42S29）
@@ -110,6 +111,7 @@ function report(op: any): any {
 function finish(op: any, result: any): void {
     if (!op || op.result) return;
     op.result = result;
+    op.resultAt = Game.time;
     const row = report(op);
     if (!row) return;
     row.result = result;
@@ -160,6 +162,46 @@ function canRetry(op: any, intel: any): boolean {
         && new Set<any>(intel.units.map((u: any) => u.id)).size === op.roster.length;
 }
 
+/** verifiedCounter 单次失败可重试的结果集合（战斗/编组失败，不含窗口过期或混编）。 */
+const COUNTER_RETRY_RESULTS = new Set<any>(["retreated", "member-lost", "boost-incomplete", "melee-reached", "no-safe-kite"]);
+/** verifiedCounter 单波次最多尝试次数（首试最小方案 + 最多 2 次换方案重试，绝不无限重生）。 */
+const MAX_VERIFIED_COUNTER_ATTEMPTS = 3;
+
+function getCounterRetryMeta(mem: any, intel: any): any {
+    if (!intel || !Array.isArray(intel.units) || !intel.units.length) {
+        if (mem && mem.outerCounterRetryMeta) delete mem.outerCounterRetryMeta;
+        return null;
+    }
+    const ids = intel.units.map((u: any) => u && u.id).filter(Boolean);
+    let meta = mem.outerCounterRetryMeta;
+    if (!meta || !Array.isArray(meta.unitIds) || !ids.some((id: any) => meta.unitIds.includes(id))) {
+        meta = { unitIds: ids.slice(0, 20), spawns: 0, failedKeys: {} };
+        mem.outerCounterRetryMeta = meta;
+    } else {
+        for (const id of ids) if (!meta.unitIds.includes(id) && meta.unitIds.length < 20) meta.unitIds.push(id);
+        meta.failedKeys = meta.failedKeys || {};
+    }
+    return meta;
+}
+
+/** 已验证反击方案失败后的有界重试判定（状态挂在房间级 meta 上，op 被 observe 重建也不丢上限）。 */
+function canRetryVerifiedCounter(mem: any, op: any, intel: any, meta: any): boolean {
+    if (!meta || (meta.spawns || 0) >= MAX_VERIFIED_COUNTER_ATTEMPTS) return false;
+    if (!op || !op.result || !op.choice?.plan?.verifiedCounter || !COUNTER_RETRY_RESULTS.has(op.result)) return false;
+    if (Array.isArray(op.names) && op.names.some((name: any) => {
+        const c = Game.creeps[name];
+        if (!c) return false;
+        const head = typeof c.headTask === "function" ? c.headTask() : null;
+        if (c.memory?.directRecycle || (head && head.taskName !== "outerDefense")) return false;
+        return Game.time - (op.resultAt || Game.time) < 40;
+    })) return false;
+    if (!intel || intel.mixed || intel.unknown || !Array.isArray(intel.units) || !intel.units.length) return false;
+    const until = confirmedDeadline(intel, op.roster);
+    if (until === null || until <= Game.time || !Number.isFinite(intel.at)) return false;
+    const age = Game.time - intel.at;
+    return age >= 0 && age <= INTEL_REFRESH * 3;
+}
+
 /**
  * 观测并缓存单房情报（每房每 tick 只算一次）：生成 signature/units/mixed/unknown/raidUntil，
  * 维护 outerInvaderIntel 与 outerInvaderOperation（roster 变了就换 op，旧的先收尾）。
@@ -170,6 +212,7 @@ function observe(room: any, hostiles: any = hostileCreeps(room)): any {
     if (Object.prototype.hasOwnProperty.call(cache, room.name)) return cache[room.name];
     const invaders = hostiles.filter(isInvader);
     const mem = roomMemory(room.name);
+    if (!invaders.length && mem.outerCounterRetryMeta) delete mem.outerCounterRetryMeta;
     const op = mem.outerInvaderOperation;
     if (!hostiles.length && !mem.outerInvaderIntel?.units?.length && (!op || op.result)) return cache[room.name] = null;
     if (!invaders.length && !mem.outerInvaderIntel && !op) return cache[room.name] = null;
@@ -321,7 +364,10 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
         }
         return handled;
     }
-    const retry = canRetry(op, intel);
+    const retryMeta = getCounterRetryMeta(mem, intel);
+    const counterRetry = canRetryVerifiedCounter(mem, op, intel, retryMeta);
+    if (counterRetry && op.choice?.plan?.key) retryMeta.failedKeys[op.choice.plan.key] = true;
+    const retry = canRetry(op, intel) || counterRetry;
     if (!retry && needsScout(name, room)) {
         // E42S29：operation 已存在、intel 仍有效，但 choice.plan 是升级前缓存的 null。
         // 仍派 scout 刷新视野，但不 return —— 允许按内存 intel 先选型出兵。
@@ -365,10 +411,58 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
     const previous = op.choice;
     const refreshHold = previous && !previous.plan
         && (!Number.isFinite(previous.evaluatedAt) || Game.time - previous.evaluatedAt >= INTEL_REFRESH);
-    if (!op.names.length && (!previous || previous.signature !== signature || refreshHold)) {
-        const candidate = OuterInvaderPlan.choose(live, cap);
-        const plan = !group || testedGroupPlan(candidate, intel) ? candidate : null;
+    let effectiveUntil = until;
+    for (const exp of [mem.outerInvaderSeen?.expireAt, mem.outerRetreat?.expireAt]) {
+        if (Number.isFinite(exp) && exp < effectiveUntil) effectiveUntil = exp;
+    }
+    const estTravel = travelTicks(home, name, data);
+    const fitsWindow = (p: any): boolean => {
+        if (!p || !p.bodies || !p.bodies[0]) return false;
+        const br = p.boostRes && Object.keys(p.boostRes).length ? p.boostRes : null;
+        const cheapT1 = !!(br && Object.keys(br).every((k: any) => k === "KO" || k === "LO" || k === "UH" || k === "GO"));
+        const extraMargin = br ? (cheapT1 ? 300 : 600) : 0;
+        const rem = p.bodies.slice(0).reduce((n: number, b: any) => n + b.length * 3, 0);
+        return Game.time + rem + estTravel * (p.meleeBudget?.travelFactor || 1) + Math.ceil((p.rounds || 30) * 1.4) + FIGHT_MARGIN + extraMargin < effectiveUntil;
+    };
+    const boostRecheck = previous?.needBoostRecheck && Game.time - previous.evaluatedAt >= 15;
+    if (!op.names.length && (!previous || previous.signature !== signature || refreshHold || boostRecheck)) {
+        let candidate: any = null;
+        const counterList = typeof OuterInvaderPlan.candidates === "function"
+            ? OuterInvaderPlan.candidates(live, cap) : [];
+        let anyBoostSkipped = false;
+        for (const cand of counterList) {
+            if (!cand || cand.bodies?.length !== 1) continue;
+            if (op.excludedBoostKeys && op.excludedBoostKeys[cand.key]
+                && Game.time - op.excludedBoostKeys[cand.key] < 120) continue;
+            if (retryMeta && retryMeta.failedKeys && retryMeta.failedKeys[cand.key]) continue;
+            if (group && !testedGroupPlan(cand, intel)) continue;
+            if (!fitsWindow(cand)) continue;
+            const br = cand.boostRes && Object.keys(cand.boostRes).length ? cand.boostRes : null;
+            if (br && (!global.StationLab || !StationLab.boostAble(home, br))) {
+                anyBoostSkipped = true;
+                continue;
+            }
+            candidate = cand;
+            break;
+        }
+        if (!candidate && counterList.length && counterRetry) {
+            // 库内未试候选全被排除过时：在库存/窗口允许的范围内重挑已试方案（仍受 spawns < 3 硬上限保护）
+            if (retryMeta) retryMeta.failedKeys = {};
+            for (const cand of counterList) {
+                if (!cand || cand.bodies?.length !== 1 || (group && !testedGroupPlan(cand, intel)) || !fitsWindow(cand)) continue;
+                const br = cand.boostRes && Object.keys(cand.boostRes).length ? cand.boostRes : null;
+                if (br && (!global.StationLab || !StationLab.boostAble(home, br))) continue;
+                candidate = cand;
+                break;
+            }
+        }
+        if (!candidate && !counterList.length) {
+            const fallback = OuterInvaderPlan.choose(live, cap);
+            candidate = !group || testedGroupPlan(fallback, intel) ? fallback : null;
+        }
+        const plan = candidate;
         op.choice = { signature, plan, evaluatedAt: Game.time,
+            needBoostRecheck: (anyBoostSkipped && !candidate) || undefined,
             travel: plan ? travelTicks(home, name, data) * (plan.meleeBudget?.travelFactor || 1) : 0, rated: live };
         const row = report(op);
         if (row) {
@@ -392,12 +486,9 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
     //   T1 便宜强化（如 KO）：boost(50t) + 至少挽回 250t 采矿 = 300t 额外余量；
     //   T2/T3 强化（KHO2/XKHO2）：boost(50t) + 至少挽回 550t 采矿 = 600t 额外余量。
     const extraMargin = boostRes ? (isCheapT1Boost ? 300 : 600) : 0;
-    let effectiveUntil = until;
-    for (const exp of [mem.outerInvaderSeen?.expireAt, mem.outerRetreat?.expireAt]) {
-        if (Number.isFinite(exp) && exp < effectiveUntil) effectiveUntil = exp;
-    }
     if (Game.time + remaining + travel + Math.ceil(plan.rounds * 1.4) + FIGHT_MARGIN + extraMargin >= effectiveUntil) {
         if (op.names.length) finish(op, "late-to-assemble");
+        else if (plan.verifiedCounter) op.choice = null;
         return handled;
     }
     const body = plan.bodies[op.names.length];
@@ -406,6 +497,11 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
     if (!Number.isFinite(cap) || cost === null || cost > cap
         || (home.currentEnergyAvailable ?? home.energyAvailable) < cost) return handled;
     if (boostRes && (!global.StationLab || !StationLab.boostAble(home, boostRes))) {
+        if (!op.names.length && plan.verifiedCounter) {
+            // 首选档在出兵瞬间库存不足：立刻清 choice 下一 tick 用 candidates 里下一档（T3→T2→T1→无强化）顶上
+            op.choice = null;
+            op.excludedBoostKeys = Object.assign({}, op.excludedBoostKeys, { [plan.key]: Game.time });
+        }
         const row = report(op);
         if (row && !op.names.length) { row.plan = "hold"; row.holdReason = "insufficient-boost"; }
         return handled;
@@ -422,6 +518,7 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
             Game.creeps[nameSpawned].memory.directRecycle = true;
             Game.creeps[nameSpawned].memory.requiredBoostRes = boostRes;
         }
+        if (plan.verifiedCounter && retryMeta) retryMeta.spawns = (retryMeta.spawns || 0) + 1;
         if (retry) {
             const row = history(name, intel);
             row.retryOf = retryOf;
@@ -891,8 +988,162 @@ function kiteStep(creep: any, enemies: any, target: any): any {
     return best;
 }
 
+
+/** 计算远程爬当前 RA 每 tick 输出（含强化倍率）。 */
+function counterRangedDps(creep: any): number {
+    const table = (globalThis as any).BOOSTS?.ranged_attack || {};
+    let dps = 0;
+    for (const part of creep.body || []) {
+        if (!part || part.type !== RANGED_ATTACK || part.hits <= 0) continue;
+        const mult = part.boost && table[part.boost] && table[part.boost].ranged_attack || 1;
+        dps += 10 * mult;
+    }
+    return dps;
+}
+
+/** 目标点 pos 受到某敌方单位范围内交叉治疗的估计（范围 1 全量，2~3 格按 rangedHeal 折算）。 */
+function sustainAt(e: any, enemies: any): number {
+    let sum = 0;
+    for (const o of enemies) {
+        if (!o.unit.h) continue;
+        const d = range(o.creep.pos, e.creep.pos);
+        if (d <= 1) sum += o.unit.heal;
+        else if (d <= 3) sum += o.unit.heal * 0.35;
+    }
+    return sum;
+}
+
+/** 在射程内优先挑「最快能杀掉」的目标（扣除周围交叉治疗），跳过刚因打不动被短期拉黑的目标。 */
+function counterTarget(creep: any, op: any, enemies: any, ourDps: number, maxRange: number): any {
+    const inRange = enemies.filter((e: any) => range(creep.pos, e.creep.pos) <= maxRange);
+    const basePool = inRange.length ? inRange : enemies;
+    const bm = op._banTargets || {};
+    const unbanned = basePool.filter((e: any) => !(bm[e.creep.id] > Game.time));
+    const pool = unbanned.length ? unbanned : basePool;
+    const cost = (e: any): number => {
+        const d = range(creep.pos, e.creep.pos);
+        const sus = sustainAt(e, enemies);
+        const net = ourDps - sus;
+        const effDps = net > ourDps * 0.12 ? net : Math.max(4, ourDps * 0.05);
+        let val = e.creep.hits / effDps;
+        if (net <= ourDps * 0.12) val += 60;
+        return val * (e.unit.h > 0 ? 0.85 : 1) + (d > maxRange ? (d - maxRange) * 2 : 0) - (e.unit.ranged + e.unit.attack) * 0.0005;
+    };
+    const sorted = pool.slice().sort((a: any, b: any) => cost(a) - cost(b));
+    if (!sorted.length) return null;
+    const best = sorted[0];
+    const cur = pool.find((e: any) => e.creep.id === op.focus);
+    if (cur && range(creep.pos, cur.creep.pos) <= maxRange && inRange.length) {
+        return cost(best) < cost(cur) * 0.7 ? best.creep : cur.creep;
+    }
+    return best.creep;
+}
+
+/** verifiedCounter 专用停滞判据：未接战 150t 无接近/接触进展才放弃；接战后按 rounds 留足窗口且无开火进展才退。 */
+function counterStalled(op: any, rounds: any): boolean {
+    const last = Math.max(op.lastContactAt ?? 0, op.approachAt ?? 0, op.arrived ?? 0, op.engaged ?? 0);
+    if (!(last > 0)) return false;
+    const limit = op.engaged ? Math.max(60, (Number.isFinite(rounds) ? rounds : 40) + 40) : 150;
+    return Game.time - last > limit;
+}
+
+/** 验证反击远程单体：每 tick 自疗+3 格内输出，并在不吃重火力/不被近战突进的格间风筝。 */
+function fightCounterRanged(creep: any, task: any, op: any, plan: any, enemies: any): any {
+    const dNow = Math.min(...enemies.map((e: any) => range(creep.pos, e.creep.pos)));
+    if (!Number.isFinite(op.approachRange) || dNow < op.approachRange - 0.5) {
+        op.approachRange = dNow;
+        op.approachAt = Game.time;
+    }
+    const activeRa = creep.getActiveBodyparts(RANGED_ATTACK);
+    op._noWeaponTicks = activeRa > 0 ? 0 : (op._noWeaponTicks || 0) + 1;
+    if (op.lowest < 0.35 || op._noWeaponTicks >= 8 || counterStalled(op, plan.rounds)) {
+        finish(op, "retreated");
+        return recycle(creep, task, true);
+    }
+    if (healParts(creep)) creep.heal(creep);
+    // 当前集火目标持续 18 tick 无净掉血：拉黑 60 tick 并立刻换下一个目标（每个新目标给足连续 18 tick，绝不两目标来回跳）
+    const curFocusObj = op.focus ? enemies.find((e: any) => e.creep.id === op.focus)?.creep : null;
+    if (curFocusObj && range(creep.pos, curFocusObj.pos) <= 3) {
+        if (op._trackFocusId !== curFocusObj.id || curFocusObj.hits < (op._trackFocusHp ?? Infinity)) {
+            op._trackFocusId = curFocusObj.id;
+            op._trackFocusHp = curFocusObj.hits;
+            op._trackFocusAt = Game.time;
+        }
+        const baseT = op._trackFocusAt ?? op.arrived ?? Game.time;
+        if (Game.time - baseT > 18) {
+            const bm = op._banTargets || (op._banTargets = {});
+            bm[curFocusObj.id] = Game.time + 60;
+            op.focus = undefined;
+            op._trackFocusId = undefined;
+            op._trackFocusAt = undefined;
+        }
+    }
+    const target = counterTarget(creep, op, enemies, counterRangedDps(creep), 3);
+    if (!target) return recycle(creep, task, false);
+    op.focus = target.id;
+    if (activeRa > 0 && range(creep.pos, target.pos) <= 3) {
+        if (creep.rangedAttack(target) === OK) contact(op, target);
+    }
+    const options = nearbyTiles(creep);
+    if (options.length <= 1) return;
+    let best = options[0];
+    let bestScore = Infinity;
+    for (const pos of options) {
+        let risk = incomingAt(pos, enemies) * 2;
+        for (const e of enemies) {
+            if (e.unit.a > 0 && range(pos, e.creep.pos) <= (e.unit.m ? 2 : 1)) risk += e.unit.attack * 2;
+        }
+        const dT = range(pos, target.pos);
+        // 第一优先级：进入/保持 3 格射程内能持续开火；超射程时按剩余距离收敛逼近，绝不僵在射程外第 4 格
+        if (dT > 3) risk += 100000 + dT * 100;
+        else risk += dT * 20;
+        const edge = edgeDistance(pos);
+        if (edge < 5) risk += (5 - edge) * 40;
+        if (pos === creep.pos) risk -= 5;
+        if (risk < bestScore) { bestScore = risk; best = pos; }
+    }
+    if (best !== creep.pos) moveOne(creep, best);
+}
+
+/** 验证反击近战单体：贴身集火目标（优先奶妈/低血），不因残敌纯远程就提前放弃已接战的胜局。 */
+function fightCounterMelee(creep: any, task: any, op: any, plan: any, enemies: any): any {
+    const dmNow = Math.min(...enemies.map((e: any) => range(creep.pos, e.creep.pos)));
+    if (!Number.isFinite(op.approachRange) || dmNow < op.approachRange - 0.5) {
+        op.approachRange = dmNow;
+        op.approachAt = Game.time;
+    }
+    const activeAtt = creep.getActiveBodyparts(ATTACK);
+    op._noWeaponTicks = activeAtt > 0 ? 0 : (op._noWeaponTicks || 0) + 1;
+    if (op.lowest < 0.35 || op._noWeaponTicks >= 8 || counterStalled(op, plan.rounds)) {
+        finish(op, "retreated");
+        return recycle(creep, task, true);
+    }
+    const adjacent = enemies.filter((e: any) => range(creep.pos, e.creep.pos) === 1)
+        .sort((a: any, b: any) => (a.unit.h > 0 ? 0 : 1) - (b.unit.h > 0 ? 0 : 1) || a.creep.hits - b.creep.hits);
+    if (adjacent.length && activeAtt > 0) {
+        const hit = adjacent[0].creep;
+        if (creep.attack(hit) === OK) contact(op, hit);
+        return;
+    }
+    if (healParts(creep) && creep.hits < creep.hitsMax) creep.heal(creep);
+    const target = enemies.slice().sort((a: any, b: any) => range(creep.pos, a.creep.pos) - range(creep.pos, b.creep.pos) || a.creep.hits - b.creep.hits)[0]?.creep;
+    if (!target) return recycle(creep, task, false);
+    op.focus = target.id;
+    const steps = nearbyTiles(creep);
+    let best = steps[0], bestScore = Infinity;
+    for (const pos of steps) {
+        const d = range(pos, target.pos);
+        const score = d * 40 + incomingAt(pos, enemies) * 0.5 + (edgeDistance(pos) < 2 ? 25 : 0);
+        if (score < bestScore) { bestScore = score; best = pos; }
+    }
+    if (best !== creep.pos) moveOne(creep, best);
+}
+
 /** 单体作战：近战贴脸、kiter 保持距离；掉血/断部件/停滞就撤退。 */
 function fightSingle(creep: any, task: any, op: any, plan: any, enemies: any): any {
+    if (plan.verifiedCounter) return plan.kind === "melee"
+        ? fightCounterMelee(creep, task, op, plan, enemies)
+        : fightCounterRanged(creep, task, op, plan, enemies);
     if (plan.kind === "ranged" && plan.allowContact === false
         && enemies.some((e: any) => e.unit.a && range(creep.pos, e.creep.pos) <= 1)
         && !canStandFight(creep, enemies, plan)) {

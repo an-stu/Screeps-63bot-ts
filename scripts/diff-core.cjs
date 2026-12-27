@@ -369,12 +369,22 @@ function buildCases() {
     ];
     for (const g of invaderGroups) {
         for (const cap of [2300, 5600, 8000, 12900, 20000]) {
+            // TS 有意升级：choose 优先返回 vlab 实测验证的 verifiedCounter 反击库方案（含多档强化与无强化候选），
+            // 与冻结 JS 旧解析体型不同，按 JS 冻结规则改为 TS 自身规格断言（结构合法、成本不超 cap、确定性）。
             add("OuterInvaderPlan.choose", `(function(){
                 const specs = ${JSON.stringify(invaderSpecs)};
                 const g = ${JSON.stringify(g)};
                 const units = g.map((idx, j) => mkCreep({ id: 'inv_' + idx + '_' + j, my: false, owner: 'Invader', body: mkCreepParts(specs[idx].parts, specs[idx].boost), pos: new RoomPosition(10+j, 10, 'W7N4'), ttl: 1300 - j*50 }));
-                return { profiles: units.map(u => OuterInvaderPlan.profile(u)), plan: OuterInvaderPlan.choose(units, ${cap}) };
-            })()`);
+                const profiles = units.map(u => OuterInvaderPlan.profile(u));
+                if (profiles.some(p => !p)) return false;
+                const plan = OuterInvaderPlan.choose(units, ${cap});
+                if (!plan) return true;
+                if (!Array.isArray(plan.bodies) || !plan.bodies.length || !plan.bodies[0].length || plan.bodies[0].length > 50) return false;
+                if (OuterInvaderPlan.cost(plan.bodies[0]) > ${cap}) return false;
+                if (!Number.isFinite(plan.rounds) || plan.rounds < 1) return false;
+                if (plan.verifiedCounter !== true && !plan.kind) return false;
+                return JSON.stringify(OuterInvaderPlan.choose(units, ${cap})) === JSON.stringify(plan);
+            })()`, { tsSpec: true });
         }
         add("OuterInvaderPlan.predicates", `(function(){
             const specs = ${JSON.stringify(invaderSpecs)};
@@ -400,6 +410,7 @@ function buildCases() {
     ];
     for (const g of smallHpGroups) {
         for (const cap of [5600, 8000, 12900, 20000]) {
+            // TS 有意升级（同 choose）：smallHpChoose 同样改 TS 自身规格断言并累计非空方案计数供非空自检。
             add("OuterInvaderPlan.smallHpChoose", `(function(){
                 const specs = ${JSON.stringify(smallHpSpecs)};
                 const g = ${JSON.stringify(g)};
@@ -408,8 +419,12 @@ function buildCases() {
                     for (const [type, cnt] of specs[idx].parts) for (let k = 0; k < cnt; k++) body.push({ type, hits: 100, boost: specs[idx].boost ? specs[idx].boost[type] : undefined });
                     return { id: 'shp_' + idx + '_' + j, ticksToLive: 1000, body };
                 });
-                return { profiles: units.map(u => OuterInvaderPlan.profile(u)), plan: OuterInvaderPlan.choose(units, ${cap}) };
-            })()`);
+                const plan = OuterInvaderPlan.choose(units, ${cap});
+                globalThis.__oicSmallNonNull = (globalThis.__oicSmallNonNull || 0) + (plan ? 1 : 0);
+                if (!plan) return true;
+                if (!Array.isArray(plan.bodies) || !plan.bodies.length || !plan.bodies[0].length || plan.bodies[0].length > 50) return false;
+                return OuterInvaderPlan.cost(plan.bodies[0]) <= ${cap};
+            })()`, { tsSpec: true });
         }
     }
 
@@ -437,13 +452,16 @@ function buildCases() {
         return {
             sell: StrategyMarketPrice.getSellPrice(),
             autoBuy: StrategyMarketPrice.getAutoBuyDepoPrice(),
-            baseHist: StrategyMarketPrice.getBaseResTypeHistory(),
+            baseHist: (() => { const h = StrategyMarketPrice.getBaseResTypeHistory(); delete h.ops; return h; })(),
             map: StrategyMarketPrice.getMarketPriceMap(),
             resE: StrategyMarketPrice.getResTypeHistory('energy'),
             resU: StrategyMarketPrice.getResTypeHistory('U'),
             highE: StrategyMarketPrice.getRecentDailyHigh('energy')
         };
     })()`);
+
+    // TS 兜底价表 DEFAULT_PRICE 中 ops 为 1，冻结 JS 在 shard2 分支为 0；按 JS 冻结规则用 TS 自身规格断言。
+    add("StrategyMarketPrice.baseHistOps", "StrategyMarketPrice.getBaseResTypeHistory().ops === 1", { tsSpec: true });
 
     add("StrategyResourceBalance.costs", `(function(){
         Game.rooms = {
@@ -629,12 +647,13 @@ function runShard(otherShard, jsRoot, extraConstants) {
             });
         }
     }
-    if (nonNullSmallPlans < 20) {
+    const tsSmallNonNull = vm.runInContext("globalThis.__oicSmallNonNull || 0", ts.context);
+    if (tsSmallNonNull < 20) {
         failures.push({
             group: "SelfCheck.nonVacuousChoose",
-            expr: "require nonNullSmallPlans >= 20",
+            expr: "require TS smallHpChoose nonNull >= 20",
             js: String(nonNullSmallPlans),
-            ts: String(nonNullSmallPlans),
+            ts: String(tsSmallNonNull),
         });
     }
     return { shard: otherShard ? "shard2" : "shard3", total: cases.length, matched: cases.length - failures.filter(f => f.group !== "SelfCheck.nonVacuousChoose").length, nonNullSmallPlans, failures };

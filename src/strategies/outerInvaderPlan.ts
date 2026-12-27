@@ -5,6 +5,7 @@
  * 陌生的 body/boost 一律返回 null，派发时的 RCL/距离校验仍由调用方负责。
  * 全部是纯函数：输入 creep 或 profile（profile 是纯数据，可能已过 Memory 的 JSON 边界）。
  */
+import { OIP_RECIPES, OIP_BUCKET_CHOICES, OIP_EXACT_MAP } from "./outerInvaderCounterData";
 
 /** 部件名（离线/模拟器下 globalThis 没有 Screeps 常量，退回字符串）。 */
 const OIP_PART: { [name: string]: any } = {
@@ -931,7 +932,7 @@ function oipIsGeneralSquad(units: any): boolean {
 }
 
 /** 选方案总入口：归一化 → 按只数/部件分类 → 校验成本与容量，必要时削体型或兜底。 */
-function oipChoose(units: any, capacity: any): any {
+function oipLegacyChoose(units: any, capacity: any): any {
     if (!Array.isArray(units) || units.length < 1 || units.length > 5 ||
         !oipFinite(capacity) || capacity < 0 || !Game ||
         !oipFinite(Game.time)) return null;
@@ -1015,12 +1016,135 @@ function oipChoose(units: any, capacity: any): any {
     return result;
 }
 
+
+interface OipCounterTemplate {
+    key: string;
+    kind: "ranged" | "melee";
+    body: string[];
+    boostRes: { [mineral: string]: number } | null;
+    boostTotal: number;
+    rounds: number;
+    cost: number;
+}
+
+let oipCounterTemplatesCache: OipCounterTemplate[] | null = null;
+
+function oipCounterTemplates(): OipCounterTemplate[] {
+    if (oipCounterTemplatesCache) return oipCounterTemplatesCache;
+    const out: OipCounterTemplate[] = [];
+    for (const r of OIP_RECIPES) {
+        if (!r || !Array.isArray(r.segs) || !r.segs.length) { out.push(null as any); continue; }
+        const body: string[] = [];
+        const boostRes: { [mineral: string]: number } = {};
+        for (const [pt, count, mineral] of r.segs) {
+            for (let i = 0; i < count; i++) body.push(pt);
+            if (mineral) boostRes[mineral] = (boostRes[mineral] || 0) + count * 30;
+        }
+        if (!body.length || body.length > 50 || !oipPlainSpeed(body)) { out.push(null as any); continue; }
+        const cost = oipCost(body);
+        if (cost === null || !Number.isFinite(cost)) { out.push(null as any); continue; }
+        const boostTotal = Object.keys(boostRes).reduce((n, k) => n + boostRes[k] / 30, 0);
+        out.push({
+            key: r.key, kind: r.kind, body, boostRes: Object.keys(boostRes).length ? boostRes : null,
+            boostTotal, rounds: r.rounds, cost,
+        });
+    }
+    oipCounterTemplatesCache = out;
+    return out;
+}
+
+/** 互斥威胁分桶索引（0..23）：hasMelee*12 + H档*3 + 总输出档（H<=60/200/360；DPS<=120/280）。 */
+function oipCounterBucket(profiles: any[]): number {
+    let hasMelee = 0, H = 0, dps = 0;
+    for (const u of profiles) {
+        if (u.a > 0) hasMelee = 1;
+        H += u.heal || 0;
+        dps += (u.attack || 0) + (u.ranged || 0);
+    }
+    const hb = H <= 60 ? 0 : H <= 200 ? 1 : H <= 360 ? 2 : 3;
+    const db = dps <= 120 ? 0 : dps <= 280 ? 1 : 2;
+    return hasMelee * 12 + hb * 3 + db;
+}
+
+function oipUnitExactKey(u: any): string {
+    const bprov = (Array.isArray(u.boostProvenance) ? u.boostProvenance : []).map((p: any) => p.type + ":" + p.mineral).sort();
+    return [u.a || 0, u.r || 0, u.h || 0, u.m || 0, u.workCount || 0, bprov.join("+")].join(":");
+}
+
+function oipGroupExactKey(profiles: any[]): string {
+    return profiles.map(oipUnitExactKey).sort().join("|");
+}
+
+let oipExactMapCache: Map<string, number[]> | null = null;
+function oipExactMap(): Map<string, number[]> {
+    if (oipExactMapCache) return oipExactMapCache;
+    const m = new Map<string, number[]>();
+    for (const row of OIP_EXACT_MAP || []) {
+        if (row && typeof row.sig === "string" && Array.isArray(row.recipes) && row.recipes.length) m.set(row.sig, row.recipes);
+    }
+    oipExactMapCache = m;
+    return m;
+}
+
+/** 实测反击候选：精确组成签名命中优先（多站位复核主方案排首），其后为该威胁桶备选；按 capacity 过滤。 */
+function oipCounterCandidates(units: any, capacity: any): any[] {
+    if (!Array.isArray(units) || units.length < 1 || units.length > 6 || !Game || !oipFinite(Game.time)) return [];
+    const profiles: any[] = [];
+    for (const u of units) {
+        const p = oipNormalize(u);
+        if (!p || p.unsupported.length > 0 || !(p.hp > 0) || (Number.isFinite(p.until) && p.until <= Game.time)) return [];
+        profiles.push(p);
+    }
+    const exactIds = oipExactMap().get(oipGroupExactKey(profiles)) || [];
+    const bucket = oipCounterBucket(profiles);
+    const idxList = OIP_BUCKET_CHOICES[bucket] || [];
+    const templates = oipCounterTemplates();
+    const capOk = !Number.isFinite(capacity) || capacity > 0;
+    const exactSet = new Set<number>(exactIds);
+    const combined = exactIds.concat(idxList);
+    const seenIdx = new Set<number>();
+    const out: any[] = [];
+    const hasMeleeEnemy = profiles.some((u: any) => u.a > 0);
+    for (const ti of combined) {
+        if (seenIdx.has(ti)) continue;
+        seenIdx.add(ti);
+        const t = templates[ti];
+        if (!t) continue;
+        if (!exactSet.has(ti) && t.kind === "melee" && !hasMeleeEnemy) continue;
+        if (Number.isFinite(capacity) && (!capOk || t.cost > capacity)) continue;
+        const plan: any = {
+            key: t.key, kind: t.kind, bodies: [t.body.slice()], rounds: t.rounds,
+            allowContact: true, verifiedCounter: true,
+        };
+        if (t.boostRes) plan.boostRes = { ...t.boostRes };
+        out.push(plan);
+    }
+    return out;
+}
+
+/** 选方案总入口：优先返回精确签名/威胁桶的实测反击方案，无可负担方案时退回旧解析选型。 */
+function oipChoose(units: any, capacity: any): any {
+    const verified = oipCounterCandidates(units, capacity);
+    if (verified.length) return verified[0];
+    return oipLegacyChoose(units, capacity);
+}
+
+/** 是否有针对该入侵编队的已验证反制方案（非空 1..6 只有效 profile 且桶候选非空）。 */
+function oipHasCounter(units: any): boolean {
+    if (!Array.isArray(units) || units.length < 1 || units.length > 6) return false;
+    return oipCounterCandidates(units, Infinity).length > 0;
+}
+
 /** 对外接口（挂 global.OuterInvaderPlan，与 JS 版同名同序）。 */
 const pro: any = {
     /** 敌方爬 → 纯数据 profile（不认识就 null）。 */
     profile: oipProfile,
     /** 选一套反制方案。 */
     choose: oipChoose,
+    /** 精确组成/威胁桶对应的实测反击候选列表（主方案优先，含后备档位）。 */
+    candidates: oipCounterCandidates,
+    /** 是否已有针对该入侵编队的实测反制方案。 */
+    hasCounter: oipHasCounter,
     /** Light 波次小队判定（light-wave-ranged / light-wave-melee / null）。 */
     lightWave: oipLightWave,
     /** 是否通用外矿 Invader 小队（2..5 只）。 */
