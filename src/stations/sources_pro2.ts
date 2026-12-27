@@ -85,6 +85,27 @@ export const sourceMethods2: any = {
      * 可走建筑一律压到 2（比空地便宜）才谈得上复用已有的路，蓝图内 road = 1；主房旧路也不例外
      * （抬到空地以上会在 E58S25/E58S26 实测铺出一条与旧路平行的新路）。
      */
+    /** 外矿修路 PathFinder 规避判定：高核危险房整房不可走（起终点房除外，避免搜不出路）。 */
+    outerRoadAvoidsRoom(roomName: any, homeRoom: any, mineRoom: any): boolean {
+        if (!roomName || roomName === homeRoom || roomName === mineRoom) return false;
+        const oh: any = global.StrategyOuterHarvest;
+        if (!oh || typeof oh.outerRouteAvoidRooms !== "function") return false;
+        return oh.outerRouteAvoidRooms().indexOf(roomName) >= 0;
+    },
+
+    /** 缓存路线的房间列表是否穿过了高核规避房（起终点自身除外）——命中则缓存作废重算。 */
+    outerRoadCachedHitsAvoid(str: any, homeRoom: any, mineRoom: any): boolean {
+        if (typeof str !== "string" || !str) return false;
+        const sep = str.indexOf(";");
+        if (sep <= 0) return false;
+        const oh: any = global.StrategyOuterHarvest;
+        if (!oh || typeof oh.outerRouteAvoidRooms !== "function") return false;
+        const avoid: string[] = oh.outerRouteAvoidRooms();
+        if (!avoid || !avoid.length) return false;
+        const rlist = str.slice(0, sep).split(",");
+        return rlist.some((rn: any) => rn !== homeRoom && rn !== mineRoom && avoid.indexOf(rn) >= 0);
+    },
+
     outerRoadRoomCallback(roomName: any, useBlueprint: any, homeRoom: any, mergePaths: any) {
         const room = Game.rooms[roomName];
         const cm = new PathFinder.CostMatrix();
@@ -295,6 +316,7 @@ export const sourceMethods2: any = {
             if (end && to && end.roomName === to.roomName
                 && Math.max(Math.abs(end.x - to.x), Math.abs(end.y - to.y)) <= 1
                 && startOk
+                && !pro.outerRoadCachedHitsAvoid(data.roadPathStr, spawnRoom.name, data.roomName)
                 && pro.outerRoadWalkable(cached, data)) {
                 // 旧缓存可能是「road 直接压在 source 邻格」的年代：先把 source 相邻的首点裁掉，
                 // road 终点退到 2 格外，那一格留给 container。
@@ -356,7 +378,7 @@ export const sourceMethods2: any = {
                 maxRooms: 20,
                 // 两房路线叠加主房蓝图代价时，默认 2,000 ops 会在刚进主房就提前结束。
                 maxOps: 20000,
-                roomCallback: (roomName: any) => pro.outerRoadRoomCallback(roomName, true, spawnRoom.name, mergePaths),
+                roomCallback: (roomName: any) => pro.outerRoadAvoidsRoom(roomName, spawnRoom.name, data.roomName) ? false : pro.outerRoadRoomCallback(roomName, true, spawnRoom.name, mergePaths),
             });
         } catch (e: any) {
             data.roadPathError = "search threw: " + e.message + " tick=" + Game.time;
@@ -373,7 +395,7 @@ export const sourceMethods2: any = {
                     swampCost: 5,
                     maxRooms: 20,
                     maxOps: 20000,
-                    roomCallback: (roomName: any) => pro.outerRoadRoomCallback(roomName, false, spawnRoom.name, mergePaths),
+                    roomCallback: (roomName: any) => pro.outerRoadAvoidsRoom(roomName, spawnRoom.name, data.roomName) ? false : pro.outerRoadRoomCallback(roomName, false, spawnRoom.name, mergePaths),
                 });
             } catch (e: any) {
                 data.roadPathError = "fallback search threw: " + e.message + " tick=" + Game.time;

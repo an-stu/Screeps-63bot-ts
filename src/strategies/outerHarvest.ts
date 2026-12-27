@@ -212,6 +212,7 @@ const pro: any = {
         const rm = roomName && Memory.rooms && Memory.rooms[roomName];
         if (rm && rm.invaderCore) delete rm.invaderCore;
         delete (Game as any)._matureCorePauseCache;
+        delete (Game as any)._outerRouteAvoidCache;
     },
 
     /** 趁视野刷新 invaderCore 记忆（含 level / grown / 自然坍塌时刻）；core === null 表示有视野确认已无 core。 */
@@ -239,6 +240,7 @@ const pro: any = {
             ...(Number.isFinite(decayAt) ? { decayAt } : {}),
         };
         delete (Game as any)._matureCorePauseCache;
+        delete (Game as any)._outerRouteAvoidCache;
     },
 
     /** 当前处于“已完全长大且 level>2”暂停期的 core 房间列表（每 tick 缓存一次）。 */
@@ -256,6 +258,24 @@ const pro: any = {
             if (active) out.push(rn);
         }
         g._matureCorePauseCache = { tick: Game.time, rooms: out };
+        return out;
+    },
+
+    /** 外矿寻路/修路需要绕开的高等级 core 房（level>2 的活跃 core 房，含未部署完的核；每 tick 缓存一次）。 */
+    outerRouteAvoidRooms(): string[] {
+        const g: any = Game as any;
+        if (g._outerRouteAvoidCache && g._outerRouteAvoidCache.tick === Game.time) return g._outerRouteAvoidCache.rooms;
+        const out: string[] = [];
+        const allRm = Memory.rooms || {};
+        for (const rn of Object.keys(allRm)) {
+            const c = allRm[rn]?.invaderCore;
+            if (!c || !(c.level > pro.HIGH_LEVEL_CORE_MAX_ALLOWED)) continue;
+            const active = Number.isFinite(c.decayAt)
+                ? Game.time < c.decayAt
+                : (Number.isFinite(c.lastSeen) && Game.time - c.lastSeen <= pro.INVADER_CORE_GONE_CLEAR);
+            if (active) out.push(rn);
+        }
+        g._outerRouteAvoidCache = { tick: Game.time, rooms: out };
         return out;
     },
 
