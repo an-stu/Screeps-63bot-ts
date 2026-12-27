@@ -39,7 +39,8 @@ const RES_BUY_MIN_HOLD_ROOM: { [res: string]: number } = {};
 
 /** 房间 ops 缺口补齐：目标存量与可接受单价（Memory.marketSettings 可覆盖）。 */
 const OPS_BUY_TARGET_DEFAULT = 3000;
-const OPS_BUY_MAX_PRICE_DEFAULT = 1000;
+// 默认单价上限（含运费折算）：ops 均价约 265~365，旧默认 1000 会直接吃 522~664 的高价卖单。
+const OPS_BUY_MAX_PRICE_DEFAULT = 350;
 function opsBuyTarget(): number {
     const v = Number(Memory.marketSettings && Memory.marketSettings.opsBuyTarget);
     return v > 0 ? v : OPS_BUY_TARGET_DEFAULT;
@@ -1757,6 +1758,7 @@ const pro: any = {
         if (ms.opsBuyEnabled === false) return false;
         if (!room || !room.my || !room.terminal || !room.terminal.my) return false;
         const terminal = room.terminal;
+        if (typeof terminal.isActive === "function" && !terminal.isActive()) return false;
         if (terminal.cooldown || terminal._send) return false;
         let gap = opsBuyTarget() - StationCarry.roomMassStoreCnt(room, RESOURCE_OPS);
         if (gap <= 0) return false;

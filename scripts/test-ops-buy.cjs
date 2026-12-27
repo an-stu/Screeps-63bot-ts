@@ -47,7 +47,7 @@ function makeStore(init, cap = 300000) {
 
 function makeRoom(storageOps, termOps = 0, termEnergy = 50000, termCap = 300000) {
     const storage = { my: true, store: makeStore({ ops: storageOps }, 1000000) };
-    const terminal = { my: true, cooldown: 0, _send: false, store: makeStore({ ops: termOps, energy: termEnergy }, termCap) };
+    const terminal = { my: true, cooldown: 0, _send: false, isActive: () => true, store: makeStore({ ops: termOps, energy: termEnergy }, termCap) };
     return { name: "E51S26", my: true, storage, terminal };
 }
 
@@ -75,7 +75,7 @@ function order(id, price, amount, roomName = "W1N1") {
 // 1. ops 不足：按 gap 成交最便宜的卖单
 {
     const room = makeRoom(100);
-    reset(room, [order("o2", 500, 4000), order("o1", 400, 1000)]);
+    reset(room, [order("o2", 320, 4000), order("o1", 300, 1000)]);
     assert.equal(pro.autoBuyRoomOps(room), true);
     // 先吃 400 单 1000，再吃 500 单剩余的 1900（gap=2900）
     assert.equal(state.deals.length, 2);
@@ -91,13 +91,13 @@ function order(id, price, amount, roomName = "W1N1") {
     assert.equal(state.deals.length, 0);
 }
 
-// 3. 价格超过上限（默认 1000）不买；999 可买
+// 3. 默认上限 350：超过（含实盘高价 522/664）不买；<=350（含运费折算）可买
 {
     const room = makeRoom(0, 0, 50000, 300000);
-    reset(room, [order("o1", 1001, 4000)]);
-    assert.equal(pro.autoBuyRoomOps(room), false);
+    reset(room, [order("o1", 351, 4000), order("o2", 522.82, 5000), order("o3", 664, 2000)]);
+    assert.equal(pro.autoBuyRoomOps(room), false, "351/522/664 均被默认 350 上限拦截");
     assert.equal(state.deals.length, 0);
-    reset(room, [order("o1", 999, 4000)]);
+    reset(room, [order("o1", 349, 4000)]);
     assert.equal(pro.autoBuyRoomOps(room), true);
     assert.equal(state.deals.length, 1);
 }
@@ -117,16 +117,16 @@ function order(id, price, amount, roomName = "W1N1") {
 // 5. terminal 余量限制；terminal 能量不足付运费/低于 2000 不买
 {
     const room = makeRoom(0, 0, 50000, 500);
-    reset(room, [order("o1", 400, 4000)]);
+    reset(room, [order("o1", 300, 4000)]);
     assert.equal(pro.autoBuyRoomOps(room), true);
     assert.equal(state.deals[0].amount, 500, "受 terminal freeCapacity 限制");
 
     const lowE = makeRoom(0, 0, 2000, 300000);
-    reset(lowE, [order("o1", 400, 4000)]);
+    reset(lowE, [order("o1", 300, 4000)]);
     assert.equal(pro.autoBuyRoomOps(lowE), false, "terminal 能量 <= 2000 不买");
 
     const tight = makeRoom(0, 0, 3000, 300000);
-    reset(tight, [order("o1", 400, 4000)]);
+    reset(tight, [order("o1", 300, 4000)]);
     pro.getTxCostUnit = () => 1; // tx=1 energy / ops，可用 1000 energy => 最多 1000 ops
     assert.equal(pro.autoBuyRoomOps(tight), true);
     assert.equal(state.deals[0].amount, 1000, "按 (termE-2000)/txUnit 限制数量");
@@ -137,14 +137,14 @@ function order(id, price, amount, roomName = "W1N1") {
 {
     s.Memory.marketSettings = { opsBuyEnabled: false };
     const room = makeRoom(0);
-    reset(room, [order("o1", 400, 4000)]);
+    reset(room, [order("o1", 300, 4000)]);
     assert.equal(pro.autoBuyRoomOps(room), false);
     s.Memory.marketSettings = {};
 
-    reset(room, [order("o1", 400, 4000)], 50000);
+    reset(room, [order("o1", 300, 4000)], 50000);
     assert.equal(pro.autoBuyRoomOps(room), false, "credits 不足 100000 不买");
 
-    reset(room, [order("o1", 400, 4000)]);
+    reset(room, [order("o1", 300, 4000)]);
     s.Utils.terminalLinked = () => false;
     assert.equal(pro.autoBuyRoomOps(room), false, "断链订单跳过");
     s.Utils.terminalLinked = () => true;
@@ -155,6 +155,39 @@ function order(id, price, amount, roomName = "W1N1") {
     const src = fs.readFileSync(path.join(__dirname, "..", "src", "strategies", "market.ts"), "utf8");
     assert.match(src, /if \(resType === RESOURCE_OPS\) continue;/);
     assert.match(src, /if \(pro\.autoBuyRoomOps\(room\)\) return;/);
+}
+
+
+// 8. 未激活 terminal 不买（RCL<6 不能 deal）
+{
+    const room = makeRoom(0, 0, 50000, 300000);
+    room.terminal.isActive = () => false;
+    reset(room, [order("o1", 300, 4000)]);
+    assert.equal(pro.autoBuyRoomOps(room), false, "inactive terminal skips ops deal");
+    assert.equal(state.deals.length, 0);
+}
+
+// 9. GCL terminalProcess 不把 ops 推回供能房（防止买→推回→再买死循环）
+{
+    const sent = [];
+    const gRoom = {
+        name: "E59S27", level: 6, my: true,
+        terminal: {
+            store: makeStore({ ops: 800, energy: 80000, Z: 4000 }),
+            isActive: () => true,
+            send: (res, amount, to) => { sent.push([res, amount, to]); return s.OK; },
+        },
+        storage: { store: makeStore({ ops: 0, energy: 50000 }) },
+    };
+    Object.defineProperty(gRoom.terminal.store, "getResTypeList", { value: function () { return Object.keys(this).filter(k => typeof this[k] === "number" && this[k] > 0); }, enumerable: false });
+    const flag = { room: gRoom, memory: {}, pos: { roomName: "E59S27" }, getRoomName: () => "E58S26" };
+    const fromRoom = { name: "E58S26", my: true };
+    const oldNormal = s.ManagerRooms.getNormalRoom;
+    s.ManagerRooms.getNormalRoom = () => [];
+    s.StrategyGCLRoom.terminalProcess(flag, fromRoom);
+    s.ManagerRooms.getNormalRoom = oldNormal;
+    assert.equal(sent.some(x => x[0] === "ops"), false, "ops must NOT be pushed back to supply room by terminalProcess");
+    assert.equal(sent.some(x => x[0] === "Z" && x[1] === 4000 && x[2] === "E58S26"), true, "non-avoid resources still pushed normally");
 }
 
 console.log("test-ops-buy ok");

@@ -19,8 +19,8 @@ const ENERGY_HOLD_WITH_OPERATE_STORAGE = 2500000;
 const TERMINAL_SEND_BUDGET = 7;
 /** GCL 房优先屯的三种升级化合物。 */
 const GCL_BOOST_RES = ["XGH2O", "GH2O", "GH"];
-/** terminalProcess 不该外送的资源。 */
-const TERMINAL_AVOID_RES = new Set<string>(["XGH2O", "GH2O", "GH", "energy"]);
+/** terminalProcess 不该外送的资源（ops 外推回供能房会与 autoBuyRoomOps 形成「买→推回→再买」死循环）。 */
+const TERMINAL_AVOID_RES = new Set<string>(["XGH2O", "GH2O", "GH", "energy", RESOURCE_OPS]);
 /** RCL<6（或 terminal 未激活）时 GCLCarrier 从供能房背能的上限与供能房保护线。 */
 const GCL_MAX_CARRIERS = 4;
 const GCL_HOME_STORAGE_MIN = 30000;
