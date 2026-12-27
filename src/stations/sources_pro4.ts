@@ -50,10 +50,16 @@ export const sourceMethods4: any = {
             const side = pro.outerRetreatMineSide(roomName, mineRoom);
             const edge = side ? pro.outerRetreatEdgeDistance(creep.pos, mineRoom) : -2;
             if (!side || edge < 0) {
-                // 已在安全远房的车可沿已知道路站位；显式 transit 目标必须留在本房，
-                // 不许寻路进去。
-                if (!targetRoom && raid?.npc && data && !creep.fatigue)
-                    pro.moveOuterCarrierOnRoad(creep, task, data, -1, true);
+                // 已在主房：原地待命即可，绝不往矿房方向走（旧逻辑在主房也可能 direction=-1 把爬指回矿房门口）。
+                const home = creep.mainRoom ? creep.mainRoom() : null;
+                const homeName = home?.name || creep.memory?.roomName;
+                if (!targetRoom && homeName && roomName === homeName) return;
+                // 与撤退矿房不相邻（如对角邻房）：direction 必须 +1 朝主房/回程方向撤，不能 -1 往被侵矿房挤；
+                // 缓存路走不通时再朝主房 storage 直接寻路兜底，杜绝停在 x/y 边境角落不动。
+                if (!targetRoom && raid?.npc && data && !creep.fatigue) {
+                    if (pro.moveOuterCarrierOnRoad(creep, task, data, 1, true)) return;
+                    if (home?.storage) { creep.moveTo(home.storage, { reusePath: 15 }); }
+                }
                 return;
             }
             if (creep.fatigue) return;

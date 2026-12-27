@@ -838,10 +838,9 @@ export const sourceMethods3: any = {
         }
         return -2; // 不与该矿区房相邻
     },
-    /** 撤退期间放行「已在矿区外、正在回主房」的搬运爬（2026-11-30 shard2/E48S30），只禁止进被侵矿房。 */
+    /** 撤退期间放行「已在矿区外、正在回主房」的搬运爬（含 NPC 入侵撤退），只禁止再进被侵矿房。 */
     outerCarrierReturningDuringRetreat(creep: any, task: any) {
         return !!(creep && task && task.mineRoom && creep.room
-            && !pro.outerRetreatState(task.mineRoom)?.npc
             && creep.room.name !== task.mineRoom && task.roadDir !== -1);
     },
     /** 缓存路前方 LOOKAHEAD(8) 格内、DANGER(4) 范围内有敌对爬就算路线被堵（E51S27 实测有怪站路线格）。 */
