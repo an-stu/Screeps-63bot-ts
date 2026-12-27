@@ -38,6 +38,11 @@ const pro = {
     },
 
     /** 房间是否有具备 PWR_OPERATE_POWER（op power）的在线 PC（主房或当前驻留本房）。按 tick 缓存。 */
+    /** shard3 主烧 power 房判据：shard3 上带 OpPower PC 的集中烧房（线上为 E49S31）。 */
+    isShard3MainBurnRoom(room: any): boolean {
+        return Game.shard?.name === "shard3" && pro.hasOpPowerPc(room);
+    },
+
     hasOpPowerPc(room: any): boolean {
         if (!room || !room.powerSpawn) return false;
         const gameAny = Game as any;
@@ -382,6 +387,9 @@ const pro = {
         const powerId = typeof PWR_OPERATE_POWER !== "undefined" ? PWR_OPERATE_POWER : 16;
         const fx = s.effects ? s.effects.find((e: any) => e.power === powerId) : undefined;
         const bucket = Game.cpu && typeof Game.cpu.bucket === "number" ? Game.cpu.bucket : 10000;
+        // shard3 主烧 power 房（有 OpPower PC 的集中烧房）bucket 闸统一调到 3000：
+        // 既允许桶在 3000~6000 时开新周期，也在桶跌到 ≤3000 时提前停烧保 CPU 桶（其余烧 power 房仍 6000/2000 不变）。
+        const mainBurn = pro.isShard3MainBurnRoom(room);
 
         if (!fx) {
             if (rm.burnTask && Game.time > rm.burnTask.end) delete rm.burnTask;
@@ -391,8 +399,7 @@ const pro = {
             if (!hasOp || rm.burnTask) return;
             const storageE = room.storage ? (room.storage.store[RESOURCE_ENERGY] || 0) : 0;
             const power = pro.roomMassStoreCnt(room, RESOURCE_POWER);
-            // 派新任务闸：bucket > 6000 且 power/能量够本周期
-            if (bucket > 6000 && power >= cycle.powerNeed && storageE >= floor + cycle.energyNeed) {
+            if (bucket > (mainBurn ? 3000 : 6000) && power >= cycle.powerNeed && storageE >= floor + cycle.energyNeed) {
                 rm.burnTask = { start: Game.time, end: Game.time + cycle.duration, powerNeed: cycle.powerNeed };
             }
             return;
@@ -402,8 +409,7 @@ const pro = {
         rm.burnTask = { start: rm.burnTask?.start ?? Game.time, end: Game.time + Math.max(0, fx.ticksRemaining || 0), powerNeed: cycle.powerNeed };
         ms.powerBurning = true;
         ms.powerBurnCredit = 0;
-        // 持续烧制闸：只看 bucket > 2000（周期内低于 6000 也不停），低于/等于 2000 暂停当 tick 但保留任务
-        if (bucket <= 2000) return;
+        if (bucket <= (mainBurn ? 3000 : 2000)) return;
         const perCall = 1 + (fx.level || 0);
         const ratio = typeof POWER_SPAWN_ENERGY_RATIO !== "undefined" ? POWER_SPAWN_ENERGY_RATIO : 50;
         const energy = room.storage ? (room.storage.store[RESOURCE_ENERGY] || 0) : 0;

@@ -556,8 +556,12 @@ PowerCreep.prototype.needOpPowerSpawn = function (this: any): any {
         || room.storage.store[RESOURCE_ENERGY] < batchEnergy) return false;
     if (StationCarry.roomMassStoreCnt(room, RESOURCE_OPS) < 600) return false;
     const pcPower = this.powers[PWR_OPERATE_POWER];
-    // 开新 OP_POWER 周期窗口只在 bucket > 6000 时发起；周期内的持续烧制由 tryProcessPower 按 >2000 闸维持。
-    if (pcPower && pcPower.cooldown < OP_SOURCE_WAIT_TIME && Game.cpu && Game.cpu.bucket > 6000) {
+    // 开新 OP_POWER 周期窗口默认只在 bucket > 6000 时发起；shard3 主烧 power 房与持续烧闸一致用 bucket > 3000，
+    // 其余烧 power 房维持 6000 不变（周期内持续烧制由 tryProcessPower 控制）。
+    const isShard3MainBurn = Game.shard?.name === "shard3"
+        && !!(global.StationCarry && global.StationCarry.isShard3MainBurnRoom?.(room));
+    if (pcPower && pcPower.cooldown < OP_SOURCE_WAIT_TIME && Game.cpu
+        && Game.cpu.bucket > (isShard3MainBurn ? 3000 : 6000)) {
         const s = room.powerSpawn;
         if (!s || !s.effects || !s.effects.length
             || s.effects.head().ticksRemaining <= pcPower.cooldown + 20) {

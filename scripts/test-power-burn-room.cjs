@@ -3,7 +3,8 @@
 const assert = require("node:assert/strict");
 const mock = require("./mock-sandbox.cjs");
 
-const { sandbox: s } = mock.loadTsBundle({ otherShard: false, extraConstants: mock.loadOfficialConstants() });
+// shard2 keeps 6000/2000 bucket gates; shard3 main burn room 3000 gates tested in test-shard3-power-bucket.cjs
+const { sandbox: s } = mock.loadTsBundle({ otherShard: true, extraConstants: mock.loadOfficialConstants() });
 const PWR_OP = s.PWR_OPERATE_POWER || 16;
 
 function makeRoom(name, storageEnergy, storagePower, termPower = 3000, termEnergy = 50000) {
