@@ -1,0 +1,200 @@
+// Anti-gridlock regression tests for betterMove (E58S26 spawn/core jam):
+// 1. trySwap pushes a blocking creep AND its later moveTo()/move() cannot overwrite that pushed move intent.
+// 2. Unpushable blockers (fatigued / no MOVE parts / dontPullMe) return non-OK so betterMoveTo takes temporal bypass.
+// 3. Stuck lastPos counter is not capped at 6: sets dontPullMe after >=7 stationary moveTo calls and resets on movement.
+// 4. Visible neighbor rooms missing from costMatrixCache get real obstacle cost matrices (link 255, road 1), not emptyCostMatrix.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const mock = require("./mock-sandbox.cjs");
+
+class RealCostMatrix {
+    constructor() { this.cells = Object.create(null); }
+    get(x, y) { return this.cells[x * 50 + y] || 0; }
+    set(x, y, v) { this.cells[x * 50 + y] = v; return this; }
+    clone() { const c = new RealCostMatrix(); c.cells = Object.assign(Object.create(null), this.cells); return c; }
+}
+
+function createBetterMoveWorld() {
+    const env = mock.createSandbox({ otherShard: true, extraConstants: mock.loadOfficialConstants() });
+    const s = env.sandbox;
+    s.Memory.betterMoveAvoidRooms = [];
+    s.Memory.rooms = {};
+    s.Game.time = 500000;
+    s.Game.shard = { name: "shard2" };
+    s.PathFinder.CostMatrix = RealCostMatrix;
+
+    // originMove captured by betterMove = this recorder (never touches real engine).
+    const rawMoves = [];
+    s.Creep.prototype.move = function (dir) { rawMoves.push([this.name, dir]); return 0; };
+    s.Creep.prototype.moveTo = s.Creep.prototype.moveTo || function () { return 0; };
+
+    const structuresByRoom = {};
+    const roomFor = (name, extraStructs = []) => {
+        const list = extraStructs;
+        const r = {
+            name, memory: {}, controller: { my: true }, storage: null,
+            find: (t) => (t === s.FIND_STRUCTURES ? list : []),
+            lookForAt: (t, x, y) => {
+                const px = (x && typeof x === 'object') ? x.x : x;
+                const py = (x && typeof x === 'object') ? x.y : y;
+                if (t === s.LOOK_STRUCTURES) return list.filter(o => o.pos.x === px && o.pos.y === py);
+                if (t === s.LOOK_CREEPS) return Object.values(s.Game.creeps).filter(c => c.room === r && c.pos.x === px && c.pos.y === py);
+                return [];
+            },
+            getTerrain: () => ({ get: () => 0 }),
+        };
+        return r;
+    };
+    const roomA = roomFor("E58S26", [
+        { structureType: "link", pos: { x: 23, y: 16, roomName: "E58S26" } },
+        { structureType: "factory", pos: { x: 24, y: 17, roomName: "E58S26" } },
+    ]);
+    s.Game.rooms.E58S26 = roomA;
+    s.Game.map.findRoute = (from, to) => [{ room: "E57S26" }, { room: to }];
+    s.Game.map.getRoomTerrain = () => ({ get: () => 0 });
+
+    const code = fs.readFileSync(path.join(__dirname, "..", "dist", "main.js"), "utf8");
+    vm.runInContext(code, env.context, { filename: "dist/main.js" });
+    // Expose roomA structures list for extra placement in specific tests via closure list
+    return { s, rawMoves, roomA, roomFor };
+}
+
+function makeCreep(s, name, x, y, room, body) {
+    const c = Object.create(s.Creep.prototype);
+    const pos = new s.RoomPosition(x, y, room.name);
+    Object.assign(c, {
+        id: name + "_id", name, my: true, spawning: false, fatigue: 0,
+        pos, room, body: body || [{ type: "move", hits: 100 }, { type: "carry", hits: 100 }],
+        memory: { roomName: room.name, tasks: [] },
+        say: () => 0, getActiveBodyparts: (p) => (p === s.MOVE ? c.body.filter(b => b.type === "move" && b.hits > 0).length : 0),
+        store: { getUsedCapacity: () => 0, getFreeCapacity: () => 100, energy: 0 },
+        pull: undefined,
+    });
+    pos.findInRange = (type, range, opts) => {
+        const all = Object.values(s.Game.creeps).filter(o => o !== c && (!opts || !opts.filter || opts.filter(o)) && o.room === room
+            && Math.max(Math.abs(o.pos.x - pos.x), Math.abs(o.pos.y - pos.y)) <= range);
+        return type === s.FIND_POWER_CREEPS ? [] : all;
+    };
+    s.Game.creeps[name] = c;
+    return c;
+}
+
+// ── 1: pushed move intent survives later moveTo() and move() in same tick ──
+{
+    const { s, rawMoves } = createBetterMoveWorld();
+    s.PathFinder.search = (from, goal) => ({
+        incomplete: false,
+        path: [{ x: 23, y: 17, roomName: "E58S26" }, { x: 22, y: 17, roomName: "E58S26" }],
+    });
+
+    const A = makeCreep(s, "shard2_A1", 24, 16, s.Game.rooms.E58S26);
+    const B = makeCreep(s, "shard2_B1", 23, 17, s.Game.rooms.E58S26);
+    const dst = new s.RoomPosition(22, 17, "E58S26");
+
+    const ra = A.moveTo(dst, { reusePath: 20 });
+    assert.equal(ra, s.OK, "pusher moveTo returns OK");
+    const movesOnB = rawMoves.filter(m => m[0] === "shard2_B1");
+    const movesOnA = rawMoves.filter(m => m[0] === "shard2_A1");
+    assert.equal(movesOnB.length, 1, "trySwap issued exactly one originMove push on blocker B");
+    assert.equal(movesOnA.length, 1, "pusher A issued one originMove step toward next waypoint");
+
+    // B's own task runs later in the SAME tick: must NOT overwrite its pushed move.
+    const rb = B.moveTo(new s.RoomPosition(28, 30, "E58S26"), { reusePath: 20 });
+    assert.equal(rb, s.OK, "pushed B moveTo returns OK");
+    assert.equal(rawMoves.filter(m => m[0] === "shard2_B1").length, 1, "pushed B's later moveTo did NOT overwrite push intent");
+    B.move(4);
+    assert.equal(rawMoves.filter(m => m[0] === "shard2_B1").length, 1, "pushed B's later direct move() did NOT overwrite push intent");
+
+    // Another pusher C also encountering B in the same tick does NOT change B's pushed direction.
+    const C = makeCreep(s, "shard2_C1", 22, 16, s.Game.rooms.E58S26);
+    C.moveTo(dst, { reusePath: 20 });
+    assert.equal(rawMoves.filter(m => m[0] === "shard2_B1").length, 1, "second pusher does not re-push B in a conflicting direction");
+}
+
+// ── 2: unpushable blockers cause temporal bypass instead of blind advance ──
+for (const mode of ["fatigue", "noMoveParts", "dontPullMe"]) {
+    const { s, rawMoves } = createBetterMoveWorld();
+    let searches = 0, bypassSearchSawBlockerCost = false;
+    s.PathFinder.search = (from, goal, opts) => {
+        searches++;
+        if (opts && opts.roomCallback && searches > 1) {
+            const m = opts.roomCallback("E58S26");
+            if (m && typeof m.get === "function" && m.get(23, 17) === 255) bypassSearchSawBlockerCost = true;
+        }
+        return {
+            incomplete: false,
+            // Normal search path goes straight through blocker at (23,17); bypass path detours via (23,15).
+            path: searches === 1
+                ? [{ x: 23, y: 17, roomName: "E58S26" }, { x: 22, y: 17, roomName: "E58S26" }]
+                : [{ x: 24, y: 15, roomName: "E58S26" }, { x: 23, y: 15, roomName: "E58S26" }, { x: 22, y: 17, roomName: "E58S26" }],
+        };
+    };
+    const A = makeCreep(s, "shard2_U1_" + mode, 24, 16, s.Game.rooms.E58S26);
+    const body = mode === "noMoveParts" ? [{ type: "carry", hits: 100 }] : [{ type: "move", hits: 100 }];
+    const B = makeCreep(s, "shard2_UB_" + mode, 23, 17, s.Game.rooms.E58S26, body);
+    if (mode === "fatigue") B.fatigue = 10;
+    if (mode === "dontPullMe") B.memory.dontPullMe = true;
+
+    const dst2 = new s.RoomPosition(22, 17, "E58S26");
+    A.moveTo(dst2, { reusePath: 20 }); // tick 1: establishes cached path
+    s.Game.time++;
+    const beforeBypassMoves = rawMoves.length;
+    const rc = A.moveTo(dst2, { reusePath: 20 }); // tick 2: cache hit sees unpushable blocker -> bypass
+    assert.equal(rc, s.OK, mode + ": moveTo via temporal bypass returns OK");
+    assert.equal(rawMoves.filter(m => m[0] === B.name).length, 0, mode + ": unpushable B still never pushed");
+    assert.ok(bypassSearchSawBlockerCost && searches >= 2, mode + ": temporal bypass searched with blocker tile set to 255");
+    const lastA = rawMoves.filter(m => m[0] === A.name).pop();
+    assert.ok(lastA && lastA[1] !== s.BOTTOM_LEFT, mode + ": A moved along bypass path rather than into blocked (23,17)");
+}
+
+// ── 3: lastPos stuck counter reaches >=7, sets dontPullMe, resets after moving ──
+{
+    const { s } = createBetterMoveWorld();
+    s.PathFinder.search = () => ({
+        incomplete: false,
+        path: [{ x: 10, y: 9, roomName: "E58S26" }, { x: 10, y: 8, roomName: "E58S26" }],
+    });
+    const c = makeCreep(s, "shard2_stuck1", 10, 10, s.Game.rooms.E58S26);
+    const dst = new s.RoomPosition(10, 8, "E58S26");
+    for (let i = 0; i < 8; i++) {
+        s.Game.time++;
+        c.moveTo(dst, { reusePath: 20 });
+    }
+    assert.ok(c.memory.lastPos.time >= 7, "lastPos.time counts past 6 (was capped at 6)");
+    assert.equal(c.memory.dontPullMe, true, "stuck creep that keeps calling moveTo gets dontPullMe=true");
+    c.pos = new s.RoomPosition(11, 10, "E58S26");
+    s.Game.time++;
+    c.moveTo(dst, { reusePath: 20 });
+    assert.equal(c.memory.dontPullMe, false, "dontPullMe resets to false once creep changes position");
+    assert.equal(c.memory.lastPos.time, 0, "lastPos.time resets to 0 on movement");
+}
+
+// ── 4: cross-room roomCallback generates real cost matrix for uncached visible room ──
+{
+    const { s } = createBetterMoveWorld();
+    const roomB = s.Game.rooms.E57S26 = {
+        name: "E57S26", memory: {}, controller: { my: false },
+        find: (t) => (t === s.FIND_STRUCTURES ? [
+            { structureType: "link", pos: { x: 10, y: 10, roomName: "E57S26" } },
+        ] : []),
+        lookForAt: () => [], getTerrain: () => ({ get: () => 0 }),
+    };
+    s.Game.rooms.E57S26 = roomB;
+    let linkCost = -1;
+    s.PathFinder.search = (from, goal, opts) => {
+        if (from.roomName !== goal.pos.roomName && opts && opts.roomCallback) {
+            const m = opts.roomCallback("E57S26");
+            if (m && typeof m.get === "function") linkCost = m.get(10, 10);
+        }
+        return { incomplete: false, path: [
+            { x: 20, y: 20, roomName: "E58S26" }, { x: 20, y: 20, roomName: "E57S26" }, { x: 21, y: 20, roomName: "E57S26" },
+        ] };
+    };
+    const c = makeCreep(s, "shard2_xroom1", 20, 20, s.Game.rooms.E58S26);
+    c.moveTo(new s.RoomPosition(21, 20, "E57S26"), { reusePath: 20 });
+    assert.equal(linkCost, 255, "uncached visible neighbor room callback cost matrix marks link unwalkable (255), not 0");
+}
+
+console.log("test-bettermove-antijam ok");

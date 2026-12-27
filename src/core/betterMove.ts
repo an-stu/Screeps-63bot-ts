@@ -76,6 +76,8 @@ const pathCacheTimer: { [time: string]: any[] } = {};
 const creepPathCache: any = {};
 /** 缓存每个 creep 最后一次移动的 tick */
 const creepMoveCache: any = {};
+// 本 tick 被别的爬经 trySwap 推过一步的爬：自己的后续 moveTo/move 不得再覆盖这次让位意图。
+const pushedMoveCache: any = {};
 const emptyCostMatrix: any = new PathFinder.CostMatrix();
 /** true 存 ignoreDestructibleStructures == true 的，false 同理 */
 const costMatrixCache: any = {};
@@ -561,7 +563,14 @@ function lockedCivilian(creep: any): any {
  * @param {boolean} bypassHostileCreeps
  * @param {boolean} ignoreCreeps
  */
+/** 本 tick 无法通过 trySwap 推让路的己方爬（疲劳 / 无 MOVE / 孵化中 / 不可推标记 / 安全区限制）。 */
+function unpushableForSwap(c: any): boolean {
+    if (!c || !c.my || c._nukeEvacHandled === Game.time || c.memory.dontPullMe || lockedCivilian(c)) return true;
+    return !Array.isArray(c.body) || !!c.spawning || !hasActiveBodypart(c.body, MOVE) || c.fatigue > 0;
+}
+
 function trySwap(creep: any, pos: any, bypassHostileCreeps: any, ignoreCreeps: any): number {     // ERR_NOT_FOUND 开销 0.00063，否则 0.0066
+    if (!pos || typeof pos.x !== "number" || typeof pos.y !== "number") return ERR_INVALID_ARGS;
     const obstacleCreeps = creep.room.lookForAt(LOOK_CREEPS, pos).concat(creep.room.lookForAt(LOOK_POWER_CREEPS, pos));
     if (obstacleCreeps.length) {
         if (!ignoreCreeps) {
@@ -574,9 +583,25 @@ function trySwap(creep: any, pos: any, bypassHostileCreeps: any, ignoreCreeps: a
                 if (c._nukeEvacHandled === Game.time || c.memory.dontPullMe || lockedCivilian(c)) {
                     return ERR_INVALID_TARGET;
                 }
-                if (creepMoveCache[c.name] !== Game.time && originMove.call(c, getDirection(pos, creep.pos)) === ERR_NO_BODYPART && creep.pull) {
-                    creep.pull(c);
-                    originMove.call(c, creep);
+                if (pushedMoveCache[c.name] === Game.time) {
+                    // 本 tick 已经被推过一次：保持原让位方向，不再二次改写；本爬仍可跟进对方腾出的格子。
+                    continue;
+                }
+                if (creepMoveCache[c.name] !== Game.time) {
+                    // PowerCreep（无 body 数组）、正在孵化、无活性 MOVE 或疲劳的爬推不动：
+                    // 返回 ERR_INVALID_TARGET 让上层走 findTemporalPath 绕开，绝不空推后报 OK 把推者一起钉死。
+                    if (unpushableForSwap(c)) {
+                        return ERR_INVALID_TARGET;
+                    }
+                    const pc = originMove.call(c, getDirection(pos, creep.pos));
+                    if (pc === ERR_NO_BODYPART && creep.pull) {
+                        creep.pull(c);
+                        originMove.call(c, creep);
+                    } else if (pc !== OK) {
+                        return ERR_INVALID_TARGET;
+                    }
+                    pushedMoveCache[c.name] = Game.time;
+                    creepMoveCache[c.name] = Game.time;
                 }
             } else if (bypassHostileCreeps && (!c.room.controller || !c.room.controller.my || !c.room.controller.safeMode)) {  // 第二种不可穿情况：希望绕过敌对 creep
                 return ERR_INVALID_TARGET;
@@ -703,6 +728,15 @@ function bypassMy(creep: any): boolean {
 
 let bypassRoomName: any; let bypassCostMat: any; let bypassIgnoreCondition: any; let userCostCallback: any; let costMat: any; let route: any;
 
+/** 取房间建筑/道路 CostMatrix：有视野但还没进缓存时现场生成，绝不拿全零 emptyCostMatrix 覆盖障碍建筑。 */
+function getRoomCostMat(roomName: any): any {
+    if (!(roomName in costMatrixCache)) {
+        if (Game.rooms[roomName]) generateCostMatrix(Game.rooms[roomName], null);
+        else return emptyCostMatrix;
+    }
+    return costMatrixCache[roomName][findPathIgnoreCondition];
+}
+
 /** findTemporalPath 用的 roomCallback：本房用刚克隆并标了挡路 creep 的矩阵，其余房用缓存矩阵。 */
 function bypassRoomCallback(roomName: any): any {
     if (isAvoidedRoom(roomName)) {
@@ -711,7 +745,7 @@ function bypassRoomCallback(roomName: any): any {
     if (roomName === bypassRoomName) {     // 在 findTemporalPath 函数里刚刚建立了 costMatrix
         costMat = bypassCostMat;
     } else {
-        costMat = roomName in costMatrixCache ? costMatrixCache[roomName][findPathIgnoreCondition] : emptyCostMatrix;
+        costMat = getRoomCostMat(roomName);
     }
 
     if (userCostCallback) {
@@ -730,7 +764,7 @@ function bypassRoomCallbackWithRoute(roomName: any): any {
         if (roomName === bypassRoomName) {     // 在 findTemporalPath 函数里刚刚建立了 costMatrix
             costMat = bypassCostMat;
         } else {
-            costMat = roomName in costMatrixCache ? costMatrixCache[roomName][findPathIgnoreCondition] : emptyCostMatrix;
+            costMat = getRoomCostMat(roomName);
         }
 
         if (userCostCallback) {
@@ -754,9 +788,11 @@ function bypassRoomCallbackWithRoute(roomName: any): any {
  */
 function findTemporalPath(creep: any, toPos: any, ops: any): boolean {
     let nearbyCreeps: any[];
-    if (ops.ignoreCreeps) { // 有 ignoreCreeps，只绕过无法对穿的 creep
+    if (ops.ignoreCreeps) { // 有 ignoreCreeps，绕过敌方及当前推不动/不让位的己方爬
         nearbyCreeps = creep.pos.findInRange(FIND_CREEPS, ops.bypassRange, {
-            filter: ops.bypassHostileCreeps ? bypassHostile : bypassMy
+            filter: ops.bypassHostileCreeps
+                ? (c: any) => bypassHostile(c) || unpushableForSwap(c)
+                : (c: any) => bypassMy(c) || unpushableForSwap(c)
         }).concat(creep.pos.findInRange(FIND_POWER_CREEPS, ops.bypassRange, {
             filter: ops.bypassHostileCreeps ? bypassHostile : bypassMy
         }));
@@ -835,7 +871,7 @@ function roomCallback(roomName: any): any {
         return false;
     }
 
-    costMat = roomName in costMatrixCache ? costMatrixCache[roomName][findPathIgnoreCondition] : emptyCostMatrix;
+    costMat = getRoomCostMat(roomName);
     if (userCostCallback) {
         const resultCostMat = userCostCallback(roomName, roomName in costMatrixCache ? costMat.clone() : new PathFinder.CostMatrix());
         if (resultCostMat instanceof PathFinder.CostMatrix) {
@@ -849,7 +885,7 @@ function roomCallback(roomName: any): any {
 function roomCallbackWithRoute(roomName: any): any {
     if (roomName in route) {
         if (isAvoidedRoom(roomName)) return false;
-        costMat = roomName in costMatrixCache ? costMatrixCache[roomName][findPathIgnoreCondition] : emptyCostMatrix;
+        costMat = getRoomCostMat(roomName);
         if (userCostCallback) {
             const resultCostMat = userCostCallback(roomName, roomName in costMatrixCache ? costMat.clone() : new PathFinder.CostMatrix());
             if (resultCostMat instanceof PathFinder.CostMatrix) {
@@ -1163,6 +1199,8 @@ function clearUnused(): void {
         for (const name in creepPathCache) {
             if (!(name in Game.creeps)) {
                 delete creepPathCache[name];
+                delete creepMoveCache[name];
+                delete pushedMoveCache[name];
             }
         }
     }
@@ -1262,6 +1300,11 @@ function betterMoveTo(this: any, firstArg: any, secondArg?: any, opts?: any): an
         if (!visualStyle) {    // 不用画路又走不动，直接 return
             return ERR_TIRED;
         } // else 要画路，画完再 return
+    }
+
+    // 本 tick 已经被其它爬对穿/推挤让位指令接管：不再下发自己的移动意图覆盖它（同 tick move 后者覆盖前者）。
+    if (pushedMoveCache[this.name] === Game.time) {
+        return OK;
     }
 
     creepCache = creepPathCache[this.name];
@@ -1809,15 +1852,16 @@ if (!creepProto.$moveTo) {
         const memory = this.memory;
         const lastPos = memory.lastPos;
         if (lastPos && lastPos.x === pos.x && lastPos.y === pos.y && lastPos.roomName === pos.roomName) {
-            if (lastPos.time < 6) {
-                lastPos.time += 1;
-                if (lastPos.time > 6 && memory.dontPullMe !== true) memory.dontPullMe = true;
-            } else if (!lastPos.t || Game.time - lastPos.t >= 6) {
-                // 连续 6 tick 调 moveTo 却一厘米没挪：缓存路 idx 可能指到死点，
-                // 每 6 tick 作废本爬缓存路（不动共享 path 对象）让下次重寻路。
-                lastPos.t = Game.time;
-                const stuckCache = creepPathCache[this.name];
-                if (stuckCache) stuckCache.path = undefined;
+            // 原先 time<6 分支里写 time>6 恒假，lastPos.time 封顶在 6，dontPullMe 永远置不上。
+            // 连续 ≥7 次调 moveTo 原地未动：标 dontPullMe（让别的爬绕开而不是无限推它）并定期作废缓存路重寻。
+            lastPos.time += 1;
+            if (lastPos.time >= 7) {
+                if (memory.dontPullMe !== true) memory.dontPullMe = true;
+                if (!lastPos.t || Game.time - lastPos.t >= 6) {
+                    lastPos.t = Game.time;
+                    const stuckCache = creepPathCache[this.name];
+                    if (stuckCache) stuckCache.path = undefined;
+                }
             }
         } else {
             // 就地改写已有的 lastPos，省掉每次移动都新建对象。
@@ -1832,6 +1876,15 @@ if (!creepProto.$moveTo) {
             if (memory.dontPullMe) memory.dontPullMe = false;
         }
         return this.$moveTo(arg0, arg1, arg2);
+    };
+}
+
+// 直接 this.move(dir) 的任务（防守走位 defenseStep 等）也不许覆盖本 tick 刚被推挤让位的意图。
+if (!(creepProto as any).$pushGuardMove) {
+    (creepProto as any).$pushGuardMove = true;
+    creepProto.move = function (this: any, dir: any): any {
+        if (pushedMoveCache[this.name] === Game.time) return OK;
+        return originMove.call(this, dir);
     };
 }
 
