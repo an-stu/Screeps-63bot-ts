@@ -204,60 +204,113 @@ const pro: any = {
         return true;
     },
 
-    /** 允许加入外矿的最高 Invader Core 等级；core.level > 2 的房永久排除。 */
+    /** 允许保持外矿的最高 Invader Core 等级；已完全长大且 level > 2 的 core 房触发临时暂停。 */
     HIGH_LEVEL_CORE_MAX_ALLOWED: 2,
 
-    /** 把高等级 core 房记入持久黑名单并撤掉该房 har_ 外矿旗，阻止后续加入外矿。 */
-    banHighCoreRoom(roomName: any, level: any): void {
-        if (!roomName) return;
-        const map: any = Memory.highLevelCoreRooms || (Memory.highLevelCoreRooms = {});
-        map[roomName] = { level: Math.max(level || 0, map[roomName]?.level || 0), at: Game.time };
-        for (const fname of Object.keys(Game.flags || {})) {
-            const f: any = Game.flags[fname];
-            if (f && fname.indexOf("har_") === 0 && f.pos && f.pos.roomName === roomName && typeof f.remove === "function") {
-                try { f.remove(); } catch (e) { /* 旗子已不存在 */ }
-            }
-        }
+    /** 清除房间过期的 invaderCore 记忆（有视野确认房内已无 core 时调用）。 */
+    clearInvaderCoreMemory(roomName: any): void {
+        const rm = roomName && Memory.rooms && Memory.rooms[roomName];
+        if (rm && rm.invaderCore) delete rm.invaderCore;
+        delete (Game as any)._matureCorePauseCache;
     },
 
-    /** 趁视野刷新房间 invaderCore 记忆（含 level），并在 level>2 时立即拉黑撤旗。 */
+    /** 趁视野刷新 invaderCore 记忆（含 level / grown / 自然坍塌时刻）；core === null 表示有视野确认已无 core。 */
     noteInvaderCore(room: any, core?: any): void {
         if (!room || !room.name) return;
-        const c = core || (typeof room.find === "function"
-            ? (room.find(FIND_STRUCTURES) || []).find((s: any) => s && s.structureType === STRUCTURE_INVADER_CORE) : null);
-        if (!c) return;
+        const c = core === undefined
+            ? (typeof room.find === "function" ? (room.find(FIND_STRUCTURES) || []).find((s: any) => s && s.structureType === STRUCTURE_INVADER_CORE) : null)
+            : core;
+        if (!c) { pro.clearInvaderCoreMemory(room.name); return; }
         const rm = Memory.rooms[room.name] || (Memory.rooms[room.name] = {});
         const prev = rm.invaderCore || {};
         const level = Number.isFinite(c.level) ? c.level : (prev.level || 0);
+        const grown = !c.ticksToDeploy || c.ticksToDeploy <= 0;
+        const eff = (globalThis as any).EFFECT_COLLAPSE_TIMER ?? 1002;
+        const effObj = Array.isArray(c.effects) ? c.effects.find((e: any) => e && e.effect === eff && Number.isFinite(e.endTime)) : null;
+        const ttd = Number(c.ticksToDecay);
+        const decayAt = effObj ? effObj.endTime
+            : (Number.isFinite(ttd) && ttd > 0 ? Game.time + ttd
+                : (Number.isFinite(prev.decayAt) && prev.decayAt > Game.time ? prev.decayAt : undefined));
         rm.invaderCore = {
             lastSeen: Game.time,
             deployAt: Game.time + (c.ticksToDeploy || 0),
             level,
+            ...(grown ? { grown: true } : {}),
+            ...(Number.isFinite(decayAt) ? { decayAt } : {}),
         };
-        if (level > pro.HIGH_LEVEL_CORE_MAX_ALLOWED) pro.banHighCoreRoom(room.name, level);
+        delete (Game as any)._matureCorePauseCache;
     },
 
-    /** 周期扫描所有有视野房间的高等级 core（50 tick 一次；不依赖旗子是否存在）。 */
+    /** 当前处于“已完全长大且 level>2”暂停期的 core 房间列表（每 tick 缓存一次）。 */
+    matureCorePauseRooms(): string[] {
+        const g: any = Game as any;
+        if (g._matureCorePauseCache && g._matureCorePauseCache.tick === Game.time) return g._matureCorePauseCache.rooms;
+        const out: string[] = [];
+        const allRm = Memory.rooms || {};
+        for (const rn of Object.keys(allRm)) {
+            const c = allRm[rn]?.invaderCore;
+            if (!c || c.grown !== true || !(c.level > pro.HIGH_LEVEL_CORE_MAX_ALLOWED)) continue;
+            const active = Number.isFinite(c.decayAt)
+                ? Game.time < c.decayAt
+                : (Number.isFinite(c.lastSeen) && Game.time - c.lastSeen <= pro.INVADER_CORE_GONE_CLEAR);
+            if (active) out.push(rn);
+        }
+        g._matureCorePauseCache = { tick: Game.time, rooms: out };
+        return out;
+    },
+
+    /**
+     * 某外矿是否因「已长大且 level>2 的 core 自然消失前暂停」而停派：
+     * 矿房本身是这种 core 房，或矿站缓存路线（roadPathStr 房间前缀 / roadPath 点）经过任一这类 core 房。
+     * 只暂停，不删 har_ 旗；core 自然消失后自动恢复。
+     */
+    invaderCoreMatureBlocks(targetRoomName: any): boolean {
+        if (!targetRoomName) return false;
+        const active = pro.matureCorePauseRooms();
+        if (!active.length) return false;
+        if (active.indexOf(targetRoomName) >= 0) return true;
+        const stations = Memory.rooms && Memory.rooms[targetRoomName]?.stationSources;
+        if (!stations) return false;
+        for (const k of Object.keys(stations)) {
+            const d = stations[k];
+            if (!d) continue;
+            if (typeof d.roadPathStr === "string") {
+                const sep = d.roadPathStr.indexOf(";");
+                if (sep <= 0) continue;
+                const rlist = d.roadPathStr.slice(0, sep).split(",");
+                for (const cr of active) if (rlist.indexOf(cr) >= 0) return true;
+            } else if (Array.isArray(d.roadPath)) {
+                for (const p of d.roadPath) {
+                    if (p && p.roomName && active.indexOf(p.roomName) >= 0) return true;
+                }
+            }
+        }
+        return false;
+    },
+
+    /** 周期扫描所有有视野房间的 core（20 tick 一次），core 消失或坍塌到期自动解除暂停；清理旧版永久黑名单键。 */
     scanHighLevelCores(): void {
-        if (Game.time - ((Game as any)._outerCoreScanTick || 0) < 50) return;
+        if (Game.time - ((Game as any)._outerCoreScanTick || 0) < 20) return;
         (Game as any)._outerCoreScanTick = Game.time;
+        if ((Memory as any).highLevelCoreRooms) delete (Memory as any).highLevelCoreRooms;
         for (const roomName of Object.keys(Game.rooms || {})) {
             const r: any = Game.rooms[roomName];
-            if (r) pro.noteInvaderCore(r);
+            if (!r) continue;
+            const core = typeof r.find === "function"
+                ? (r.find(FIND_STRUCTURES) || []).find((s: any) => s && s.structureType === STRUCTURE_INVADER_CORE) || null
+                : null;
+            pro.noteInvaderCore(r, core);
         }
     },
 
     /**
      * 目标矿区是否有 stopRemote* 旗（名字前缀匹配、不依赖视野；10-08 用于砍远矿省 CPU）。
-     * Memory.stopOuterMines[room] 亦可停派（用户 2026-12-03，E46S29）；撤旗即恢复。
+     * Memory.stopOuterMines[room] 亦可停派；完全长大且 level>2 的 core 会暂停本房与途经本房路线的矿直到其消失。
      */
     hasStopRemoteFlag(targetRoomName: any): boolean {
         if (!targetRoomName) return false;
         if (Memory.stopOuterMines && Memory.stopOuterMines[targetRoomName]) return true;
-        // 高等级 Invader Core（level > 2，后面连着打不动的堡垒）持久禁外矿，不随旗子或窗口过期恢复
-        if (Memory.highLevelCoreRooms && Memory.highLevelCoreRooms[targetRoomName]) return true;
-        const coreMem = Memory.rooms && Memory.rooms[targetRoomName]?.invaderCore;
-        if (coreMem && coreMem.level > pro.HIGH_LEVEL_CORE_MAX_ALLOWED) return true;
+        if (pro.invaderCoreMatureBlocks(targetRoomName)) return true;
         for (const name in Game.flags) {
             if (name.indexOf("stopRemote") !== 0) continue;
             const flag: any = Game.flags[name];

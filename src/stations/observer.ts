@@ -177,7 +177,7 @@ const pro = {
         // deployAt（下一次成熟时刻）。
         if (global.StrategyOuterHarvest) {
             const core: any = room.find(FIND_STRUCTURES).find((e: any) => e.structureType === STRUCTURE_INVADER_CORE);
-            if (core) StrategyOuterHarvest.noteInvaderCore(room, core);
+            StrategyOuterHarvest.noteInvaderCore(room, core || null);
         }
         const deposits: any[] = global.StrategyDeposits && isCpuFeatureEnabled("deposits") ? room.find(FIND_DEPOSITS) : [];
         const powerBanks: any[] = global.StrategyPowerBank && isCpuFeatureEnabled("powerBank")
