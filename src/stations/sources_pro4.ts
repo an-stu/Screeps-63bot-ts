@@ -205,8 +205,26 @@ export const sourceMethods4: any = {
         const key = fromRoom + ">" + toRoom;
         const hit = cache.get(key);
         if (hit && Game.time < hit.until) return hit.next;
-        const route = Game.map && Game.map.findRoute ? Game.map.findRoute(fromRoom, toRoom) : null;
-        const next = route && route !== ERR_NO_PATH && route.length ? route[0].room : null;
+        let route: any = null;
+        if (Game.map && Game.map.findRoute) {
+            // 裸 findRoute 在等距时选了穿高核房的路（E57S26 去 E56S25 走了 E56S26），outerTransitHold 便把
+            // 整队搬运/矿爬压死在 E57S26 西侧边界。先按 routeCallback 找避开高核房与活跃 NPC 威胁房的绕行路线，
+            // 例如改走 E57S25；确实无安全绕路时才回退裸路线沿用原等待策略。
+            try {
+                const S: any = (global as any).StrategyOuterHarvest;
+                const coreAvoid = new Set<string>(S && typeof S.outerRouteAvoidRooms === "function" ? S.outerRouteAvoidRooms() : []);
+                const rc = (rn: string): number => {
+                    if (rn === fromRoom || rn === toRoom) return 1;
+                    if (coreAvoid.has(rn)) return Infinity;
+                    return pro.outerTransitThreat(rn) ? Infinity : 1;
+                };
+                const alt = Game.map.findRoute(fromRoom, toRoom, { routeCallback: rc });
+                if (alt && alt !== ERR_NO_PATH && Array.isArray(alt) && alt.length) route = alt;
+            } catch { route = null; }
+            if (!route) route = Game.map.findRoute(fromRoom, toRoom);
+        }
+        const r0 = route && route !== ERR_NO_PATH && route.length ? route[0] : null;
+        const next = r0 ? (r0.room || (typeof r0 === "string" ? r0 : null)) : null;
         if (cache.size >= 256 && !hit) cache.delete(cache.keys().next().value);
         cache.set(key, { next, until: Game.time + (next ? 50 : 1) });
         return next;

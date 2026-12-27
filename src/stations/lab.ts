@@ -124,10 +124,15 @@ function nextBoostCompound(data: any): string | undefined {
 Creep.prototype.boostCreepBodyPart = function (this: any): void {
     if (this.spawning) return;
     const task = this.lastTask();
-    // 首次执行才给完整窗口：普通强化 200 tick，必须满 T3 的小队 350 tick。
+    const isOuterDefenser = this.memory.role === "outerHarvestDefenser";
+    // 首次执行才给完整窗口：普通强化 200 tick，必须满 T3 的小队 350 tick；
+    // 外矿防守爬非强制强化最多等 80 tick 就到点带现有部件出发（防在出兵房门口罚站 200t 挡路）。
     if (task.boostStart == null) {
         task.boostStart = Game.time;
-        task.boostExpire = Game.time + (task.requireFullT3 ? REQUIRED_T3_BOOST_WAIT : DEFAULT_BOOST_WAIT);
+        task.boostExpire = Game.time + (task.requireFullT3
+            ? REQUIRED_T3_BOOST_WAIT : isOuterDefenser ? 80 : DEFAULT_BOOST_WAIT);
+    } else if (isOuterDefenser && !task.requireFullT3 && task.boostStart + 80 < task.boostExpire) {
+        task.boostExpire = task.boostStart + 80;
     }
     const resType = nextBoostCompound(task.data);
     if (Game.time > task.boostExpire || !resType) {
@@ -144,6 +149,8 @@ Creep.prototype.boostCreepBodyPart = function (this: any): void {
             return;
         }
         if (!task.requireFullT3) this.memory.isBoost = false;
+        // 外矿防守非强制强化到点未完成：清掉 requiredBoostRes，让它用现有体型去执行 outerDefense，不被判 incomplete 回收。
+        if (isOuterDefenser && resType) delete this.memory.requiredBoostRes;
         // 用户 2026-12-02：pathTime 从 boost 完成起算，首程来 lab 的路/等待不算。
         this.memory.boostDoneTime = Game.time;
         this.popTask().execLastTask();
@@ -164,10 +171,20 @@ Creep.prototype.boostCreepBodyPart = function (this: any): void {
     }
     this.say(resType);
     const lab: any = pro.getBoostLab(this.room, resType);
-    if (!lab) return;
+    if (!lab) {
+        // 化合物还没到 lab（getBoostSupply 因仓库/终端有货而为真）：去 lab 群附近待命，不占 spawn/路口干站。
+        const labs = this.room.find(FIND_MY_STRUCTURES).filter((s: any) => s.structureType === STRUCTURE_LAB);
+        const spot = labs[0];
+        if (spot && !this.pos.inRangeTo(spot, 3)) this.moveTo(spot, { range: 3, reusePath: 15 });
+        return;
+    }
     const boostCnt = Math.min(Math.floor((lab.store[resType] || 0) / 30),
         Math.floor((lab.store[RESOURCE_ENERGY] || 0) / 20), Math.floor(data[resType] / 30));
-    if (!boostCnt) return;
+    if (!boostCnt) {
+        // lab 暂缺料/缺能：贴近到 range 1 等补料，补料后下一 tick 直接 boost，不用多花十几 tick 赶路。
+        if (!this.pos.inRangeTo(lab, 1)) this.moveTo(lab, { range: 1, reusePath: 10 });
+        return;
+    }
     const code = lab._used ? ERR_TIRED : lab.boostCreep(this, boostCnt);
     if (code === OK) {
         lab._used = true;

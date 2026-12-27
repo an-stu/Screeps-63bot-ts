@@ -6,6 +6,7 @@
  * 体型由 OuterInvaderPlan 选型、StationHive 出兵，回收统一走 recycleCreep。
  * 另注册 Creep.prototype.outerInvaderScout（侦察爬任务）。
  */
+import { OIP_SIM_DICT } from "./outerInvaderUnboostedDict";
 
 /** 作战历史 Memory.outerInvaderHistory 的保留条数。 */
 const MAX_HISTORY = 40;
@@ -16,7 +17,7 @@ const SCOUT_WAIT = 220;
 /** 出兵窗口的安全余量（tick），叠加在行军/作战耗时之后。 */
 const FIGHT_MARGIN = 35;
 /** body 策略版本串：参与选型 signature，改策略就换版本。 */
-const BODY_POLICY_VERSION = "verified-counter-v1";
+const BODY_POLICY_VERSION = "sim-dict-unboosted-v1";
 /** 一次「没接触到敌人就过期」的进攻只允许重试一次。 */
 const MAX_UNCONFIRMED_RETRIES = 1;
 /** 允许重试的结果集合（都属「没接战就结束」，不是打输了）。 */
@@ -466,42 +467,66 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
             travel: ok ? travelTicks(home, name, data) * (lp.meleeBudget?.travelFactor || 1) : 0, rated: live };
     } else if (!op.names.length && (!previous || previous.signature !== signature || refreshHold || boostRecheck || staleKind)) {
         let candidate: any = null;
-        const counterList = typeof OuterInvaderPlan.candidates === "function"
-            ? OuterInvaderPlan.candidates(live, cap) : [];
-        let anyBoostSkipped = false;
-        for (const cand of counterList) {
-            if (!cand || cand.bodies?.length !== 1) continue;
-            if (needRanged && cand.kind !== "ranged") continue;
-            if (op.excludedBoostKeys && op.excludedBoostKeys[cand.key]
-                && Game.time - op.excludedBoostKeys[cand.key] < 120) continue;
-            if (retryMeta && retryMeta.failedKeys && retryMeta.failedKeys[cand.key]) continue;
-            if (group && !testedGroupPlan(cand, intel)) continue;
-            if (!fitsWindow(cand)) continue;
+        // 用户规则：敌方有纯 RA（a=0,r>0）只派远程风筝，没有纯 RA 只派近战。
+        const expectedKind = needRanged ? "ranged" : "melee";
+        const groupKey = (units: any[]) => (units || []).map((u: any) => {
+            const bprov = (Array.isArray(u?.boostProvenance) ? u.boostProvenance : []).map((p: any) => p.type + ":" + p.mineral).sort();
+            return [u?.a || 0, u?.r || 0, u?.h || 0, u?.m || 0, u?.workCount || 0, bprov.join("+")].join(":");
+        }).sort().join("|");
+        const boostTier = (cand: any): number => {
             const br = cand.boostRes && Object.keys(cand.boostRes).length ? cand.boostRes : null;
-            if (br && (!global.StationLab || !StationLab.boostAble(home, br))) {
-                anyBoostSkipped = true;
-                continue;
-            }
-            candidate = cand;
-            break;
+            if (!br) return 0; // 无强化永远优先
+            return Object.keys(br).some((k: any) => k.startsWith("X")) ? 2 : 1; // 非 T3 强化其次，T3 最后
+        };
+        const libRaw = typeof OuterInvaderPlan.candidates === "function"
+            ? OuterInvaderPlan.candidates(live, cap) : [];
+        const libSorted = libRaw.slice().sort((a: any, b: any) => boostTier(a) - boostTier(b));
+        // 字典命中时按字典实测顺序直接取（字典内已排好无强化→非T3→T3），其后补库内无强化/同向候选做有界后备。
+        const dictRaw = OIP_SIM_DICT[groupKey(live)] || [];
+        const dictPlans = dictRaw.map((d: any) => ({
+            key: d.k, kind: d.kind, bodies: [d.body.slice()],
+            boostRes: d.b && Object.keys(d.b).length ? { ...d.b } : undefined,
+            rounds: d.r, verifiedCounter: true, allowContact: true,
+        }));
+        const seenKeys = new Set<string>();
+        const pool: any[] = [];
+        for (const c of [...dictPlans, ...libSorted]) {
+            if (!c || c.bodies?.length !== 1 || seenKeys.has(c.key)) continue;
+            seenKeys.add(c.key);
+            pool.push(c);
         }
-        if (!candidate && counterList.length && counterRetry) {
-            // 库内未试候选全被排除过时：在库存/窗口允许的范围内重挑已试方案（仍受 spawns < 3 硬上限保护）
-            if (retryMeta) retryMeta.failedKeys = {};
-            for (const cand of counterList) {
-                if (!cand || cand.bodies?.length !== 1 || (needRanged && cand.kind !== "ranged")
-                    || (group && !testedGroupPlan(cand, intel)) || !fitsWindow(cand)) continue;
+        let anyBoostSkipped = false;
+        const tryPool = (list: any[]): any => {
+            for (const cand of list) {
+                if (!cand || cand.bodies?.length !== 1) continue;
+                if (cand.kind !== expectedKind) continue;
+                if (op.excludedBoostKeys && op.excludedBoostKeys[cand.key]
+                    && Game.time - op.excludedBoostKeys[cand.key] < 120) continue;
+                if (retryMeta && retryMeta.failedKeys && retryMeta.failedKeys[cand.key]) continue;
+                if (group && !testedGroupPlan(cand, intel)) continue;
+                if (!fitsWindow(cand)) continue;
+                if (Number.isFinite(cap) && OuterInvaderPlan.cost(cand.bodies[0]) > cap) continue;
                 const br = cand.boostRes && Object.keys(cand.boostRes).length ? cand.boostRes : null;
-                if (br && (!global.StationLab || !StationLab.boostAble(home, br))) continue;
-                candidate = cand;
-                break;
+                if (br && (!global.StationLab || !StationLab.boostAble(home, br))) {
+                    anyBoostSkipped = true;
+                    continue;
+                }
+                return cand;
             }
+            return null;
+        };
+        candidate = tryPool(pool);
+        if (!candidate && pool.length && counterRetry) {
+            // 字典/库内未试候选全被排除过时：清一次 failedKeys 重挑（仍受 spawns < 3 硬上限保护）
+            if (retryMeta) retryMeta.failedKeys = {};
+            candidate = tryPool(pool);
         }
-        if (!candidate && (!counterList.length || needRanged)) {
+        if (!candidate && (!pool.length || needRanged)) {
             const fallback = OuterInvaderPlan.choose(live, cap);
-            candidate = (!needRanged || fallback?.kind === "ranged") && (!group || testedGroupPlan(fallback, intel)) ? fallback : null;
+            candidate = fallback && fallback.kind === expectedKind
+                && (!group || testedGroupPlan(fallback, intel)) ? fallback : null;
         }
-        const plan = candidate && (!needRanged || candidate.kind === "ranged") ? candidate : null;
+        const plan = candidate && candidate.kind === expectedKind ? candidate : null;
         op.choice = { signature, plan, evaluatedAt: Game.time,
             needBoostRecheck: (anyBoostSkipped && !candidate) || undefined,
             travel: plan ? travelTicks(home, name, data) * (plan.meleeBudget?.travelFactor || 1) : 0, rated: live };
@@ -1569,6 +1594,8 @@ const pro: any = {
     run,
     /** 回收（旧接口名，sources 仍在调 retireLegacy）。 */
     retireLegacy: recycle,
+    /** 模拟字典只读视图（诊断/单测核对用）。 */
+    simDict: () => OIP_SIM_DICT,
 };
 
 global.OuterInvaderDefense = pro;
