@@ -2235,14 +2235,14 @@ const pro: any = {
 
     /**
      * T3 卖单目标价：max(历史均价 × 倍率, 外部最低卖价)。
-     * 战斗 T3 默认 3 倍（t3CombatSellPremium 可调），普通 T3 默认 1.5 倍（t3SellPremium 可调）。
+     * 战斗 T3 默认 3 倍（t3CombatSellPremium 可调），普通 T3 默认 2 倍（t3SellPremium 可调）。
      * 永不挂低于当前市场最低卖价的单去压盘口；排除自家单和 <100 的灰尘单。
      */
     t3BoostSellTargetPrice(resType: string): number {
         const ms: any = Memory.marketSettings || {};
         const combat = COMBAT_T3_SELL_SET.has(resType);
         const rawP = Number(combat ? ms.t3CombatSellPremium : ms.t3SellPremium);
-        const premium = rawP >= 1 ? rawP : (combat ? 3 : 1.5);
+        const premium = rawP >= 1 ? rawP : (combat ? 3 : 2);
         const avg = StrategyMarketPrice.getResTypeHistory(resType) || 0;
         const asks = pro.getAllOrdersCacheList(resType, ORDER_SELL).filter((o: any) =>
             o && (o.amount || 0) >= 100 && o.price > 0 && !Game.market.orders[o.id] && isTerminalMarketOrder(o));
