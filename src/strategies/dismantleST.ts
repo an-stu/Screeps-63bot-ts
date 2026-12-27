@@ -656,7 +656,7 @@ const pro: any = {
         }
 
         // 全局一次只做一个房间：延续当前激活旗直到完成删旗/不再可达且无在队单位，再挑下一面可达旗。
-        let activeName = (Memory as any).dismantleSTActive;
+        const activeName = (Memory as any).dismantleSTActive;
         let activeFlag = flags.find((f: any) => f.name === activeName);
         if (activeFlag) {
             const am = activeFlag.memory;

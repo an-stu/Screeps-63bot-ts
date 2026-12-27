@@ -39,7 +39,7 @@ function offsetRoomName(roomName: string, dx: number, dy: number): string | unde
 }
 
 function rangeTo(a: any, b: any): number {
-    const pa = a.pos || a, pb = b.pos || b;
+    const pa = a.pos || a; const pb = b.pos || b;
     return Math.max(Math.abs(pa.x - pb.x), Math.abs(pa.y - pb.y));
 }
 
@@ -56,12 +56,6 @@ function hasRampOn(pos: any, room?: any): boolean {
 function storeKeys(store: any): string[] {
     if (!store) return [];
     return typeof store.getResTypeList === "function" ? store.getResTypeList() : Object.keys(store);
-}
-
-function nonEnergyAmt(store: any): number {
-    let n = 0;
-    for (const k of storeKeys(store)) if (k !== RESOURCE_ENERGY) n += store[k] || 0;
-    return n;
 }
 
 function ensureMem(): any {
@@ -272,7 +266,7 @@ const pro: any = {
         const ret = Game.map.findRoute(fromRoom, toRoom, {
             routeCallback: (r: string) => pro.canTransit(r, fromRoom, toRoom, owners) ? 1 : Infinity,
         });
-        let route: string[] | undefined = undefined;
+        let route: string[] | undefined;
         if (Array.isArray(ret)) route = (ret as any[]).map((s: any) => typeof s === "string" ? s : ((s as any).room || (s as any).roomName));
         cache[key] = { t: Game.time, route };
         return route;
@@ -338,7 +332,7 @@ const pro: any = {
         for (const rn of unknown.slice(0, 10)) {
             if (pro._obsT[rn] && Game.time - pro._obsT[rn] < 20) continue;
             if (pq && !(typeof MIN_CPU !== "undefined" && MIN_CPU)) {
-                let bestObs: any = null, bestLen = 60;
+                let bestObs: any = null; let bestLen = 60;
                 for (const r of obsRooms) {
                     if (Game.map.getRoomLinearDistance(r.name, rn) > 10) continue;
                     const q = pq[r.observer.id] || [];
@@ -450,8 +444,8 @@ const pro: any = {
 
     roomStats(room: any): any {
         const structs = typeof room.getStructures === "function" ? room.getStructures() : room.find(FIND_STRUCTURES);
-        let killLeft = 0, towerLeft = 0, lab = 0, storage = 0, terminal = 0, lootCoverRam = 0;
-        let allLootLeft = false, allLootAmt = 0, nonEnergyAmtSum = 0;
+        let killLeft = 0; let towerLeft = 0; let lab = 0; let storage = 0; let terminal = 0; let lootCoverRam = 0;
+        let allLootLeft = false; let allLootAmt = 0; let nonEnergyAmtSum = 0;
         for (const s of structs || []) {
             if (!s || s.my || !(s.hits > 0)) continue;
             if (KILL_TYPES.includes(s.structureType)) {
@@ -682,7 +676,7 @@ const pro: any = {
             st.retireAll = true;
         }
 
-        const mUnits: any[] = [], hUnits: any[] = [];
+        const mUnits: any[] = []; const hUnits: any[] = [];
         for (const name in Game.creeps) {
             const c: any = Game.creeps[name];
             const t0 = pro.rootTaskOf(c);
@@ -806,7 +800,7 @@ const pro: any = {
 };
 
 (Creep.prototype as any).autoPrepWork = function (this: any): void {
-    const steps = this.memory.arSteps || [], i = this.memory.arStep || 0;
+    const steps = this.memory.arSteps || []; const i = this.memory.arStep || 0;
     if (i >= steps.length) {
         this.memory.tasks = [];
         delete this.memory.arSteps; delete this.memory.arStep;
@@ -825,7 +819,7 @@ const pro: any = {
     }
     if (!s || !s.left || s.left <= 0) { this.memory.arStep = i + 1; return; }
     const mine = this.store[s.res] || 0;
-    const dst: any = Game.getObjectById(s.dst), src: any = Game.getObjectById(s.src);
+    const dst: any = Game.getObjectById(s.dst); const src: any = Game.getObjectById(s.src);
     if (!dst || !dst.store) { this.memory.arStep = i + 1; return; }
     if (mine > 0) {
         if (dst.structureType === STRUCTURE_LAB && dst.mineralType && dst.mineralType !== s.res && (dst.store[dst.mineralType] || 0) > 0) {
@@ -840,7 +834,7 @@ const pro: any = {
         return;
     }
     if (!src || !src.store) { this.memory.arStep = i + 1; return; }
-    const avail = src.store[s.res] || 0, free = this.store.getFreeCapacity();
+    const avail = src.store[s.res] || 0; const free = this.store.getFreeCapacity();
     const wamt = Math.min(avail, free, s.left);
     if (wamt <= 0) { this.memory.arStep = i + 1; return; }
     if (!this.pos.isNearTo(src)) { this.moveTo(src, { range: 1, reusePath: 10 }); return; }
@@ -879,7 +873,7 @@ const pro: any = {
     const goal = pro.selectAutoRaidGoal(this, structs, (p: any) => structsAt(p, room));
     if (!goal) return pro.sendRecycle(this);
 
-    let target = goal.target, wallOv = false;
+    let target = goal.target; let wallOv = false;
     if (this.memory.arWallId) {
         const wt: any = Game.getObjectById(this.memory.arWallId);
         if (wt && (wt.structureType === STRUCTURE_RAMPART || wt.structureType === STRUCTURE_WALL) && wt.hits > 0 && !wt.my) {
@@ -967,7 +961,7 @@ const pro: any = {
             return;
         }
         const types = storeKeys(this.store);
-        let bestD: any = null, bestR: string | null = null, bestFree = -1;
+        let bestD: any = null; let bestR: string | null = null; let bestFree = -1;
         for (const r of types) {
             const amt = this.store[r] || 0;
             if (amt <= 0) continue;
