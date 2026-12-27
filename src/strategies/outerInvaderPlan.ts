@@ -5,7 +5,7 @@
  * 陌生的 body/boost 一律返回 null，派发时的 RCL/距离校验仍由调用方负责。
  * 全部是纯函数：输入 creep 或 profile（profile 是纯数据，可能已过 Memory 的 JSON 边界）。
  */
-import { OIP_RECIPES, OIP_BUCKET_CHOICES, OIP_EXACT_MAP } from "./outerInvaderCounterData";
+import { OIP_BUCKET_CHOICES, OIP_EXACT_MAP, OIP_RECIPES } from "./outerInvaderCounterData";
 
 /** 部件名（离线/模拟器下 globalThis 没有 Screeps 常量，退回字符串）。 */
 const OIP_PART: { [name: string]: any } = {
@@ -1053,11 +1053,21 @@ function oipCounterTemplates(): OipCounterTemplate[] {
     return out;
 }
 
+/** 队里是否含纯 RA 单位（无 ATTACK、有 RA）：用户规则「只要有纯RA就派远程」。 */
+function oipGroupHasPureRanger(profiles: any[]): boolean {
+    return Array.isArray(profiles) && profiles.some((u: any) => u && (u.a || 0) === 0 && (u.r || 0) > 0);
+}
+
 /** 互斥威胁分桶索引（0..23）：hasMelee*12 + H档*3 + 总输出档（H<=60/200/360；DPS<=120/280）。 */
 function oipCounterBucket(profiles: any[]): number {
-    let hasMelee = 0, H = 0, dps = 0;
+    let H = 0;
+    let dps = 0;
+    let hasMelee = 0;
+    // 只要队里有纯 RA 就按远程桶选远程风筝候选；含近战/hybrid（u.a>0）且无纯 RA 才进近战桶。
+    // 旧写法任一 u.a>0 就 hasMelee=1，会把「1A1R hybrid + 纯RA」整队塞进纯近战桶（全近战候选）。
+    const pureRanger = oipGroupHasPureRanger(profiles);
     for (const u of profiles) {
-        if (u.a > 0) hasMelee = 1;
+        if (!pureRanger && u.a > 0) hasMelee = 1;
         H += u.heal || 0;
         dps += (u.attack || 0) + (u.ranged || 0);
     }
@@ -1105,11 +1115,14 @@ function oipCounterCandidates(units: any, capacity: any): any[] {
     const seenIdx = new Set<number>();
     const out: any[] = [];
     const hasMeleeEnemy = profiles.some((u: any) => u.a > 0);
+    const pureRanger = oipGroupHasPureRanger(profiles);
     for (const ti of combined) {
         if (seenIdx.has(ti)) continue;
         seenIdx.add(ti);
         const t = templates[ti];
         if (!t) continue;
+        // 有纯 RA 一律只派远程（含精确签名命中的近战也滤掉）；无纯 RA 时混合/近战按近战桶。
+        if (pureRanger && t.kind !== "ranged") continue;
         if (!exactSet.has(ti) && t.kind === "melee" && !hasMeleeEnemy) continue;
         if (Number.isFinite(capacity) && (!capOk || t.cost > capacity)) continue;
         const plan: any = {
@@ -1126,7 +1139,10 @@ function oipCounterCandidates(units: any, capacity: any): any[] {
 function oipChoose(units: any, capacity: any): any {
     const verified = oipCounterCandidates(units, capacity);
     if (verified.length) return verified[0];
-    return oipLegacyChoose(units, capacity);
+    const legacy = oipLegacyChoose(units, capacity);
+    // 硬规则兜底：有纯 RA 时宁可无方案等待也不退成近战。
+    if (legacy && oipGroupHasPureRanger(units) && legacy.kind !== "ranged") return null;
+    return legacy;
 }
 
 /** 是否有针对该入侵编队的已验证反制方案（非空 1..6 只有效 profile 且桶候选非空）。 */
@@ -1141,6 +1157,8 @@ const pro: any = {
     profile: oipProfile,
     /** 选一套反制方案。 */
     choose: oipChoose,
+    /** 跳过 verifiedCounter 库的旧解析选型（反制库额度耗尽后的有界兜底用）。 */
+    legacyChoose: oipLegacyChoose,
     /** 精确组成/威胁桶对应的实测反击候选列表（主方案优先，含后备档位）。 */
     candidates: oipCounterCandidates,
     /** 是否已有针对该入侵编队的实测反制方案。 */

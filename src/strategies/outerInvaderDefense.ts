@@ -202,6 +202,32 @@ function canRetryVerifiedCounter(mem: any, op: any, intel: any, meta: any): bool
     return age >= 0 && age <= INTEL_REFRESH * 3;
 }
 
+/** 库内反击 3 次额度耗尽后，允许的有界 legacy 兜底出兵上限（每波总数封顶 3+2=5，绝不无限刷）。 */
+const MAX_LEGACY_FALLBACK_SPAWNS = 2;
+
+/** 队里是否含纯 RA 单位（无 ATTACK 有 RA）：有纯 RA 一律只派远程。 */
+function groupHasPureRanger(units: any): boolean {
+    return Array.isArray(units) && units.some((u: any) => u && (u.a || 0) === 0 && (u.r || 0) > 0);
+}
+
+/** 库内反击失败且常规重试关闭后：房里仍有活 Invader、旧成员已撤离且窗口有效时允许兜底。 */
+function canLegacyFallbackAfterCounter(op: any, intel: any, meta: any): boolean {
+    if (!meta || (meta.fallbackSpawns || 0) >= MAX_LEGACY_FALLBACK_SPAWNS) return false;
+    if (!op || !op.result || !op.choice?.plan) return false;
+    if (Array.isArray(op.names) && op.names.some((name: any) => {
+        const c = Game.creeps[name];
+        if (!c) return false;
+        const head = typeof c.headTask === "function" ? c.headTask() : null;
+        if (c.memory?.directRecycle || (head && head.taskName !== "outerDefense")) return false;
+        return Game.time - (op.resultAt || Game.time) < 40;
+    })) return false;
+    if (!intel || intel.mixed || intel.unknown || !Array.isArray(intel.units) || !intel.units.length) return false;
+    const until = confirmedDeadline(intel, op.roster);
+    if (until === null || until <= Game.time || !Number.isFinite(intel.at)) return false;
+    const age = Game.time - intel.at;
+    return age >= 0 && age <= INTEL_REFRESH * 3;
+}
+
 /**
  * 观测并缓存单房情报（每房每 tick 只算一次）：生成 signature/units/mixed/unknown/raidUntil，
  * 维护 outerInvaderIntel 与 outerInvaderOperation（roster 变了就换 op，旧的先收尾）。
@@ -368,7 +394,10 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
     const counterRetry = canRetryVerifiedCounter(mem, op, intel, retryMeta);
     if (counterRetry && op.choice?.plan?.key) retryMeta.failedKeys[op.choice.plan.key] = true;
     const retry = canRetry(op, intel) || counterRetry;
-    if (!retry && needsScout(name, room)) {
+    // 库内 3 次反击用完后房里 Invader 还活着时不再彻底躺平：给最多 2 次有界 legacy 兜底。
+    const legacyFallback = !retry && canLegacyFallbackAfterCounter(op, intel, retryMeta);
+    const doRetry = retry || legacyFallback;
+    if (!doRetry && needsScout(name, room)) {
         // E42S29：operation 已存在、intel 仍有效，但 choice.plan 是升级前缓存的 null。
         // 仍派 scout 刷新视野，但不 return —— 允许按内存 intel 先选型出兵。
         // E54S21（2026-12-06）：plan 已选好但一个成员都没孵出来（首轮能量/队列不够）
@@ -385,11 +414,11 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
     }
     if (!intel || !guardLegacy(name, room)) return { handled: false };
     if (!op) return handled;
-    if (op.result && !retry) {
-        // 失败的方案不能掉进旧的强化派发路径；平民仍按独立记录的 TTL 走
+    if (op.result && !doRetry) {
+        // 库内与兜底额度均耗尽（或窗口不够）后按原 op 结算等 TTL；平民仍按独立记录的 TTL 走
         return handled;
     }
-    const until = retry ? confirmedDeadline(intel, op.roster) : refreshDeadline(op, intel);
+    const until = doRetry ? confirmedDeadline(intel, op.roster) : refreshDeadline(op, intel);
     if (until === null || until <= Game.time) return handled;
     if (!mem.stationSources && room) global.StationSources?.update?.(room);
     const data = (Object.values(mem.stationSources || {}) as any[]).find((s: any) => s?.id);
@@ -401,16 +430,18 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
     const vitality = live.map((u: any) => [u.id, Math.ceil(u.hp / 100), u.attack, u.ranged, u.heal].join(":")).join(",");
     const signature = home.name + "|" + cap + "|" + intel.signature + "|" + vitality + "|" + BODY_POLICY_VERSION;
     // 重试先起草、真出兵后才落盘：空闲侦察或 spawn 忙都不消耗重试额度
-    const retryOf = retry ? op.id : null;
-    if (retry) {
+    const retryOf = doRetry ? op.id : null;
+    if (doRetry) {
         op = { id: name + ":" + Game.time, roster: [...op.roster], until, names: [],
             attempt: (op.attempt || 1) + 1 };
     }
     // 旧的 null choice 没有当前 signature/时间戳，需要刷新；当前不可行的方案不必每 tick 全量搜体型，
     // 但容量或敌方 profile 一变就立刻失效
     const previous = op.choice;
+    const needRanged = groupHasPureRanger(live);
     const refreshHold = previous && !previous.plan
         && (!Number.isFinite(previous.evaluatedAt) || Game.time - previous.evaluatedAt >= INTEL_REFRESH);
+    const staleKind = needRanged && previous?.plan && previous.plan.kind !== "ranged";
     let effectiveUntil = until;
     for (const exp of [mem.outerInvaderSeen?.expireAt, mem.outerRetreat?.expireAt]) {
         if (Number.isFinite(exp) && exp < effectiveUntil) effectiveUntil = exp;
@@ -425,13 +456,22 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
         return Game.time + rem + estTravel * (p.meleeBudget?.travelFactor || 1) + Math.ceil((p.rounds || 30) * 1.4) + FIGHT_MARGIN + extraMargin < effectiveUntil;
     };
     const boostRecheck = previous?.needBoostRecheck && Game.time - previous.evaluatedAt >= 15;
-    if (!op.names.length && (!previous || previous.signature !== signature || refreshHold || boostRecheck)) {
+    if (legacyFallback) {
+        const lp = typeof OuterInvaderPlan.legacyChoose === "function"
+            ? OuterInvaderPlan.legacyChoose(live, cap) : OuterInvaderPlan.choose(live, cap);
+        const br = lp?.boostRes && Object.keys(lp.boostRes).length ? lp.boostRes : null;
+        const ok = !!(lp && lp.bodies?.[0] && (!needRanged || lp.kind === "ranged") && fitsWindow(lp)
+            && !(br && (!global.StationLab || !StationLab.boostAble(home, br))));
+        op.choice = { signature: signature + "|legacyFb", plan: ok ? lp : null, evaluatedAt: Game.time,
+            travel: ok ? travelTicks(home, name, data) * (lp.meleeBudget?.travelFactor || 1) : 0, rated: live };
+    } else if (!op.names.length && (!previous || previous.signature !== signature || refreshHold || boostRecheck || staleKind)) {
         let candidate: any = null;
         const counterList = typeof OuterInvaderPlan.candidates === "function"
             ? OuterInvaderPlan.candidates(live, cap) : [];
         let anyBoostSkipped = false;
         for (const cand of counterList) {
             if (!cand || cand.bodies?.length !== 1) continue;
+            if (needRanged && cand.kind !== "ranged") continue;
             if (op.excludedBoostKeys && op.excludedBoostKeys[cand.key]
                 && Game.time - op.excludedBoostKeys[cand.key] < 120) continue;
             if (retryMeta && retryMeta.failedKeys && retryMeta.failedKeys[cand.key]) continue;
@@ -449,18 +489,19 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
             // 库内未试候选全被排除过时：在库存/窗口允许的范围内重挑已试方案（仍受 spawns < 3 硬上限保护）
             if (retryMeta) retryMeta.failedKeys = {};
             for (const cand of counterList) {
-                if (!cand || cand.bodies?.length !== 1 || (group && !testedGroupPlan(cand, intel)) || !fitsWindow(cand)) continue;
+                if (!cand || cand.bodies?.length !== 1 || (needRanged && cand.kind !== "ranged")
+                    || (group && !testedGroupPlan(cand, intel)) || !fitsWindow(cand)) continue;
                 const br = cand.boostRes && Object.keys(cand.boostRes).length ? cand.boostRes : null;
                 if (br && (!global.StationLab || !StationLab.boostAble(home, br))) continue;
                 candidate = cand;
                 break;
             }
         }
-        if (!candidate && !counterList.length) {
+        if (!candidate && (!counterList.length || needRanged)) {
             const fallback = OuterInvaderPlan.choose(live, cap);
-            candidate = !group || testedGroupPlan(fallback, intel) ? fallback : null;
+            candidate = (!needRanged || fallback?.kind === "ranged") && (!group || testedGroupPlan(fallback, intel)) ? fallback : null;
         }
-        const plan = candidate;
+        const plan = candidate && (!needRanged || candidate.kind === "ranged") ? candidate : null;
         op.choice = { signature, plan, evaluatedAt: Game.time,
             needBoostRecheck: (anyBoostSkipped && !candidate) || undefined,
             travel: plan ? travelTicks(home, name, data) * (plan.meleeBudget?.travelFactor || 1) : 0, rated: live };
@@ -472,7 +513,8 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
         }
     }
     const { plan, travel } = op.choice || {};
-    if (!plan || !Number.isFinite(travel) || (group && !testedGroupPlan(plan, intel))) return handled;
+    if (!plan || !Number.isFinite(travel) || (needRanged && plan.kind !== "ranged")
+        || (group && !testedGroupPlan(plan, intel))) return handled;
     if (op.home && op.home !== home.name) return handled;
     if (op.names.length && !op.names.every((n: any) => Game.creeps[n] || op.lastSpawn === Game.time)) {
         finish(op, "member-lost");
@@ -519,10 +561,12 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
             Game.creeps[nameSpawned].memory.requiredBoostRes = boostRes;
         }
         if (plan.verifiedCounter && retryMeta) retryMeta.spawns = (retryMeta.spawns || 0) + 1;
-        if (retry) {
+        if (legacyFallback && retryMeta) retryMeta.fallbackSpawns = (retryMeta.fallbackSpawns || 0) + 1;
+        if (doRetry) {
             const row = history(name, intel);
             row.retryOf = retryOf;
             row.plan = plan.key;
+            if (legacyFallback) row.fallbackAfterCounter = true;
             mem.outerInvaderOperation = op;
         }
         op.lastSpawn = Game.time;
@@ -1084,6 +1128,12 @@ function fightCounterRanged(creep: any, task: any, op: any, plan: any, enemies: 
     if (activeRa > 0 && range(creep.pos, target.pos) <= 3) {
         if (creep.rangedAttack(target) === OK) contact(op, target);
     }
+    // 超射程接近用 PathFinder 全局绕墙：E33S29 这类 800+ 墙格迷宫里 3×3 贪心 Chebyshev 步会卡进墙凹角，
+    // approachRange 150t 不变导致满血 counterStalled 误判 retreated。
+    if (range(creep.pos, target.pos) > 3) {
+        if (!creep.fatigue) creep.moveTo(target, { range: 3, maxRooms: 1, reusePath: 2, ignoreCreeps: false });
+        return;
+    }
     const options = nearbyTiles(creep);
     if (options.length <= 1) return;
     let best = options[0];
@@ -1129,14 +1179,8 @@ function fightCounterMelee(creep: any, task: any, op: any, plan: any, enemies: a
     const target = enemies.slice().sort((a: any, b: any) => range(creep.pos, a.creep.pos) - range(creep.pos, b.creep.pos) || a.creep.hits - b.creep.hits)[0]?.creep;
     if (!target) return recycle(creep, task, false);
     op.focus = target.id;
-    const steps = nearbyTiles(creep);
-    let best = steps[0], bestScore = Infinity;
-    for (const pos of steps) {
-        const d = range(pos, target.pos);
-        const score = d * 40 + incomingAt(pos, enemies) * 0.5 + (edgeDistance(pos) < 2 ? 25 : 0);
-        if (score < bestScore) { bestScore = score; best = pos; }
-    }
-    if (best !== creep.pos) moveOne(creep, best);
+    // 未贴身用 PathFinder 绕墙贴脸（不用 3×3 贪心 Chebyshev 步，防墙凹角/走廊卡死满血撤退）。
+    if (!creep.fatigue) creep.moveTo(target, { range: 1, maxRooms: 1, reusePath: 2, ignoreCreeps: false });
 }
 
 /** 单体作战：近战贴脸、kiter 保持距离；掉血/断部件/停滞就撤退。 */

@@ -53,15 +53,15 @@ export const sourceMethods4: any = {
                 // 已在安全远房的车可沿已知道路站位；显式 transit 目标必须留在本房，
                 // 不许寻路进去。
                 if (!targetRoom && raid?.npc && data && !creep.fatigue)
-                    pro.moveOuterCarrierOnRoad(creep, task, data, -1);
+                    pro.moveOuterCarrierOnRoad(creep, task, data, -1, true);
                 return;
             }
             if (creep.fatigue) return;
-            let holdX = Math.max(1, Math.min(48, x)); let holdY = Math.max(1, Math.min(48, y));
-            if (side === 1) holdY = 2;        // 矿区在北
-            else if (side === 5) holdY = 47;  // 矿区在南
-            else if (side === 7) holdX = 2;   // 矿区在西
-            else if (side === 3) holdX = 47;  // 矿区在东
+            // 用户 2026-12-27（shard2 E34S29 途经 E33S29 堵爬）：等待清理时统一在主房靠出口侧
+            // 深度 1..3（西向即 X=1,2,3）的非道路空位停车等待，不要乱动，也不站上 x=0 边界格。
+            const holdX = Math.max(1, Math.min(48, x));
+            const holdY = Math.max(1, Math.min(48, y));
+            const horizontal = side === 1 || side === 5;
             const terrain = Game.map?.getRoomTerrain?.(roomName);
             const local = creep.room;
             const byMine = local && (local._outerRetreatLanes ||= Object.create(null));
@@ -81,41 +81,55 @@ export const sourceMethods4: any = {
                 || structures.some((s: any) => s.structureType === STRUCTURE_ROAD);
             const safeStructures = (structures: any) => structures.every((s: any) =>
                 s.structureType !== STRUCTURE_CONTAINER && pro.outerRoadStructureWalkable(s));
-            if (edge >= 2 && edge <= 4) {
+            if (edge >= 1 && edge <= 3 && x >= 1 && x <= 48 && y >= 1 && y <= 48) {
                 const structures = structuresAt(x, y);
-                if (!onLane(x, y, structures) && safeStructures(structures)) return;
+                if (!onLane(x, y, structures) && safeStructures(structures)) return OK;
             }
-            const depth = (tx: any, ty: any) => side === 1 ? ty : side === 5 ? 49 - ty : side === 7 ? tx : 49 - tx;
-            const options = {range: 0, maxRooms: 1, maxOps: 250, reusePath: 4, ignoreCreeps: false};
-            let fallback: any;
-            for (const wantedDepth of [2, 3, 4]) for (let r = 0; r <= 3; r++) {
-                for (let tx = Math.max(1, holdX - r); tx <= Math.min(48, holdX + r); tx++) {
-                    for (let ty = Math.max(1, holdY - r); ty <= Math.min(48, holdY + r); ty++) {
-                        if (Math.max(Math.abs(tx - holdX), Math.abs(ty - holdY)) !== r) continue;
-                        const key = tx * 50 + ty; const d = depth(tx, ty);
-                        if (d !== wantedDepth || (tx === x && ty === y) || parking?.has(key)
-                            || terrain?.get(tx, ty) === TERRAIN_MASK_WALL
+            const findAtDepth = (dVal: number, allowLane: boolean) => {
+                for (let off = 0; off <= 48; off++) {
+                    const deltas = off === 0 ? [0] : [-off, off];
+                    for (const d of deltas) {
+                        let tx: number;
+                        let ty: number;
+                        if (horizontal) {
+                            tx = Math.max(1, Math.min(48, holdX + d));
+                            ty = side === 1 ? dVal : 49 - dVal;
+                        } else {
+                            tx = side === 7 ? dVal : 49 - dVal;
+                            ty = Math.max(1, Math.min(48, holdY + d));
+                        }
+                        if (tx < 1 || tx > 48 || ty < 1 || ty > 48) continue;
+                        const key = tx * 50 + ty;
+                        if (parking?.has(key) || terrain?.get(tx, ty) === TERRAIN_MASK_WALL
                             || local?.lookForAt?.(LOOK_CREEPS, tx, ty)?.length) continue;
                         const structures = structuresAt(tx, ty);
                         if (!safeStructures(structures)) continue;
-                        if (onLane(tx, ty, structures)) {
-                            // 狭窄通道没有路旁格时，至少进到更深处，不停在门口。
-                            if (d > Math.max(edge, 2) && (!fallback || d > fallback.d)) fallback = {tx, ty, key, d};
-                            continue;
-                        }
-                        const result = creep.moveTo(new RoomPosition(tx, ty, roomName), options);
-                        if (result === ERR_NO_PATH) continue;
-                        if (result === OK) parking?.add(key);
-                        return result;
+                        if (!allowLane && onLane(tx, ty, structures)) continue;
+                        return {tx, ty, key};
                     }
                 }
+                return null;
+            };
+            const near: any[] = [];
+            for (const dVal of [1, 2, 3]) {
+                const c = findAtDepth(dVal, false);
+                if (c) near.push(c);
             }
-            if (fallback) {
-                const result = creep.moveTo(new RoomPosition(fallback.tx, fallback.ty, roomName), options);
-                if (result === OK) parking?.add(fallback.key);
-                return result;
+            near.sort((a: any, b: any) => (Math.abs(a.tx - x) + Math.abs(a.ty - y)) - (Math.abs(b.tx - x) + Math.abs(b.ty - y))
+                || a.tx - b.tx || a.ty - b.ty);
+            let pick: any = near[0] || null;
+            if (!pick) {
+                for (const dVal of [1, 2, 3]) {
+                    pick = findAtDepth(dVal, true);
+                    if (pick) break;
+                }
             }
-            return; // 不许退回边界另一侧
+            if (!pick) return; // 本 tick 无空位就原地不动，绝不往 x=0 边界格挤
+            if (pick.tx === x && pick.ty === y) return OK;
+            const result = creep.moveTo(new RoomPosition(pick.tx, pick.ty, roomName),
+                {range: 0, maxRooms: 1, maxOps: 250, reusePath: 4, ignoreCreeps: false});
+            if (result === OK) parking?.add(pick.key);
+            return result;
         }
 
         // 还在矿区房内：先走缓存路回主房，路线前方有怪才换出口
@@ -123,7 +137,7 @@ export const sourceMethods4: any = {
         if (!outside && hunter) {
             if (creep.pos.getRangeTo(hunter.pos) > srcConst.OUTER_KEEPER_FLEE_RANGE
                 && data && !pro.outerRetreatRoadBlocked(creep, data, threats)) {
-                if (pro.moveOuterCarrierOnRoad(creep, task, data, 1)) return;
+                if (pro.moveOuterCarrierOnRoad(creep, task, data, 1, true)) return;
             }
             const exits = pro.outerRetreatExitTargets(creep, hunter, creep.memory?.roomName || pro.outerHomeRoom(mineRoom));
             if (exits) {
@@ -136,7 +150,7 @@ export const sourceMethods4: any = {
         }
 
         // 仍在矿区房内（或看不到 hunter）：沿缓存路 +1 往主房方向撤离。
-        if (pro.moveOuterCarrierOnRoad(creep, task, data, 1)) return;
+        if (pro.moveOuterCarrierOnRoad(creep, task, data, 1, true)) return;
         // 兜底：缓存路不可用时仍先离开矿区房（跨房 moveTo）。
         const home = creep.memory?.roomName || pro.outerHomeRoom(mineRoom);
         if (home && home !== creep.pos.roomName) {
@@ -237,11 +251,22 @@ export const sourceMethods4: any = {
     },
     /** 已身处危险房（途经房）内：朝主房一侧的边界退出，不许继续深入（用户 2026-12-04）。 */
     outerTransitExit(creep: any, homeRoom: any) {
+        if (!creep || !creep.room || !homeRoom || creep.room.name === homeRoom) return false;
         const dir = creep.room && creep.room.findExitTo ? creep.room.findExitTo(homeRoom) : ERR_NO_PATH;
         if (typeof dir !== "number" || dir < 0) return false;
         const exit = creep.pos.findClosestByRange(dir);
         if (!exit) return false;
-        const ret = creep.moveTo(exit, {range: 0, reusePath: 0, maxRooms: 1});
+        // 目标放主房内部深度 2（range 1 落在深度 1..3），不再停在 x=0/49 边界格上反复跨房横跳。
+        const cx = Math.max(1, Math.min(48, exit.x));
+        const cy = Math.max(1, Math.min(48, exit.y));
+        let tx = cx;
+        let ty = cy;
+        if (exit.x <= 0) tx = 47;
+        else if (exit.x >= 49) tx = 2;
+        else if (exit.y <= 0) ty = 47;
+        else if (exit.y >= 49) ty = 2;
+        const ret = creep.moveTo(new RoomPosition(tx, ty, homeRoom),
+            {range: 1, maxRooms: 2, reusePath: 2, ignoreCreeps: false});
         return typeof ERR_NO_PATH == "undefined" || ret !== ERR_NO_PATH;
     },
     /** 民用外矿爬在「不是自己矿房」的 Invader 房里：true（应立刻退出）。 */
@@ -275,21 +300,19 @@ export const sourceMethods4: any = {
      * 只有本 tick 用不上缓存（端点已到 / 路点被占 / 途经房危险）才返回 false，
      * 让调用方走一次原生寻路兜底，并在连续失败后触发路线重建。
      */
-    moveOuterCarrierOnRoad(creep: any, task: any, data: any, direction: any) {
+    moveOuterCarrierOnRoad(creep: any, task: any, data: any, direction: any, skipTransitHold = false) {
         // 途经房情报留档：外矿爬路过时把当前房的 Invader 情况写进 outerInvaderSeen
         // （含 expireAt）——途经房没有常驻视野，后面的车只能据此在边界外等待。
         if (creep && creep.room && !pro.outerTransitExempt(creep)
             && (creep.room.getHostileCreeps || creep.room.find)) {
             pro.outerTransitThreat(creep.room.name);
         }
-        // 已经身处危险的途经房：不要继续沿缓存路深入，先朝主房边界撤出。
-        // 旧逻辑只在“下一点房间危险”时等待；一旦从边界挤进来，moveOuterCarrierOnRoad
-        // 会继续沿路走，随后撤退逻辑又把它赶回去，形成跨边界反复横跳
-        // （实测 shard2_78642330_3 在 E48S29/E48S30 之间）。
-        if (task && !pro.outerTransitExempt(creep)
-            && pro.outerTransitInsideDanger(creep, task.roomName)) {
-            pro.outerTransitExit(creep, creep.memory.roomName);
-            return true;
+        // 途经危险房在走到 x=0/49 边界路点之前就统一接管（outerTransitHold 同时处理「已身处危险途经房
+        // 退出主房」与「下一途经房有 Invader 本房停车位等待」）。旧逻辑只在 point 跨房时才拦，会把爬
+        // 一路送到 E34S29 的 x=0 边界路点（0:25 / 0:7）再挤进危险房边界反复横跳。
+        if (task && task.roomName && !skipTransitHold && !pro.outerTransitExempt(creep)) {
+            const goalRoom = direction === -1 ? task.roomName : (creep.memory?.roomName || task.roomName);
+            if (pro.outerTransitHold(creep, goalRoom)) return true;
         }
         const path = data && pro.getOuterRoadPath(data);
         if (!path || !path.length) return false;

@@ -1,6 +1,6 @@
-// Bounded verified-counter retry chain: after a verified counter fails in combat,
-// dispatch retries with DIFFERENT library candidates up to 3 total spawned counter heroes per wave,
-// then stops (never loops infinitely) and resets meta on a new wave.
+// Bounded counter retry chain: up to 3 verifiedCounter library heroes per wave; once that cap is
+// spent and the failed op's heroes have left, at most 2 additional non-verified legacy fallback heroes
+// (still bounded -> max 5 total per wave, never infinite). Meta resets on a new wave.
 const assert = require("node:assert/strict");
 const mock = require("./mock-sandbox.cjs");
 
@@ -102,18 +102,39 @@ const k3 = m.outerInvaderOperation.choice.plan.key;
 assert.notEqual(k3, k1, "attempt 3 key != k1");
 assert.notEqual(k3, k2, "attempt 3 key != k2");
 
-// Attempt 3 fails -> must NOT spawn a 4th
+// Attempt 3 fails -> verified counter cap (3) reached, but bounded legacy fallback (<=2) still defends live invaders
 const hero3 = s.Game.creeps[allSpawned[2].name];
 hero3.memory.tasks = [{ taskName: "recycleCreep" }];
 m.outerInvaderOperation.result = "retreated";
 m.outerInvaderOperation.resultAt = s.Game.time;
 
-for (let i = 0; i < 3; i++) {
+m = callDispatch();
+assert.equal(m.outerCounterRetryMeta.spawns, 3, "verifiedCounter spawn count stays at hard cap 3 during fallback");
+assert.equal(allSpawned.length, 4, "legacy fallback #1 spawns instead of going idle with live invaders");
+assert.equal(m.outerCounterRetryMeta.fallbackSpawns, 1, "fallbackSpawns = 1 after first fallback");
+assert.ok(!m.outerInvaderOperation.choice.plan.verifiedCounter, "fallback uses non-verified legacy plan");
+assert.equal(m.outerInvaderOperation.choice.plan.kind, "ranged", "pure-RA wave legacy fallback is also ranged");
+const fb1 = s.Game.creeps[allSpawned[3].name];
+fb1.memory.tasks = [{ taskName: "recycleCreep" }];
+m.outerInvaderOperation.result = "retreated";
+m.outerInvaderOperation.resultAt = s.Game.time;
+
+m = callDispatch();
+assert.equal(allSpawned.length, 5, "legacy fallback #2 spawns");
+assert.equal(m.outerCounterRetryMeta.fallbackSpawns, 2, "fallbackSpawns = 2 (fallback cap)");
+const fb2 = s.Game.creeps[allSpawned[4].name];
+fb2.memory.tasks = [{ taskName: "recycleCreep" }];
+m.outerInvaderOperation.result = "retreated";
+m.outerInvaderOperation.resultAt = s.Game.time;
+
+for (let i = 0; i < 6; i++) {
     s.Game.time += 10;
     m = callDispatch();
 }
-assert.equal(allSpawned.length, 3, "hard cap of 3 spawned counter heroes enforced after 3rd failure");
-assert.equal(m.outerInvaderOperation.result, "retreated", "failed op.result preserved once retries exhausted");
+assert.equal(allSpawned.length, 5, "total hard cap 3 verified + 2 fallback = 5 enforced (never infinite)");
+assert.equal(m.outerCounterRetryMeta.spawns, 3, "verified spawns still capped at 3");
+assert.equal(m.outerCounterRetryMeta.fallbackSpawns, 2, "fallback spawns capped at 2");
+assert.equal(m.outerInvaderOperation.result, "retreated", "failed op.result preserved once all retries+fallbacks exhausted");
 
 // Clear invaders -> meta cleaned up on next observe/dispatch
 invaderCreeps = [];
