@@ -567,6 +567,9 @@ Creep.prototype.harvestEnergyOuterKeeper = function (this: any): void {
  */
 Creep.prototype.harvestMineralOuterKeeper = function (this: any): void {
     const task = this.headTask();
+    if (task && global.StrategyOuterHarvest?.hasStopRemoteFlag?.(task.roomName)) {
+        return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
+    }
     if (task && pro.outerRetreatCheck(task.roomName)) return pro.outerRetreatMove(this, false);
     const mineral: any = Game.getObjectById(task.id);
     const station = Memory.rooms[task.roomName] && Memory.rooms[task.roomName][StationMineral.stationName];
@@ -631,6 +634,9 @@ Creep.prototype.harvestMineralOuterKeeper = function (this: any): void {
  */
 Creep.prototype.harvestMineralOuterCarry = function (this: any): void {
     const task = this.headTask();
+    if (task && global.StrategyOuterHarvest?.hasStopRemoteFlag?.(task.roomName)) {
+        return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
+    }
     // 撤退政策要覆盖**所有**外矿爬（用户 2026-11-21）：矿物搬运以前没有这一行，
     // ≥2 invader 时它照样进房送死。
     if (task && pro.outerRetreatCheck(task.roomName)) return pro.outerRetreatMove(this, false);
@@ -695,6 +701,9 @@ Creep.prototype.harvestMineralOuterCarry = function (this: any): void {
  */
 Creep.prototype.buildOuterMineralContainer = function (this: any): void {
     const task = this.headTask();
+    if (task && global.StrategyOuterHarvest?.hasStopRemoteFlag?.(task.roomName)) {
+        return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
+    }
     if (task && pro.outerRetreatCheck(task.roomName)) return pro.outerRetreatMove(this, false);
     const rm = Memory.rooms[task.roomName];
     const data = rm && rm[StationMineral.stationName];
@@ -1035,6 +1044,9 @@ Creep.prototype.outerOccupy = function (this: any): void {
 /** 外矿 reserver：磨掉别人的 reservation 或维持我方 reservation。 */
 Creep.prototype.reserveOuterHar = function (this: any): void {
     const task = this.headTask();
+    if (task && global.StrategyOuterHarvest?.hasStopRemoteFlag?.(task.roomName)) {
+        return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
+    }
     if (task) {
         // 用房间对象时 outerRetreatCheck 会**就地观测**并写入威胁记忆；原来传字符串
         // 只读旧记忆 —— 经济被占矿闸停掉后没人观测，reserver 会带着过期状态直接
