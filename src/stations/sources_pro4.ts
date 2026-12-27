@@ -5,6 +5,9 @@
  */
 import { sourcesPro as pro, srcConst } from "./sources_shared";
 
+// 同一出兵主房各矿站路线共用走廊上的路格索引（50t 刷新一次，避免每爬每 tick 全量扫 Memory.rooms）。
+let sharedRoadTileCache: { tick: number, map: Map<string, Record<string, boolean>> } = { tick: -1, map: new Map() };
+
 export const sourceMethods4: any = {
     /**
      * 外矿爬撤退移动：越界（已在途经房）就停在离矿区边界 2~4 格的待命格，
@@ -464,6 +467,74 @@ export const sourceMethods4: any = {
             if (!best || range < best.range || (range === best.range && index < best.index)) {
                 best = {site, index, range};
             }
+        });
+        return best;
+    },
+    /**
+     * 当前房里离 creep 最近的一格「在缓存路线上、血量低于 OUTER_ROAD_KEEP_HITS」的烂路。
+     * outerRoadComplete 按 50% 判未完成，但普通沿路 repair 只在 25% 以下或正踩格时修，
+     * 25%~50% 这一档既没有工地（sc=0）又不被 repair ⇒ roadComplete 永久 false。用这个方法定向补修。
+     */
+    nearestOuterRoadRepair(roadPath: any, pos: any) {
+        const room = Game.rooms[pos.roomName];
+        if (!room || !roadPath || !roadPath.length || !room.lookForAt) return undefined;
+        let best: any;
+        for (const p of roadPath) {
+            if (!p || p.roomName !== pos.roomName || p.x === 0 || p.x === 49 || p.y === 0 || p.y === 49) continue;
+            const road: any = room.lookForAt(LOOK_STRUCTURES, p.x, p.y)
+                .find((s: any) => s.structureType === STRUCTURE_ROAD);
+            if (!road || road.hits >= road.hitsMax * srcConst.OUTER_ROAD_KEEP_HITS) continue;
+            if (pro.outerRoadContainerTile(room, p.x, p.y)) continue;
+            const range = pos.getRangeTo(road);
+            if (!best || range < best.range) best = { road, range };
+        }
+        return best;
+    },
+    /**
+     * 当前房里离 creep 最近的「同一出兵主房其它矿站路线上的路工地」。
+     * 相邻矿站经常共用走廊（如 E55S25 的路线工地落在 E56S25/E57S25 境内），而各站 WORK 车原先只搜
+     * 自己 roadPath 上的工地 ⇒ 共用段工地一直没人修。限定只接 range ≤ maxRange 的本房工地，不绕远路。
+     */
+    nearestOuterSharedRoadSite(homeName: any, pos: any, maxRange?: number) {
+        if (!homeName || !pos || !Game.rooms || !Memory.rooms) return undefined;
+        const room = Game.rooms[pos.roomName];
+        if (!room || !room.find) return undefined;
+        if (sharedRoadTileCache.tick < 0 || Game.time < sharedRoadTileCache.tick
+            || Game.time - sharedRoadTileCache.tick >= 50) {
+            const map = new Map<string, Record<string, boolean>>();
+            const stKey = pro.stationName || "stationSources";
+            for (const name of Object.keys(Memory.rooms)) {
+                const ss = Memory.rooms[name] && Memory.rooms[name][stKey];
+                if (!ss) continue;
+                for (const id of Object.keys(ss)) {
+                    const d = ss[id];
+                    if (!d) continue;
+                    const path = pro.getOuterRoadPath(d);
+                    if (!path || !path.length) continue;
+                    const home = d.pathOriginRoom || (path[path.length - 1] && path[path.length - 1].roomName);
+                    if (!home) continue;
+                    for (const p of path) {
+                        if (!p || p.x === 0 || p.x === 49 || p.y === 0 || p.y === 49) continue;
+                        const key = p.roomName + "|" + home;
+                        const cur = map.get(key) || (Object.create(null) as Record<string, boolean>);
+                        map.set(key, cur);
+                        cur[p.x + ":" + p.y] = true;
+                    }
+                }
+            }
+            sharedRoadTileCache = { tick: Game.time, map };
+        }
+        const tiles = sharedRoadTileCache.map.get(pos.roomName + "|" + homeName);
+        if (!tiles) return undefined;
+        const limit = maxRange || 25;
+        let best: any;
+        room.find(FIND_MY_CONSTRUCTION_SITES).forEach((site: any) => {
+            if (site.structureType !== STRUCTURE_ROAD) return;
+            if (!tiles[site.pos.x + ":" + site.pos.y]) return;
+            if (pro.outerRoadContainerTile(room, site.pos.x, site.pos.y)) return;
+            const range = pos.getRangeTo(site);
+            if (range > limit) return;
+            if (!best || range < best.range) best = { site, range };
         });
         return best;
     },

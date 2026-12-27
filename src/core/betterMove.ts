@@ -254,7 +254,8 @@ const isHighWay: (roomName: string) => boolean = config.地图房号最大数字
 function isSameOps(path: any, ops: any): boolean {
     return path.ignoreRoads === !!ops.ignoreRoads &&
         path.ignoreSwamps === !!ops.ignoreSwamps &&
-        path.ignoreStructures === !!ops.ignoreDestructibleStructures;
+        path.ignoreStructures === !!ops.ignoreDestructibleStructures &&
+        (path.avoidSig || "") === avoidCacheSig();
 }
 
 /**
@@ -590,9 +591,45 @@ function trySwap(creep: any, pos: any, bypassHostileCreeps: any, ignoreCreeps: a
 let temporalAvoidFrom = "";
 const temporalAvoidToSet = new Set<string>();
 
-/** 是否在 avoidRooms 里且不是自己的房（自己的房或 scout 目标房放行）。 */
+// 高等级 invader core（level>2 活跃核）动态回避表：每 tick 从 StrategyOuterHarvest.outerRouteAvoidRooms 同步一次，
+// 不写进 Memory.betterMoveAvoidRooms（那张表会被 5 万 tick 复检按「敌方占领+有塔」规则自动清掉非玩家占领房）。
+let dynAvoidTick = -1;
+let dynAvoidMap: { [roomName: string]: boolean } = {};
+let dynAvoidSig = "";
+
+function refreshDynAvoid(): void {
+    const tick = Game.time;
+    if (dynAvoidTick === tick) return;
+    dynAvoidTick = tick;
+    const map: { [roomName: string]: boolean } = {};
+    let rooms: string[] = [];
+    try {
+        const S: any = (global as any).StrategyOuterHarvest;
+        if (S && typeof S.outerRouteAvoidRooms === "function") rooms = S.outerRouteAvoidRooms() || [];
+    } catch { rooms = []; }
+    const names: string[] = [];
+    for (const rn of rooms) {
+        if (typeof rn === "string" && rn && !(map[rn])) {
+            map[rn] = true;
+            names.push(rn);
+        }
+    }
+    names.sort();
+    dynAvoidMap = map;
+    dynAvoidSig = names.join(",");
+}
+
+function avoidCacheSig(): string {
+    refreshDynAvoid();
+    return dynAvoidSig;
+}
+
+/** 是否在 avoidRooms（或动态高核回避表）里且不是自己的房（自己的房或 scout 目标房放行）。 */
 function isAvoidedRoom(roomName: any): boolean {
     if (activeBypassAvoidRoom && roomName === activeBypassAvoidRoom) return false;
+    refreshDynAvoid();
+    if (dynAvoidMap[roomName] && !(toPos && toPos.roomName === roomName)
+        && !(Game.rooms[roomName] && Game.rooms[roomName].my)) return true;
     return roomName in avoidRooms && !(Game.rooms[roomName] && Game.rooms[roomName].my);
 }
 
@@ -689,6 +726,7 @@ function bypassRoomCallback(roomName: any): any {
 /** 同上，但只搜索 route 上的房间（跨房绕路用）。 */
 function bypassRoomCallbackWithRoute(roomName: any): any {
     if (roomName in route) {
+        if (isAvoidedRoom(roomName)) return false;
         if (roomName === bypassRoomName) {     // 在 findTemporalPath 函数里刚刚建立了 costMatrix
             costMat = bypassCostMat;
         } else {
@@ -780,7 +818,8 @@ function findTemporalPath(creep: any, toPos: any, ops: any): boolean {
         creepCache.path = {     // 新建一份自己走，不改公用缓存路；只正向走，所以不需要 start，idx 由 startRoute 设置
             end: formalize(result[result.length - 1]),
             posArray: result,
-            ignoreStructures: !!ops.ignoreDestructibleStructures
+            ignoreStructures: !!ops.ignoreDestructibleStructures,
+            avoidSig: avoidCacheSig()
         };
         generateDirectionArray(creepCache.path);
         return true;
@@ -809,6 +848,7 @@ function roomCallback(roomName: any): any {
 /** 同上，但只搜 route 上的房间，避免 PathFinder 跑到 route 外的房里。 */
 function roomCallbackWithRoute(roomName: any): any {
     if (roomName in route) {
+        if (isAvoidedRoom(roomName)) return false;
         costMat = roomName in costMatrixCache ? costMatrixCache[roomName][findPathIgnoreCondition] : emptyCostMatrix;
         if (userCostCallback) {
             const resultCostMat = userCostCallback(roomName, roomName in costMatrixCache ? costMat.clone() : new PathFinder.CostMatrix());
@@ -1228,7 +1268,7 @@ function betterMoveTo(this: any, firstArg: any, secondArg?: any, opts?: any): an
     if (creepCache) {  // 有缓存
         path = creepCache.path;
         idx = creepCache.idx;
-        if (path && idx in path.posArray && path.ignoreStructures === !!ops.ignoreDestructibleStructures) {  // 缓存路条件相同
+        if (path && (path.avoidSig || "") === avoidCacheSig() && idx in path.posArray && path.ignoreStructures === !!ops.ignoreDestructibleStructures) {  // 缓存路条件相同
             posArray = path.posArray;
             if (isEqual(toPos, creepCache.dst) || inRange(posArray[posArray.length - 1], toPos, ops.range)) {   // 正向走，目的地没变
                 if (isEqual(this.pos, posArray[idx])) {    // 正常
@@ -1331,7 +1371,8 @@ function betterMoveTo(this: any, firstArg: any, secondArg?: any, opts?: any): an
             posArray: result,
             ignoreRoads: !!ops.ignoreRoads,
             ignoreStructures: !!ops.ignoreDestructibleStructures,
-            ignoreSwamps: !!ops.ignoreSwamps
+            ignoreSwamps: !!ops.ignoreSwamps,
+            avoidSig: avoidCacheSig()
         };
         generateDirectionArray(newPath);
         addPathIntoCache(newPath);

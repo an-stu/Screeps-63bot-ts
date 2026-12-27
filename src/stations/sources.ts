@@ -578,6 +578,22 @@ Creep.prototype.harvestMineralOuterKeeper = function (this: any): void {
         this.goTo(task);
         return;
     }
+    // 原来卸 K 只写在下面 17 tick 的「有尸体/掉落」分支里：和平采矿时没有尸体掉落，
+    // 挖出来的矿全留在身上直到塞满 200 容量触发 harvest ERR_FULL。容器旁每 tick 先把
+    // 目标矿卸进容器，容器有空位才 harvest（把本 tick 即将卸出的量算进可用空间，避免误停采）。
+    const mineralType = (mineral && mineral.mineralType) || (station && station.resType);
+    const cFree = container && container.store && typeof container.store.getFreeCapacity === "function"
+        ? container.store.getFreeCapacity() : 0;
+    let plannedUnload = 0;
+    if (container && this.pos.isNearTo(container) && cFree > 0 && this.store) {
+        const carryM = mineralType ? (this.store[mineralType] || 0) : 0;
+        if (carryM > 0) {
+            this.transfer(container, mineralType);
+            plannedUnload = Math.min(carryM, cFree);
+        } else if ((this.store[RESOURCE_ENERGY] || 0) > 0) {
+            this.transfer(container, RESOURCE_ENERGY);
+        }
+    }
     if (container && !container.pos.isEqualTo(this)) {
         this.addTask(UtilsTask.task(container, "concatStationSources"));
         this.addTaskAndExec(UtilsTask.task(container, "goToPop"));
@@ -589,6 +605,9 @@ Creep.prototype.harvestMineralOuterKeeper = function (this: any): void {
         const home = this.mainRoom ? this.mainRoom() : undefined;
         if (home && global.StationMineral && global.StationMineral.energyTooLowToMine
             && global.StationMineral.energyTooLowToMine(home)) return;
+        const freeCap = mineralType && this.store.getFreeCapacity
+            ? this.store.getFreeCapacity(mineralType) : 0;
+        if (freeCap + plannedUnload <= 0) return;
         const res = this.harvest(mineral);
         // 容器可能被 keeper 打掉（container 为 null）：harvest 照旧跑，
         // 但不能拿 null 去 repair —— 那会另外抛 TypeError。
@@ -675,17 +694,19 @@ Creep.prototype.harvestMineralOuterCarry = function (this: any): void {
     const storedH = container.store[resType] || 0;
     const mineral: any = Game.getObjectById(data.id);
     const mining = mineral && mineral.mineralAmount > 0;
-    // 攒够一趟就搬；矿已采空则把尾量清回来，避免永远留在外矿
-    if (storedH > 0 && (storedH >= cap * 0.8 || !mining)) {
+    // 拉矿批次线封顶 500（约半车）：旧线 0.8*cap（1250 车 = 1000）高于清能量线（2000/2 = 1000），
+    // 结果容器里能量先到 1000、矿在 1000 以下徘徊时车一直搬能量不搬矿。先把 K 拉回合理阈值。
+    const minBatch = Math.max(100, Math.min(500, Math.floor(cap * 0.4)));
+    if (storedH > 0 && (storedH >= minBatch || !mining)) {
         this.withdraw(container, resType);
         return;
     }
-    // 容器被**能量**占掉近半 → 主动清能量（这次会真的运回家）。
-    //
-    // 能量是采集爬捡 keeper/invader 尸体的伴生品，随它积攒会把 2000 的容器堵死：
-    // 目标矿塞不进去、采集爬也卸不下来，整条矿物链双双卡死。通用规则：任何外矿
-    // 容器被非目标资源占满一半以上就清，与房间/资源无关。
-    if ((container.store[RESOURCE_ENERGY] || 0) > container.store.getCapacity() / 2) {
+    // 矿不够一趟时，清能量防堵：超过容器 35% 或容器快满（自由空间 <200）就清回家。
+    const energyStored = container.store[RESOURCE_ENERGY] || 0;
+    const containerCap = container.store.getCapacity();
+    const containerFree = typeof container.store.getFreeCapacity === "function"
+        ? container.store.getFreeCapacity() : containerCap - container.store.getUsedCapacity();
+    if (energyStored > 0 && (energyStored > containerCap * 0.35 || containerFree < 200)) {
         this.withdraw(container, RESOURCE_ENERGY);
         return;
     }
@@ -1781,6 +1802,21 @@ Creep.prototype.harvestEnergyOuterCarryRoadBuilder = function (this: any): void 
             }
             return;
         }
+        // 路线上低于 50% 的烂路没有工地（placeOuterRoadSites 只给无路的格立 site），
+        // 必须主动 repair 补到阈值以上，否则 outerRoadComplete 永远 false 且 sc=0。
+        const pendingRepair = canBuild && this.store[RESOURCE_ENERGY] > 0
+            && pro.nearestOuterRoadRepair ? pro.nearestOuterRoadRepair(roadPath, this.pos) : undefined;
+        if (pendingRepair) {
+            const road = pendingRepair.road;
+            if (!this.pos.inRangeTo(road, 3)) {
+                this.moveTo(road, { range: 3, reusePath: 10, visualizePathStyle: { stroke: "#fffa00" } });
+            } else if (this.$repair) {
+                this.$repair(road);
+            } else {
+                this.repair(road);
+            }
+            return;
+        }
         let pathIndex = task.pathIndex;
         if (pathIndex === undefined) pathIndex = roadDir === 1 ? 0 : roadPath.length - 1;
         let wp = roadPath[Math.max(0, Math.min(pathIndex, roadPath.length - 1))];
@@ -1830,9 +1866,9 @@ Creep.prototype.harvestEnergyOuterCarryRoadBuilder = function (this: any): void 
                     if (road.hits < road.hitsMax / 10 * 9) {
                         this.$repair(road);
                     } else {
-                        // 危急优先（Overmind criticalThreshold = 0.25）：本格健康时向前扫
-                        // 3 个路点，有 hits < 25% 的路就隔格修（repair 合法 range 3），
-                        // 防止烂到消失后再花一整趟重建。只扫缓存路线上的格子。
+                        // 本格健康时向前扫 3 个路点修烂路（repair 合法 range 3）：
+                        // 阈值与 outerRoadComplete 对齐到 OUTER_ROAD_KEEP_HITS（50%），
+                        // 原先 25% 会漏掉 25%~50% 这一段，让路一直「未完成」。
                         for (let i = pathIndex + 1; i <= pathIndex + 3; i++) {
                             const wpAhead = roadPath[i];
                             if (!wpAhead || wpAhead.roomName !== this.room.name) break;
@@ -1840,7 +1876,7 @@ Creep.prototype.harvestEnergyOuterCarryRoadBuilder = function (this: any): void 
                             if (pro.outerRoadContainerTile(this.room, wpAhead.x, wpAhead.y)) continue;
                             const roadAhead: any = this.room.lookForAt(LOOK_STRUCTURES, wpAhead.x, wpAhead.y)
                                 .filter((s: any) => s.structureType === STRUCTURE_ROAD).head();
-                            if (roadAhead && roadAhead.hits < roadAhead.hitsMax / 4) {
+                            if (roadAhead && roadAhead.hits < roadAhead.hitsMax * srcConst.OUTER_ROAD_KEEP_HITS) {
                                 this.$repair(roadAhead);
                                 break;
                             }
@@ -2047,6 +2083,24 @@ Creep.prototype.harvestEnergyOuterCarry = function (this: any): void {
         }
     }
     if (this.store[RESOURCE_ENERGY] > 0) {
+        const home = this.mainRoom();
+        if (!home || !home.storage) return; // 主房/storage 拿不到：本 tick 跳过
+        const isRoadBuilder = this.getPartCnt(WORK) > 0 && this.getActiveBodyparts(WORK) > 0;
+        // 同一出兵主房的共用走廊上若有其它矿站的路工地就在附近（如 E55S25 路线落在 E56S25/E57S25
+        // 的工地），手上有能量的 WORK 车立刻顺路帮修（不必先在容器旁等攒批装满），
+        // 避免本车任务绑在已完工矿点而共用工地长期 0 进度。
+        if (isRoadBuilder && home.name && !pro.outerRetreatCheck(this.room.name)
+            && pro.nearestOuterSharedRoadSite) {
+            const shared = pro.nearestOuterSharedRoadSite(home.name, this.pos, 25);
+            if (shared) {
+                if (!this.pos.inRangeTo(shared.site, 3)) {
+                    this.moveTo(shared.site, { range: 3, reusePath: 10, visualizePathStyle: { stroke: "#fffa00" } });
+                } else {
+                    this.build(shared.site);
+                }
+                return;
+            }
+        }
         // 只要有能量就准备回程。
         const sm2 = rm && rm[pro.stationName] && rm[pro.stationName][task.id];
         const keeperAlive = sm2 && sm2.creeps && Game.getObjectById(sm2.creeps[0]);
@@ -2064,10 +2118,7 @@ Creep.prototype.harvestEnergyOuterCarry = function (this: any): void {
         const data = task.roomName && task.id
             ? (Memory.rooms[task.roomName] && Memory.rooms[task.roomName][pro.stationName]
                 && Memory.rooms[task.roomName][pro.stationName][task.id]) : undefined;
-        const home = this.mainRoom();
-        if (!home || !home.storage) return; // 主房/storage 拿不到：本 tick 跳过
         const dropOff = pro.outerCarryDropOff(home);
-        const isRoadBuilder = this.getPartCnt(WORK) > 0 && this.getActiveBodyparts(WORK) > 0;
         if (data && !pro.outerRoadComplete(data) && isRoadBuilder) {
             // 道路未修好时只让带 WORK 的专职 carrier 修路；普通搬运爬仍走缓存路线送货。
             this.addTask(UtilsTask.task(dropOff, "harvestEnergyOuterCarryRoadBuilder", undefined, {
