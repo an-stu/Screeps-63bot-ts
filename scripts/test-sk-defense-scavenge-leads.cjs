@@ -50,7 +50,7 @@ s.Memory.stopOuterMineral = true;
 const activeLairsOff = SS.defenseLairsForWork(makeSKRoom([])).map(l => l.id);
 assert.deepEqual(activeLairsOff.slice().sort(), ["lair0", "lair1", "lair2"], "mineral-only lair excluded when mineral off");
 s.Memory.stopOuterMineral = false;
-assert.equal(SS.defenseLairsForWork(makeSKRoom([])).length, 4, "with mineral active, all 4 lairs included for coverage");
+assert.deepEqual(SS.defenseLairsForWork(makeSKRoom([])).map(l => l.id).sort(), ["lair0", "lair1", "lair2"], "SK room mineral is always off by policy: mineral-only lair excluded even when stopOuterMineral=false");
 
 const patrolCreep = { name: "d1", memory: { role: "outerHarvestDefenser", defenseGroup: 0 }, pos: posObj(30, 10) };
 const rPatrol = makeSKRoom([keeper], [patrolCreep]);

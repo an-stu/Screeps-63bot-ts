@@ -567,7 +567,7 @@ Creep.prototype.harvestEnergyOuterKeeper = function (this: any): void {
  */
 Creep.prototype.harvestMineralOuterKeeper = function (this: any): void {
     const task = this.headTask();
-    if (task && global.StrategyOuterHarvest?.hasStopRemoteFlag?.(task.roomName)) {
+    if (task && (global.StrategyOuterHarvest?.hasStopRemoteFlag?.(task.roomName) || pro.isKeeperRoom?.(Game.rooms?.[task.roomName], task.roomName))) {
         return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
     }
     if (task && pro.outerRetreatCheck(task.roomName)) return pro.outerRetreatMove(this, false);
@@ -653,7 +653,7 @@ Creep.prototype.harvestMineralOuterKeeper = function (this: any): void {
  */
 Creep.prototype.harvestMineralOuterCarry = function (this: any): void {
     const task = this.headTask();
-    if (task && global.StrategyOuterHarvest?.hasStopRemoteFlag?.(task.roomName)) {
+    if (task && (global.StrategyOuterHarvest?.hasStopRemoteFlag?.(task.roomName) || pro.isKeeperRoom?.(Game.rooms?.[task.roomName], task.roomName))) {
         return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
     }
     // 撤退政策要覆盖**所有**外矿爬（用户 2026-11-21）：矿物搬运以前没有这一行，
@@ -722,7 +722,7 @@ Creep.prototype.harvestMineralOuterCarry = function (this: any): void {
  */
 Creep.prototype.buildOuterMineralContainer = function (this: any): void {
     const task = this.headTask();
-    if (task && global.StrategyOuterHarvest?.hasStopRemoteFlag?.(task.roomName)) {
+    if (task && (global.StrategyOuterHarvest?.hasStopRemoteFlag?.(task.roomName) || pro.isKeeperRoom?.(Game.rooms?.[task.roomName], task.roomName))) {
         return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
     }
     if (task && pro.outerRetreatCheck(task.roomName)) return pro.outerRetreatMove(this, false);

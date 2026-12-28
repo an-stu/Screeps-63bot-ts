@@ -628,6 +628,8 @@ const pro: any = {
      * Memory.marketSettings.minRemoteMineralPrice 默认 120，选中 X/H/L，排除 O/K/Z/U。
      */
     shouldHarvestRemoteMineral(roomName: any): boolean {
+        // SK 巢穴房不采外矿矿物（外层 deferSpawn 与 outerMineralOff 共用本闸）。
+        if (global.StationSources?.isKeeperRoom?.(Game.rooms?.[roomName], roomName)) return false;
         const roomMemory = Memory.rooms[roomName];
         const data = roomMemory && roomMemory[StationMineral.stationName];
         if (!data || !data.resType) return false;

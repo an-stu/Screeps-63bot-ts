@@ -222,6 +222,15 @@ export const sourceMethods5: any = {
      * 永远修不到外矿房 —— 容器停在 0/5000，全服 0 只 harvestMineralOuterKeeper。
      */
     trySpawnOuterMineralKeeper(roomName: any, spawnRoom: any) {
+        const targetRoom = roomName && roomName.name ? roomName.name : roomName;
+        // 停用外矿矿物链（含所有 SK 巢穴房）时直接早退：不建容器、不派矿爬/矿车，有视野顺手清遗留工地。
+        if (pro.outerMineralOff(targetRoom)) {
+            const hr: any = Game.rooms[targetRoom];
+            const memData = Memory.rooms[targetRoom] && Memory.rooms[targetRoom][StationMineral.stationName];
+            const minObj: any = memData && memData.id && Game.getObjectById(memData.id);
+            if (hr && minObj) pro.removeOuterMineralContainerSites(hr, minObj, memData);
+            return null;
+        }
         if (pro.outerRetreatCheck?.(roomName)) return;
         if (global.StationDefense?.civilianSpawnPaused?.(spawnRoom)) return null;
         if (spawnRoom.spawnFailure) return null;
@@ -274,6 +283,7 @@ export const sourceMethods5: any = {
     trySpawnOuterMineralCarrier(roomName: any, spawnRoom: any, data: any) {
         const role = "outerMineralCarrier";
         const targetName = roomName.name || roomName;
+        if (pro.outerMineralOff(targetName)) return;
         const carriers = spawnRoom.creeps(role, false).filter((e: any) => {
             const t = e.headTask && e.headTask();
             return t && t.roomName === targetName;
@@ -300,6 +310,10 @@ export const sourceMethods5: any = {
      */
     outerMineralOff(roomName: any) {
         if (Memory.stopOuterMineral) return true;
+        const rn = typeof roomName === "string" ? roomName : roomName && roomName.name;
+        // 用户 2026-12-28：关闭所有 Source Keeper 巢穴房的外矿矿物采集（SK 房容器/矿链长期执行不了）。
+        // isKeeperRoom 只认巢穴，不会误伤普通外矿或己方主房自身的矿物采集。
+        if (rn && pro.isKeeperRoom(Game.rooms?.[rn], rn)) return true;
         const S = global.StrategyOuterHarvest;
         if (S && typeof S.shouldHarvestRemoteMineral == "function") {
             return !S.shouldHarvestRemoteMineral(roomName);
@@ -374,6 +388,7 @@ export const sourceMethods5: any = {
     trySpawnOuterMineralContainerBuilder(roomName: any, spawnRoom: any, site: any) {
         const role = "outerMineralContainerBuilder";
         const targetName = roomName.name || roomName;
+        if (pro.outerMineralOff(targetName)) return;
         const builders = spawnRoom.creeps(role, false).filter((e: any) => {
             const t = e.headTask && e.headTask();
             return t && t.roomName === targetName;
