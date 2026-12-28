@@ -444,6 +444,30 @@ function generateCostMatrix(room: any, pos: any): void {
     Utils.preferOffSourceContainers(noStructureCostMat, workTiles);
     Utils.preferOffSourceContainers(structureCostMat, workTiles);
 
+    // Spawn 孵化出口邻格加过路费（可通行，不挡出爬）：让普通寻路优先绕开狭窄 hatch 出口路格，
+    // 减少过路/补能给养爬停在仅有的 1~2 个出爬格上把 spawn 堵死（如 shard2 E58S26 两个 2 出口 spawn）。
+    const hatchSpawns: any[] = totalStructures.filter((s: any) => s.structureType === STRUCTURE_SPAWN);
+    if (hatchSpawns.length) {
+        const terr = room.getTerrain ? room.getTerrain() : null;
+        const hatchKeys = new Set<number>();
+        for (const sp of hatchSpawns) {
+            for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+                if (!dx && !dy) continue;
+                const hx = sp.pos.x + dx, hy = sp.pos.y + dy;
+                if (hx < 1 || hx > 48 || hy < 1 || hy > 48) continue;
+                if (terr && terr.get(hx, hy) & TERRAIN_MASK_WALL) continue;
+                hatchKeys.add(hx * 50 + hy);
+            }
+        }
+        for (const key of hatchKeys) {
+            const hx = Math.floor(key / 50), hy = key % 50;
+            const c1 = structureCostMat.get(hx, hy);
+            if (c1 !== unWalkableCCost && c1 < 15) structureCostMat.set(hx, hy, 15);
+            const c2 = noStructureCostMat.get(hx, hy);
+            if (c2 !== unWalkableCCost && c2 < 15) noStructureCostMat.set(hx, hy, 15);
+        }
+    }
+
     costMatrixCache[room.name] = {
         roomName: room.name,
         true: noStructureCostMat,   // 对应 ignoreDestructibleStructures = true
@@ -1593,6 +1617,10 @@ const betterMoveApi: any = {
             return OK;
         }
         return ERR_INVALID_ARGS;
+    },
+    /** 原生引擎 move（绕过 push-guard 包装），供 hatch 腾位救援在任务执行后强制覆盖移动意图。 */
+    moveNative(creep: any, dir: any) {
+        return originMove.call(creep, dir);
     },
     /** 删除某房的 costMatrix（修路/拆墙后手动调用）。 */
     deleteCostMatrix(roomName: any) {

@@ -284,51 +284,117 @@ const pro = {
      * 在 creep 任务执行之后运行：把挡住孵化格的己方爬挪到相邻空位。
      */
     rescueWaitingSpawns(rooms: any[]): void {
+        const DIR_FROM_DELTA: { [k: string]: number } = {
+            "0,-1": TOP, "1,-1": TOP_RIGHT, "1,0": RIGHT, "1,1": BOTTOM_RIGHT,
+            "0,1": BOTTOM, "-1,1": BOTTOM_LEFT, "-1,0": LEFT, "-1,-1": TOP_LEFT,
+        };
+        const betterMove: any = (global as any).BetterMove;
+        const nativeMove = (c: any, dir: number) => {
+            if (betterMove && typeof betterMove.moveNative === "function") betterMove.moveNative(c, dir);
+            else c.move(dir);
+        };
+
         for (const room of rooms || []) {
             if (!room || !room.my || !room.spawn) continue;
-            let waiting: any = null;
-            for (const spawn of room.spawn as any[]) {
-                if (spawn.spawning && spawn.spawning.remainingTime <= 0) { waiting = spawn; break; }
-            }
-            if (!waiting) continue;
-            if (room._spawnHatchRescueTick === Game.time) continue;
+            // 提前到 remainingTime <= 3 检查：出爬格全满时提前腾位，不再等到 remainingTime 0 卡死才救。
+            const targets = (room.spawn as any[]).filter((s: any) =>
+                s.spawning && typeof s.spawning.remainingTime === "number" && s.spawning.remainingTime <= 3);
+            if (!targets.length || room._spawnHatchRescueTick === Game.time) continue;
             room._spawnHatchRescueTick = Game.time;
+
             const terrain = room.getTerrain();
-            const blocked: any[] = [];
-            let free = 0;
-            const openTile = (x: number, y: number): boolean => {
+            const walkable = (x: number, y: number): boolean => {
                 if (x < 1 || x > 48 || y < 1 || y > 48) return false;
                 if (terrain.get(x, y) & TERRAIN_MASK_WALL) return false;
                 const structures = room.lookForAt(LOOK_STRUCTURES, x, y) || [];
-                if (structures.some((s: any) => s.structureType !== STRUCTURE_ROAD
-                    && OBSTACLE_OBJECT_TYPES.includes(s.structureType))) return false;
-                return !(room.lookForAt(LOOK_CREEPS, x, y) || []).length;
+                return !structures.some((s: any) => s.structureType !== STRUCTURE_ROAD
+                    && OBSTACLE_OBJECT_TYPES.includes(s.structureType));
             };
-            for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
-                if (!dx && !dy) continue;
-                const x = waiting.pos.x + dx; const y = waiting.pos.y + dy;
-                if (x < 1 || x > 48 || y < 1 || y > 48) continue;
-                if (terrain.get(x, y) & TERRAIN_MASK_WALL) continue;
-                const structures = room.lookForAt(LOOK_STRUCTURES, x, y) || [];
-                if (structures.some((s: any) => s.structureType !== STRUCTURE_ROAD
-                    && OBSTACLE_OBJECT_TYPES.includes(s.structureType))) continue;
-                const creeps = room.lookForAt(LOOK_CREEPS, x, y) || [];
-                if (!creeps.length) { free++; continue; }
-                blocked.push({ x, y, creep: creeps[0] });
-            }
-            if (free || !blocked.length) continue;
-            const DIRS = [[8, 1, 2], [7, 0, 3], [6, 5, 4]];
-            for (const tile of blocked) {
-                const creep: any = tile.creep;
-                if (!creep || !creep.my || creep.spawning) continue;
-                let moved = false;
-                for (let dx = -1; dx <= 1 && !moved; dx++) for (let dy = -1; dy <= 1 && !moved; dy++) {
+            // 全房 spawn 的 hatch 邻格集合（尽量不把救援链终点停到别的 spawn 出口格上）。
+            const hatchSet = new Set<number>();
+            for (const sp of room.spawn as any[]) {
+                for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
                     if (!dx && !dy) continue;
-                    if (!openTile(tile.x + dx, tile.y + dy)) continue;
-                    creep.move(DIRS[dy + 1][dx + 1]);
-                    moved = true;
+                    const hx = sp.pos.x + dx, hy = sp.pos.y + dy;
+                    if (walkable(hx, hy)) hatchSet.add(hx * 50 + hy);
                 }
-                if (moved) break;
+            }
+
+            const chainToFreeTile = (sx: number, sy: number, avoidHatch: boolean, claimed: Set<number>) => {
+                const startKey = sx * 50 + sy;
+                const visited = new Map<number, { x: number, y: number, prev: number, d: number }>();
+                visited.set(startKey, { x: sx, y: sy, prev: -1, d: 0 });
+                const queue = [{ x: sx, y: sy }];
+                let qi = 0, expanded = 0;
+                while (qi < queue.length && expanded < 90) {
+                    const cur = queue[qi++];
+                    const curInfo = visited.get(cur.x * 50 + cur.y)!;
+                    if (curInfo.d >= 5) continue;
+                    expanded++;
+                    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+                        if (!dx && !dy) continue;
+                        const nx = cur.x + dx, ny = cur.y + dy;
+                        const key = nx * 50 + ny;
+                        if (visited.has(key) || !walkable(nx, ny)) continue;
+                        const crs = room.lookForAt(LOOK_CREEPS, nx, ny) || [];
+                        // 链中间格只能有自家可动爬（不能穿过非己爬/孵化中爬），终点要求无爬。
+                        if (crs.some((c: any) => !c.my || c.spawning)) continue;
+                        visited.set(key, { x: nx, y: ny, prev: cur.x * 50 + cur.y, d: curInfo.d + 1 });
+                        if (!crs.length) {
+                            if (claimed.has(key)) continue;
+                            if (avoidHatch && hatchSet.has(key)) continue;
+                            // 重建路径 [start, ..., target]
+                            const path: any[] = [];
+                            let pk = key;
+                            while (pk !== -1) {
+                                const nd = visited.get(pk)!;
+                                path.push({ x: nd.x, y: nd.y });
+                                pk = nd.prev;
+                            }
+                            path.reverse();
+                            return { path, targetKey: key };
+                        }
+                        queue.push({ x: nx, y: ny });
+                    }
+                }
+                return null;
+            };
+
+            const claimed = new Set<number>();
+            let freedTotal = 0;
+            for (const waiting of targets) {
+                if (freedTotal >= 3) break;
+                const blocked: number[] = [];
+                let free = 0;
+                for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+                    if (!dx && !dy) continue;
+                    const x = waiting.pos.x + dx, y = waiting.pos.y + dy;
+                    if (!walkable(x, y)) continue;
+                    if ((room.lookForAt(LOOK_CREEPS, x, y) || []).length) blocked.push(x * 50 + y);
+                    else free++;
+                }
+                if (free > 0 || !blocked.length) continue;
+                for (const bKey of blocked) {
+                    const bx = Math.floor(bKey / 50), by = bKey % 50;
+                    const found = chainToFreeTile(bx, by, true, claimed)
+                        || chainToFreeTile(bx, by, false, claimed);
+                    if (!found) continue;
+                    claimed.add(found.targetKey);
+                    const path = found.path;
+                    // 从队尾往队首依次下发原语移动意图：链上每只爬前进一格落入前一格腾出的位置，
+                    // 队尾落进空格 → 被占 hatch 格（path[0]）在本 tick 移动结算后空出。
+                    for (let j = path.length - 2; j >= 0; j--) {
+                        const pCur = path[j], pNext = path[j + 1];
+                        const crs = room.lookForAt(LOOK_CREEPS, pCur.x, pCur.y) || [];
+                        for (const c of crs) {
+                            if (!c.my || c.spawning) continue;
+                            const dir = DIR_FROM_DELTA[`${Math.sign(pNext.x - pCur.x)},${Math.sign(pNext.y - pCur.y)}`];
+                            if (dir) nativeMove(c, dir);
+                        }
+                    }
+                    freedTotal++;
+                    break; // 每个等待 spawn 先腾出 1 个出口格即可孵化；多 spawn 各自独立处理
+                }
             }
         }
     },
