@@ -335,7 +335,7 @@ const pro = {
             for (const sp of room.spawn as any[]) {
                 for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
                     if (!dx && !dy) continue;
-                    const hx = sp.pos.x + dx, hy = sp.pos.y + dy;
+                    const hx = sp.pos.x + dx; const hy = sp.pos.y + dy;
                     if (walkable(hx, hy)) hatchSet.add(hx * 50 + hy);
                 }
             }
@@ -345,7 +345,7 @@ const pro = {
                 const visited = new Map<number, { x: number, y: number, prev: number, d: number }>();
                 visited.set(startKey, { x: sx, y: sy, prev: -1, d: 0 });
                 const queue = [{ x: sx, y: sy }];
-                let qi = 0, expanded = 0;
+                let qi = 0; let expanded = 0;
                 while (qi < queue.length && expanded < 90) {
                     const cur = queue[qi++];
                     const curInfo = visited.get(cur.x * 50 + cur.y)!;
@@ -353,7 +353,7 @@ const pro = {
                     expanded++;
                     for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
                         if (!dx && !dy) continue;
-                        const nx = cur.x + dx, ny = cur.y + dy;
+                        const nx = cur.x + dx; const ny = cur.y + dy;
                         const key = nx * 50 + ny;
                         if (visited.has(key) || !walkable(nx, ny)) continue;
                         const crs = room.lookForAt(LOOK_CREEPS, nx, ny) || [];
@@ -388,14 +388,14 @@ const pro = {
                 let free = 0;
                 for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
                     if (!dx && !dy) continue;
-                    const x = waiting.pos.x + dx, y = waiting.pos.y + dy;
+                    const x = waiting.pos.x + dx; const y = waiting.pos.y + dy;
                     if (!walkable(x, y)) continue;
                     if ((room.lookForAt(LOOK_CREEPS, x, y) || []).length) blocked.push(x * 50 + y);
                     else free++;
                 }
                 if (free > 0 || !blocked.length) continue;
                 for (const bKey of blocked) {
-                    const bx = Math.floor(bKey / 50), by = bKey % 50;
+                    const bx = Math.floor(bKey / 50); const by = bKey % 50;
                     const found = chainToFreeTile(bx, by, true, claimed)
                         || chainToFreeTile(bx, by, false, claimed);
                     if (!found) continue;
@@ -404,7 +404,7 @@ const pro = {
                     // 从队尾往队首依次下发原语移动意图：链上每只爬前进一格落入前一格腾出的位置，
                     // 队尾落进空格 → 被占 hatch 格（path[0]）在本 tick 移动结算后空出。
                     for (let j = path.length - 2; j >= 0; j--) {
-                        const pCur = path[j], pNext = path[j + 1];
+                        const pCur = path[j]; const pNext = path[j + 1];
                         const crs = room.lookForAt(LOOK_CREEPS, pCur.x, pCur.y) || [];
                         for (const c of crs) {
                             if (!c.my || c.spawning) continue;

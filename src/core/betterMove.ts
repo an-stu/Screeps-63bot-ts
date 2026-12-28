@@ -453,14 +453,14 @@ function generateCostMatrix(room: any, pos: any): void {
         for (const sp of hatchSpawns) {
             for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
                 if (!dx && !dy) continue;
-                const hx = sp.pos.x + dx, hy = sp.pos.y + dy;
+                const hx = sp.pos.x + dx; const hy = sp.pos.y + dy;
                 if (hx < 1 || hx > 48 || hy < 1 || hy > 48) continue;
                 if (terr && terr.get(hx, hy) & TERRAIN_MASK_WALL) continue;
                 hatchKeys.add(hx * 50 + hy);
             }
         }
         for (const key of hatchKeys) {
-            const hx = Math.floor(key / 50), hy = key % 50;
+            const hx = Math.floor(key / 50); const hy = key % 50;
             const c1 = structureCostMat.get(hx, hy);
             if (c1 !== unWalkableCCost && c1 < 15) structureCostMat.set(hx, hy, 15);
             const c2 = noStructureCostMat.get(hx, hy);
