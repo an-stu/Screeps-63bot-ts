@@ -670,11 +670,11 @@ export const sourceMethods6: any = {
      * 防守爬配了平原满速，不能沿用旧慢体型的隔 tick 限制；有疲劳才等。
      * 该辅助函数也给矿工和搬运撤离使用，它们保留原有 shard3 节流。
      */
-    defenseStep(creep: any, target: any, range: any) {
+    defenseStep(creep: any, target: any, range: any, opts?: any) {
         if (creep.fatigue > 0) return;
         if (creep.memory?.role !== "outerHarvestDefenser"
             && global.taskDispatchThrottle !== false && Game.time % 2 !== 0) return;
-        creep.moveTo(target, { range });
+        creep.moveTo(target, opts ? { range, ...opts } : { range });
     },
     /**
      * 中九房矿工撤离步：选一个可走、离猎手最远的相邻格（不跨房，避免出口格乒乓）。
@@ -705,6 +705,42 @@ export const sourceMethods6: any = {
             if (score > bestScore) { bestScore = score; bestD = d; best = { x, y }; }
         }
         if (!best || bestD < cur) return null;
+        return new RoomPosition(best.x, best.y, pos.roomName);
+    },
+    /**
+     * 近战打 Source Keeper 撤退离身步：只选一个相邻格退开 SK（目标 range 2~4 处）。
+     * 与 outerKeeperFleeStep 不同：严格避开无路沼泽（沼泽格即便 target range 0 也会走进去产生 10×体重疲劳），
+     * 且允许同距离平移脱离墙角/矿位死角；目标优先级 = 非无路沼泽 > 一步到 range≥4 > 距离尽量远。
+     */
+    keeperMeleeRetreatStep(creep: any, hunter: any) {
+        if (!creep || !creep.pos || !creep.room || !hunter || !hunter.pos) return null;
+        const pos = creep.pos; const h = hunter.pos; const room = creep.room;
+        const terrain = room.getTerrain ? room.getTerrain() : null;
+        const cur = Math.max(Math.abs(pos.x - h.x), Math.abs(pos.y - h.y));
+        let best: any = null; let bestScore = -Infinity;
+        for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+            if (!dx && !dy) continue;
+            const x = pos.x + dx; const y = pos.y + dy;
+            if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+            const p: any = new RoomPosition(x, y, pos.roomName);
+            if (typeof p.walkable === "function" && !p.walkable()) continue;
+            else if (terrain && (terrain.get(x, y) & TERRAIN_MASK_WALL)) continue;
+            if (room.lookForAt && (room.lookForAt(LOOK_CREEPS, x, y) || []).some((c: any) => c && c !== creep)) continue;
+            const d = Math.max(Math.abs(x - h.x), Math.abs(y - h.y));
+            let offSwamp = false;
+            if (terrain) {
+                const isSwamp = (terrain.get(x, y) & TERRAIN_MASK_SWAMP) !== 0;
+                let hasRoad = false;
+                if (isSwamp && room.lookForAt) {
+                    hasRoad = (room.lookForAt(LOOK_STRUCTURES, x, y) || [])
+                        .some((s: any) => s && s.structureType === STRUCTURE_ROAD);
+                }
+                offSwamp = isSwamp && !hasRoad;
+            }
+            const score = (offSwamp ? -100000 : 0) + (d >= 4 ? 5000 : 0) + d * 100 - (d < cur ? 30 : 0);
+            if (score > bestScore) { bestScore = score; best = { x, y }; }
+        }
+        if (!best) return null;
         return new RoomPosition(best.x, best.y, pos.roomName);
     },
     /**

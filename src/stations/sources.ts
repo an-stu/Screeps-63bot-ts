@@ -1190,7 +1190,7 @@ Creep.prototype.coreBuster = function (this: any): void {
  *  · 只有**距目标最近**的防守爬出手；已接战者不参与竞争，但邻近目标
  *    （ENGAGE_SPREAD 内）由同一只兼顾；
  *  · 治疗每 tick 都做（旧写法在有目标时 return，导致矿工被咬死）；
- *  · 近战先算「这一场赢不赢」再决定贴脸对拼还是退 4 格自愈；
+ *  · 近战打 Source Keeper 走 1v1 专规（绕无路沼泽、安全区预奶、贴身只砍不退）；非 Keeper 近战直接贴脸对拼；
  *  · 行军沿外矿路线（方向 -1），拿不到路线也**只朝房中心走、不 goTo(task)**。
  */
 Creep.prototype.outerDefense = function (this: any): void {
@@ -1394,62 +1394,50 @@ Creep.prototype.outerDefense = function (this: any): void {
         // 原来只调 attack(em)：远程体型 attack 恒返回 ERR_NO_BODYPART(-12) ≠
         // ERR_NOT_IN_RANGE(-9)，moveTo 永远不会被调用 ⇒ 锁定目标后一步不走，站到 ttl 耗尽。
         if (!ranged) {
-            // 近战对拼规则：**能不能赢算了再打**。
-            //   · source keeper 不追人，打不过可以退（退开它回矿点，range 4 只吃 10/发
-            //     而自愈 132/发 → 4 格是免费医院）；
-            //   · invader / 玩家爬会追，退了照样贴上来，不如站着对拼；
-            //   · keeper 贴身 10A×30+10RA×10 = 400/发；range 4 = 10、≥5 = 0。
-            // 对拼账用自己实际部件算：总伤害 ≥ 输出+自愈 就赢不了 → 退 4 格自愈等队友。
             const keeper = !!(em.owner && em.owner.username === "Source Keeper");
-            const partCnt = (c: any, part: any): number => typeof c.getPartCnt === "function" ? c.getPartCnt(part)
-                : typeof c.getActiveBodyparts === "function" ? c.getActiveBodyparts(part)
-                : (c.body || []).filter((p: any) => p && p.type === part && p.hits !== 0).length;
-            let ours = 30 * partCnt(this, ATTACK) + 10 * partCnt(this, RANGED_ATTACK) + 12 * partCnt(this, HEAL);
-            for (const mate of pro.defenseAllies(this.room)) {
-                if (!mate || mate === this || mate.memory?.role !== "outerHarvestDefenser") continue;
-                if (!mate.pos || !this.pos || mate.pos.getRangeTo(this.pos) > 8) continue;
-                ours += 30 * partCnt(mate, ATTACK) + 10 * partCnt(mate, RANGED_ATTACK) + 12 * partCnt(mate, HEAL);
-            }
-            let incoming = 0;
-            pro.defenseHostiles(this.room).forEach((c: any) => {
-                // 半径 5：这场里「很快能加入」的敌人都算（keeper 平地 0.35 格/tick）。
-                // 只看 3 格会导致「贴上去才发现打不过 → 退开 → 又判定能打 → 再贴」抖动。
-                if (this.pos.getRangeTo(c.pos) > 5) return;
-                incoming += 30 * c.getActiveBodyparts(ATTACK) + 10 * c.getActiveBodyparts(RANGED_ATTACK);
-            });
-            const winnable = incoming < ours;
-            // Overmind SourceReaper 接战纪律（sourceKeeperReeper.ts:122）：
-            //   - 接战前（range >= 4）：只要不满血就原地/退后自愈到满血（hits == hitsMax）；
-            //   - 已经投入战斗（range <= 3）且本场 winnable：直接贴脸收掉（不在 70% 血量中途逃跑，
-            //     否则前几版每只 Keeper 都被拖到 40~60 tick 才死）；
-            //   - 仅当算下来打不过（多只 Keeper）或极低血（<35%）且未进入收尾时才撤退回血。
-            // finishing 计入 attackBackPower（对阵近战 Keeper 实际每秒伤害翻倍）。
-            const meleeDps = 30 * partCnt(this, ATTACK) * (keeper ? 2 : 1);
-            const finishing = em.hits <= meleeDps * 2;
             if (keeper) {
+                // 用户 2026-12-28 硬规格：不考虑多只 SK 挤一起，只看 1 只近战独立打 1 只 Source Keeper，打得过就行。
+                // 旧实现「一直撤退、SK 永远满血像无敌」根因（shard2 E56S25 creep shard2_79057093_20 实测 + 引擎逐字仿真复现）：
+                //   · betterMove 默认 swampCost=10，而 preferOffSourceContainers 给源容器工作位 costMatrix 成本 40；
+                //     E56S25 (34,4) 就是容器工作位（成本 40），A* 为绕开 40 反而挑 10 的无路沼泽 (34,5)；
+                //   · 25 个非 MOVE 部件踩无路沼泽产生 250 疲劳罚站 ~5t，正卡在 SK range 2（rangedAttack 无距离衰减 100/t，
+                //     4 HEAL 自奶仅 48/t，净亏 ~52/t），还没摸到 range 1 就跌破 hits<4800 触发 keeperHealing；
+                //   · 旧 keeperHealing 磁滞必须精确奶到 hitsMax 才解除，于是一路退到 range 6 奶满 5000 再回来踩沼泽，
+                //     21 tick 一周期无限空转，SK 从未掉一滴血（仿真 400 tick maxDmg=0）。
+                // 新规则（stateless 按当 tick 血量/目标血量直接判定，无磁滞死锁）：
+                //   · 贴身 range 1 有活跃 ATTACK：只 attack（meleeStrike 已跳过 heal，不会被 heal 顶掉），不退不奶；
+                //   · range 2~3 非贴身且（SK 未伤满血且自己血量 <80%，或血量 <20% 且未收尾）：退到 range≥4 安全区原地自奶；
+                //   · 安全距离 range≥4 且 SK 尚未掉血：血量 <95% 先原地自奶到 95%（range≥4 SK 远程 0 伤害，必能奶到）；
+                //   · 寻路统一 ignoreSwamps + plainCost 2 + swampCost 50（高于容器工作位 40），绝不主动踩无路沼泽。
+                delete this.memory.keeperHealing;
+                const avoidSwamp = { ignoreSwamps: true, plainCost: 2, swampCost: 50 };
+                const activeA = this.getActiveBodyparts(ATTACK);
                 const rangeToEm = this.pos.getRangeTo(em.pos);
-                let healing = !!this.memory.keeperHealing;
-                if (!winnable) healing = true;
-                else if (!healing && rangeToEm >= 4 && this.hits < this.hitsMax) healing = true;
-                else if (!healing && em.hits >= 4500 && this.hits < 4800) healing = true;
-                else if (healing && winnable && this.hits >= this.hitsMax) healing = false;
-                if (!finishing && !healing && this.hits < this.hitsMax * 0.35) healing = true;
-                if (healing) this.memory.keeperHealing = Game.time;
-                else delete this.memory.keeperHealing;
-                if (!finishing && healing) {
-                    if (meleeStrike && this.hits < this.hitsMax
-                        && this.getActiveBodyparts(HEAL) > 0) this.heal(this);
-                    // 远离目标必须用 flee 步：moveTo(em,{range:4}) 在已贴身时不后退。
-                    if (rangeToEm < 6) {
-                        const step = pro.outerKeeperFleeStep(this, em);
-                        if (step) { this.memory.fleeStep = { x: step.x, y: step.y, t: Game.time }; pro.defenseStep(this, step, 0); }
-                    } else if (rangeToEm > 6) {
-                        pro.defenseStep(this, em, 6);
+                const hpRatio = this.hits / this.hitsMax;
+                const skFull = em.hits >= em.hitsMax;
+                const finishing = em.hits <= 30 * activeA * 4;
+                if (rangeToEm <= 1 && activeA > 0) {
+                    this.attack(em);
+                    return;
+                }
+                const backOff = activeA <= 0
+                    || (rangeToEm >= 2 && ((skFull && hpRatio < 0.8) || (hpRatio < 0.2 && !finishing)));
+                if (backOff) {
+                    if (this.hits < this.hitsMax && this.getActiveBodyparts(HEAL) > 0) this.heal(this);
+                    if (rangeToEm < 4) {
+                        const away = pro.keeperMeleeRetreatStep(this, em);
+                        if (away) pro.defenseStep(this, away, 0, avoidSwamp);
                     }
                     return;
                 }
+                if (rangeToEm >= 4 && hpRatio < 0.95 && skFull) {
+                    if (this.hits < this.hitsMax && this.getActiveBodyparts(HEAL) > 0) this.heal(this);
+                    return;
+                }
+                pro.defenseStep(this, em, 1, avoidSwamp);
+                return;
             }
-            // 账算得赢（或对手会追人退不掉）→ 贴脸对拼，输出最大化。
+            // 非 Keeper 近战（invader / 玩家爬会追人）保持原有贴脸对拼逻辑不变。
             const ret = this.attack(em);
             // 贴身命中后原地攻击、不再朝目标格移动（否则双方一起迈步会互换位置，
             // 命中节奏被打断，用户 2026-11-26）。
