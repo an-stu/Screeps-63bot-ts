@@ -10,7 +10,7 @@
  * 用户 2026-12-29（shard2/E58S26 远程小队经常缺 T3 强化）：T3 战斗化合物目标量抬到每房
  * 3000（辅助 T3 2000），缺口改按「各房缺口求和」而不是全片总量相减（避免别的房富余
  * 掩盖 E58S26 的缺口）；同时把全部 T3 加入片内 10t 级联平衡，能从 E51S29 等富余房
- * 直接 terminal.send 补到缺货房，并把跨片在途搬运上限提到 5。
+ * 直接 terminal.send 补到缺货房，并把跨片在途搬运上限提到 6。
  */
 
 /** 货源片（成熟基地，负责供给）。 */
@@ -27,7 +27,7 @@ const SNAPSHOT_MAX_AGE = 30 * 60 * 1000;
 const BATCH = 1250;
 const MIN_BATCH = 250;
 /** 同时在途的补给搬运爬上限（提高 T3 补货吞吐）。 */
-const MAX_COURIERS = 5;
+const MAX_COURIERS = 6;
 /** 给目标 terminal 后续批次预留的空间。 */
 const TERMINAL_HEADROOM = BATCH * MAX_COURIERS;
 /** 每房「最近到货」回执的保留条数（只用于扣减快照之后的收货）。 */
@@ -68,8 +68,8 @@ const POLICIES: any[] = [
     // （一队 5 人 T3RA 要 150 XGHO2 + 480 XKHO2，2 级拆核要 60 XGHO2+120 XLHO2+870 XKHO2）。
     ["LH2O", 1200, 3000, 6], ["GH2O", 1500, 3000, 6],
     ["LH", 1200, 3000, 5], ["GH", 2500, 3000, 5],
-    ...COMBAT_T3.map((r: string) => [r, 3000, 3000, 6]),
-    ...UTILITY_T3.map((r: string) => [r, 2000, 3000, 4]),
+    ...COMBAT_T3.map((r: string) => [r, 3000, 3000, 12]),
+    ...UTILITY_T3.map((r: string) => [r, 2000, 3000, 8]),
     ["L", 3000, 3000, 4], ["G", 1800, 3000, 4],
     ...["H", "O", "U", "K", "Z", "X"].map((r: string) => [r, 3000, 3000, 3]),
     ["OH", 1200, 1200, 3],
