@@ -531,15 +531,17 @@ const pro: any = {
 
         const avg = StrategyMarketPrice.getResTypeHistory(RESOURCE_ENERGY) || 1;
         const storage = room.storage;
-        // terminal 上 getFreeCapacity('energy') 在官服会返回 undefined，必须无参调用取通用剩余空间
-        const freeCap = (st: any): number => {
-            const v = st.getFreeCapacity();
-            if (typeof v === "number" && Number.isFinite(v)) return v;
-            const cap = st.getCapacity();
-            return typeof cap === "number" ? Math.max(0, cap - (st.energy || 0)) : 0;
+        // 部分官服 terminal 后端 storeCapacity 为 null（原生 getCapacity/getFreeCapacity 返回 null），
+        // 用固定容量上限减 getUsedCapacity() 计算剩余空间。
+        const freeCap = (st: any, fallbackCap: number): number => {
+            const rawCap = st.getCapacity ? st.getCapacity() : 0;
+            const cap = typeof rawCap === "number" && rawCap > 0 ? rawCap : fallbackCap;
+            const used = st.getUsedCapacity ? st.getUsedCapacity() : undefined;
+            if (typeof used === "number" && Number.isFinite(used)) return Math.max(0, cap - used);
+            return Math.max(0, cap - (st.energy || 0));
         };
-        const storageFree = freeCap(storage.store);
-        const termFree = freeCap(room.terminal.store);
+        const storageFree = freeCap(storage.store, 1000000);
+        const termFree = freeCap(room.terminal.store, (global as any).TERMINAL_CAPACITY || 300000);
         const myBuys = allOrders.filter((e: any) => e && e.remainingAmount > 0 && e.resourceType === RESOURCE_ENERGY
             && e.type === ORDER_BUY && e.roomName === room.name);
         for (let i = 1; i < myBuys.length; i++) Game.market.cancelOrder(myBuys[i].id);
@@ -577,7 +579,7 @@ const pro: any = {
         if (room.terminal.cooldown || termFree < 1000) return;
         let deals = 0;
         for (const o of extSells) {
-            const curFree = freeCap(room.terminal.store);
+            const curFree = freeCap(room.terminal.store, (global as any).TERMINAL_CAPACITY || 300000);
             if (deals >= 2 || curFree < 1000) break;
             if (!(o.price <= Math.max(avg * 1.5, minSellPrice))) continue;
             let amt = Math.min(o.amount, curFree, 50000);

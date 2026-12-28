@@ -39,9 +39,10 @@ function addOrder(o) {
 
 const terminalStore = (energy, cap = 300000) => {
     const st = { energy };
-    // 模拟官服 terminal：带参数 'energy' 返回 undefined，无参才返回通用剩余空间
-    st.getFreeCapacity = (r) => (r !== undefined ? undefined : cap - (st.energy || 0));
-    st.getCapacity = (r) => (r !== undefined ? undefined : cap);
+    // 模拟线上实测异常 terminal：后端 storeCapacity 为 null，原生 getCapacity/getFreeCapacity 均返回 null
+    st.getFreeCapacity = () => null;
+    st.getCapacity = () => null;
+    st.getUsedCapacity = () => Object.keys(st).reduce((sum, k) => (typeof st[k] === "number" ? sum + st[k] : sum), 0);
     return st;
 };
 const storageStore = (energy, cap = 1000000) => {
