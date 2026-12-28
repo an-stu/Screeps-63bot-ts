@@ -446,9 +446,9 @@ export const OIP_ORDERED_VERIFIED: { [sig: string]: string[] } = {
     "rcv4-r2_20"
   ],
   "1:0:0:1:0:attack:UH": [
+    "single-boosted-counter",
     "um_6_1",
     "rcv4-m3_8",
-    "single-boosted-counter",
     "rcv4-m3_8t",
     "um_10_2",
     "rcv4-m3_10t",
@@ -466,8 +466,8 @@ export const OIP_ORDERED_VERIFIED: { [sig: string]: string[] } = {
     "rcv4-mu_22"
   ],
   "1:1:0:5:1:attack:UH+ranged_attack:KO+tough:GO+tough:GO+work:ZH": [
-    "rcv4-m3_8",
     "single-boosted-counter",
+    "rcv4-m3_8",
     "rcv4-m3_8t",
     "l_uh_10a6",
     "rcv4-m3_10t",
@@ -480,8 +480,8 @@ export const OIP_ORDERED_VERIFIED: { [sig: string]: string[] } = {
     "rcv4-m3_8t",
     "rcv4-m3_10t",
     "rcv4-m2_12",
-    "rcv4-m1_16",
     "single-boosted-counter",
+    "rcv4-m1_16",
     "rcv4-mu_22"
   ],
   "3:0:0:5:0:attack:XUH2O+attack:XUH2O+attack:XUH2O+tough:XGHO2+tough:XGHO2|3:2:0:5:0:attack:UH2O+attack:UH2O+attack:UH2O+ranged_attack:KHO2+ranged_attack:KHO2|5:0:0:5:0:attack:UH+attack:UH+attack:UH+attack:UH+attack:UH": [
@@ -514,10 +514,10 @@ export const OIP_ORDERED_VERIFIED: { [sig: string]: string[] } = {
   ],
   "5:0:0:5:0:attack:XUH2O+attack:XUH2O+attack:XUH2O+attack:XUH2O+attack:XUH2O": [
     "rcv4-m3_8",
+    "single-boosted-counter",
     "rcv4-m3_8t",
     "rcv4-m3_10t",
     "rcv4-m2_12",
-    "single-boosted-counter",
     "rcv4-m1_16",
     "rcv4-mu_22"
   ],

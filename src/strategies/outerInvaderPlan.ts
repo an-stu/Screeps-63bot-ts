@@ -632,8 +632,9 @@ function oipTwoCandidate(profiles: any, capacity: any): any {
 
 /**
  * 通用「单只强化 Invader」近战反制：不枚举 boost 类型，按 profile 的实际
- * 攻/远/奶/血 + TOUGH 减伤算最小可胜体型（ATTACK 至少 10）。算不出稳定胜算
- * 就返回 null，让上层保持撤退，而不是送一只必死的爬。
+ * 攻/远/奶/血 + TOUGH 减伤算最小可胜体型（用户 2026-12-28：尽可能减少体型和强化，
+ * 无强化能打过就不强化）。部件数最少优先、其次造价最低；真实胜负由
+ * scripts/sim-defenser-body-order.cjs 多环境模拟复核，未过验证的不进已验证表。
  */
 function oipBoostedSingleCandidate(profile: any): any {
     if (!profile || !profile.boosts.length || profile.hp <= 0 || profile.hp > 1000) return null;
@@ -647,9 +648,8 @@ function oipBoostedSingleCandidate(profile: any): any {
         if (data && oipFinite(data.damage) && data.damage > 0) armor = Math.min(armor, data.damage);
     }
     let best: any = null;
-    // 攻击从 10 起：低于 10 打 1,000 血 + 治疗目标太慢，容易被磨死
-    for (let attack = 10; attack <= 24; attack++) {
-        for (let heal = 1; heal <= Math.min(15, 25 - attack); heal++) {
+    for (let attack = 4; attack <= 24; attack++) {
+        for (let heal = 0; heal <= Math.min(15, 25 - attack); heal++) {
             // 平地每个非 MOVE 部件 2 疲劳、1 个 MOVE 清 2，所以公路 2:1 不够，取 MOVE ≥ 非 MOVE。
             for (let move = attack + heal; move <= 25; move++) {
                 const parts = attack + heal + move;
@@ -658,15 +658,16 @@ function oipBoostedSingleCandidate(profile: any): any {
                 const rounds = Math.ceil(profile.hp / dps);
                 if (!oipFinite(rounds) || rounds < 1 || rounds > 60) continue;
                 const damageTaken = Math.max(0, incoming - heal * 12) * rounds;
-                const hp = (attack + heal + move) * 100;
-                // 留至少 100% + 500 的余量：模型不考虑走位/疲劳/对方 AI 变化
-                if (hp <= damageTaken * 2 + 500) continue;
+                const hp = parts * 100;
+                // 余量只做廉价预筛（15% + 100）；真实胜负由多环境模拟验证
+                if (hp <= damageTaken * 1.15 + 100) continue;
                 const cost = attack * 80 + heal * 250 + move * 50;
-                const key = [cost, parts, attack, heal, move];
-                if (!best || key[0] < best.key[0]
-                    || key[0] === best.key[0] && key[1] < best.key[1]) {
-                    best = { key, attack, heal, move };
-                }
+                const better = !best || parts < best.parts
+                    || (parts === best.parts && (cost < best.cost
+                        || (cost === best.cost && (attack < best.attack
+                            || (attack === best.attack && (heal < best.heal
+                                || (heal === best.heal && move < best.move)))))));
+                if (better) best = { parts, cost, attack, heal, move };
             }
         }
     }

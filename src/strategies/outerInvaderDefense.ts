@@ -18,7 +18,7 @@ const SCOUT_WAIT = 220;
 /** 出兵窗口的安全余量（tick），叠加在行军/作战耗时之后。 */
 const FIGHT_MARGIN = 35;
 /** body 策略版本串：参与选型 signature，改策略就换版本。 */
-const BODY_POLICY_VERSION = "size-order-v1";
+const BODY_POLICY_VERSION = "size-boost-v2";
 /** 一次「没接触到敌人就过期」的进攻只允许重试一次。 */
 const MAX_UNCONFIRMED_RETRIES = 1;
 /** 允许重试的结果集合（都属「没接战就结束」，不是打输了）。 */
@@ -532,11 +532,12 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
             seenKeys.add(c.key);
             pool.push(c);
         }
-        // 体型从小到大排：部件数升序 → 能量造价升序 → 同体型造价时无强化优先 → key 稳定序。
+        // 用户 2026-12-28：尽可能减少体型和强化 —— 部件数升序 → 同体型优先无强化/低档强化 → 造价 → key。
         // 先用 sim-defenser-body-order.cjs 验证过「套用 orderDefenseBody 后胜率达标」的候选，全部过小体型优先；
         // 若验证候选全被库存/窗口/次数闸门挡住，再退回完整池兜底（保证不躺平）。
         pool.sort((a: any, b: any) => a.bodies[0].length - b.bodies[0].length
-            || OuterInvaderPlan.cost(a.bodies[0]) - OuterInvaderPlan.cost(b.bodies[0]) || boostTier(a) - boostTier(b)
+            || boostTier(a) - boostTier(b)
+            || OuterInvaderPlan.cost(a.bodies[0]) - OuterInvaderPlan.cost(b.bodies[0])
             || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
         let anyBoostSkipped = false;
         const tryPool = (list: any[]): any => {
@@ -663,9 +664,36 @@ const healParts = (creep: any): number => creep.getActiveBodyparts(HEAL);
 /** 是否同房。 */
 const sameRoom = (a: any, b: any): boolean => a.room.name === b.room.name;
 
-/** 朝目标房中心（25,25）行军，20 格内停。 */
+/**
+ * 朝目标房行军：相邻房先用 borderEntryCandidates 选定的出口格一步跨房（避免跨房 range 目标在
+ * 拥堵/缓存路径下原地站死），其余退回目标房中心（25,25）20 格内停。
+ */
 function moveRoom(creep: any, room: any): any {
+    if (creep.room && creep.room.name !== room) {
+        const route = safeEntryPos(creep, room);
+        if (route) {
+            if (creep.pos.roomName === route.exit.roomName && creep.pos.x === route.exit.x && creep.pos.y === route.exit.y) {
+                return creep.move(route.dir);
+            }
+            const code = creep.moveTo(route.exit, { range: 0, maxRooms: 1, reusePath: 4 });
+            if (code !== ERR_NO_PATH) return code;
+        }
+    }
     return creep.moveTo(new RoomPosition(25, 25, room), { range: 20, reusePath: 10 });
+}
+
+/** 沿外矿缓存道路行军到矿房（方向 -1）；拿不到路线/接口时返回 false 交由 moveRoom 兜底。 */
+function marchToRoom(creep: any, task: any): boolean {
+    if (!task || !task.roomName || !creep.room || creep.room.name === task.roomName) return false;
+    const pro: any = (globalThis as any).StationSources;
+    if (!pro || typeof pro.moveOuterCarrierOnRoad !== "function") return false;
+    const rm: any = Memory.rooms[task.roomName];
+    const stations: any = rm && rm[pro.stationName || "stationSources"];
+    const data: any = stations && (stations[task.id]
+        || Object.values(stations).find((e: any) => e && e.id && e.roadPathStr));
+    if (!data) return false;
+    const ret: any = pro.moveOuterCarrierOnRoad(creep, task, data, -1);
+    return ret !== false && ret !== ERR_NO_PATH && ret !== ERR_NO_BODYPART;
 }
 
 function borderEntryCandidates(fromRoom: any, targetRoom: any): any {
@@ -734,14 +762,15 @@ function safeEntryPos(creep: any, targetRoom: any): any {
 }
 
 function isBoostedDefender(creep: any): boolean {
+    const req = creep && creep.memory && creep.memory.requiredBoostRes;
     return !!(creep && (creep.memory?.directRecycle
-        || creep.memory?.requiredBoostRes
+        || (req && Object.keys(req).length > 0)
         || (Array.isArray(creep.body) && creep.body.some((p: any) => p && p.boost))));
 }
 
 function hasRequiredBoosts(creep: any): boolean {
     const req = creep && creep.memory && creep.memory.requiredBoostRes;
-    if (!req) return true;
+    if (!req || !Object.keys(req).length) return true;
     for (const compound in req) {
         const need = Math.floor((req[compound] || 0) / 30);
         const have = (creep.body || []).filter((p: any) => p && p.hits > 0 && p.boost === compound).length;
@@ -1471,24 +1500,32 @@ function approach(creep: any, task: any, mates: any, plan?: any): any {
         if (plan?.kind === "ranged" && plan.allowContact === false) {
             const route = safeEntryPos(creep, task.roomName);
             if (route) {
-                if (creep.pos.x === route.exit.x && creep.pos.y === route.exit.y) {
+                if (creep.pos.x === route.exit.x && creep.pos.y === route.exit.y
+                    && creep.pos.roomName === route.exit.roomName) {
                     creep.move(route.dir);
                     return;
                 }
                 if (creep.moveTo(route.exit, { range: 0, maxRooms: 1, reusePath: 4 }) !== -2) return;
             }
         }
+        if (marchToRoom(creep, task)) return;
         return moveRoom(creep, task.roomName);
     }
     const [front, rear] = mates;
     if (!sameRoom(front, rear)) {
-        if (creep === rear) return moveRoom(rear, front.room.name);
+        if (creep === rear) {
+            if (front.room.name === task.roomName && marchToRoom(rear, task)) return;
+            return moveRoom(rear, front.room.name);
+        }
         if (creep.pos.x === 0 || creep.pos.x === 49 || creep.pos.y === 0 || creep.pos.y === 49)
             return creep.moveTo(new RoomPosition(Math.max(1, Math.min(48, creep.pos.x)),
                 Math.max(1, Math.min(48, creep.pos.y)), creep.room.name), { range: 0, maxRooms: 1 });
         return;
     }
-    if (creep === front && range(front.pos, rear.pos) === 1) return moveRoom(front, task.roomName);
+    if (creep === front && range(front.pos, rear.pos) === 1) {
+        if (marchToRoom(front, task)) return;
+        return moveRoom(front, task.roomName);
+    }
     if (creep === rear) return rear.moveTo(front, { range: front.fatigue ? 1 : 0, reusePath: 3 });
 }
 

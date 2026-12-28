@@ -225,5 +225,49 @@ test("4. legacyFallback 兜底路径孵出乱序 legacy body 也遵守 MOVE 最�
     }
 });
 
+test("5. 跨房行军回归：防守爬走外矿道路 moveOuterCarrierOnRoad(-1)，道路不可用时退回 moveRoom", () => {
+    s.Game.time = 713000;
+    const target = "E42S29_march", homeName = "E41S29";
+    const invBody = [["tough", "GO"], ["tough", "GO"], ["move", null], ["move", null], ["move", null],
+        ["move", null], ["ranged_attack", "KO"], ["work", "ZH"], ["attack", "UH"], ["move", null]];
+    const w = makeWorld([invBody], target, homeName);
+    const prof = P.profile(w.invaderCreeps[0]);
+    const mem = s.Memory.rooms[target] || (s.Memory.rooms[target] = {});
+    mem.stationSources = { src1: { id: "src1", roomName: target, roadPathStr: "E42S29,E41S29;05" } };
+    mem.outerInvaderIntel = { at: s.Game.time, signature: "sig", units: [prof], mixed: false, unknown: false, until: s.Game.time + 1000 };
+    const task = { taskName: "outerDefense", roomName: target, id: "src1", outerInvaderOrder: { id: "op1", home: homeName, slot: 0, size: 1 } };
+    mem.outerInvaderOperation = {
+        id: "op1", roster: [w.invaderCreeps[0].id], until: s.Game.time + 1000, names: ["def_march"], attempt: 1,
+        choice: { plan: { key: "single-boosted-counter", kind: "melee", bodies: [[...Array(6).fill("move"), ...Array(5).fill("attack")]], rounds: 20, allowContact: true, verifiedCounter: true }, rated: [prof], evaluatedAt: s.Game.time, travel: 10 },
+    };
+    let marchCalls = [], moveToCalls = [];
+    const origMarch = s.StationSources.moveOuterCarrierOnRoad;
+    const creep = {
+        name: "def_march", my: true, spawning: false, hits: 1100, hitsMax: 1100,
+        memory: { role: "outerHarvestDefenser", roomName: homeName, tasks: [task], ticksToLive: 1000 },
+        room: { name: homeName },
+        pos: new s.RoomPosition(47, 20, homeName),
+        body: Array.from({ length: 11 }, (_, i) => ({ type: i < 6 ? "move" : "attack", hits: 100 })),
+        get ticksToLive() { return 1000; },
+        getActiveBodyparts(t) { return this.body.filter((p) => p.type === t && p.hits > 0).length; },
+        moveTo(...a) { moveToCalls.push(a); return 0; },
+        move() { return 0; },
+    };
+    (s.Game.creeps ||= {})[creep.name] = creep;
+    (s.Memory.creeps ||= {})[creep.name] = creep.memory;
+    try {
+        s.StationSources.moveOuterCarrierOnRoad = (c, t, data, dir) => { marchCalls.push([t.id, data.id, dir]); return true; };
+        D.run(creep, task);
+        assert.equal(marchCalls.length, 1, "march along outer road invoked");
+        assert.deepEqual(marchCalls[0], ["src1", "src1", -1], "road march direction -1 toward mine");
+        assert.equal(moveToCalls.length, 0, "plain cross-room moveTo not used when road march handles");
+        s.StationSources.moveOuterCarrierOnRoad = () => false;
+        D.run(creep, task);
+        assert.ok(moveToCalls.length >= 1, "falls back to moveRoom when road march unavailable");
+    } finally {
+        s.StationSources.moveOuterCarrierOnRoad = origMarch;
+    }
+});
+
 console.log(`test-defenser-body-order: ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

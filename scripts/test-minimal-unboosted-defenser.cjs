@@ -54,7 +54,7 @@ function makeWorld(invaderBodySpecs, targetName, homeName) {
         id: "inv_" + targetName + "_" + (nextId++) + "_" + i,
         name: "invader_" + targetName + "_" + nextId + "_" + i,
         owner: { username: "Invader" },
-        body: parts.map((t) => ({ type: t, hits: 100 })),
+        body: parts.map((t) => Array.isArray(t) ? { type: t[0], ...(t[1] ? { boost: t[1] } : {}), hits: 100 } : { type: t, hits: 100 }),
         ticksToLive: 1500,
         pos: { x: 20 + i, y: 20 },
     }));
@@ -177,6 +177,26 @@ test("4. 出兵失败后的重试/兜底始终有界，绝不无限刷防", () =
         mem = runOnce(target, w.home, w.roomObj, false);
     }
     assert.ok(allSpawned.length <= 6, "total spawned defensers bounded (no infinite respawn), got " + allSpawned.length);
+});
+
+test("5. E42S29 强化 hybrid（GO/KO/ZH/UH）：选最小无强化近战（≤12部件），绝不强化/不等boost", () => {
+    s.Game.time = 704000;
+    const target = "E42S29_min_t5", homeName = "E41S29";
+    const invBody = [["tough", "GO"], ["tough", "GO"], ["move", null], ["move", null], ["move", null],
+        ["move", null], ["ranged_attack", "KO"], ["work", "ZH"], ["attack", "UH"], ["move", null]];
+    const w = makeWorld([invBody], target, homeName);
+    s.StationLab.boostAble = () => true;
+    const mem = runOnce(target, w.home, w.roomObj, true);
+    const plan = mem.outerInvaderOperation.choice.plan;
+    assert.ok(plan, "boosted hybrid plan chosen");
+    assert.equal(plan.kind, "melee", "non-pure-RA boosted hybrid sends melee");
+    assert.equal(plan.bodies.length, 1, "single defenser body");
+    assert.ok(!plan.boostRes || !Object.keys(plan.boostRes).length, "unboosted plan for boosted invader (no boostRes)");
+    assert.ok(plan.bodies[0].length <= 12, "minimal body <=12 parts, got " + plan.bodies[0].length + " (" + plan.key + ")");
+    assert.ok(plan.bodies[0].filter((p) => p === "move").length >= plan.bodies[0].filter((p) => p !== "move").length, "plain speed");
+    assert.ok(allSpawned.length === 1 && !allSpawned[0].tasks.includes("boostCreepBodyPart"), "no boost task spawned");
+    assert.equal(s.Game.creeps[allSpawned[0].name].memory.requiredBoostRes, undefined, "requiredBoostRes unset");
+    assert.deepEqual(Array.from(allSpawned[0].body), Array.from(plan.bodies[0]), "spawned body equals plan body");
 });
 
 console.log(`test-minimal-unboosted-defenser: ${passed} passed, ${failed} failed`);
