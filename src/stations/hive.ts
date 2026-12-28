@@ -30,45 +30,61 @@ Creep.prototype.registerStationHiveCarryInRoom = function (this: any): void {
  * storage 里几十万能量出不了门。有 storage 就先装货再回来继续分发。
  */
 Creep.prototype.fillHive = function (this: any): void {
-    if (this.store[RESOURCE_ENERGY] === 0) {
-        // 有 storage 就先装货再回来继续分发；storage 真没能量才放弃。
-        if (!this.room.storage || this.room.storage.store[RESOURCE_ENERGY] === 0) {
-            return this.popTask();
-        }
-        // 零 CARRY 容量的爬（纯 MOVE 侦察爬 / 纯 WORK 爬）搬不了能量：给它加
-        // carryRes 会在那边被 storeFull()（0 容量恒真）立刻弹回来，两边互相
-        // execLastTask 直到 RangeError: Maximum call stack size exceeded
-        // （实测线上 37 次、CPU 均 32.96、桶从 3280 掉到 73）。直接放弃这条链。
-        if (this.store.getCapacity(RESOURCE_ENERGY) === 0) return this.popTask();
-        this.addTask(UtilsTask.task(this.room.storage, "carryRes", undefined, { resType: RESOURCE_ENERGY }));
-        return this.execLastTask();
-    }
-    const room = Game.rooms[this.memory.roomName];
+    const room = this.room || Game.rooms[this.memory.roomName];
     if (!room || this.pos.roomName !== room.name) return this.popTask();
     room.hiveEnergySendingUsed = room.hiveEnergySendingUsed || {};
-    // 房间缓存只放缺能建筑；一次循环过滤预约并比较同房 Chebyshev 距离，
-    // 保持原有的距离和同距顺序，实际移动仍交给 fillRes。
-    if (!room._hiveTargetsCache) {
-        room._hiveTargetsCache = (room.spawn as any[]).concat(room.extension as any[]).filter((e: any) => e.store.getFreeCapacity(RESOURCE_ENERGY) > 0);
-    }
-    const { x, y } = this.pos;
-    let target: any;
-    let closestRange = Infinity;
-    for (const candidate of room._hiveTargetsCache) {
-        if (room.hiveEnergySendingUsed[candidate.id]) continue;
-        const pos = candidate.pos;
-        const range = Math.max(Math.abs(pos.x - x), Math.abs(pos.y - y));
-        if (range < closestRange) {
-            target = candidate;
-            closestRange = range;
+    if (this.store.getCapacity(RESOURCE_ENERGY) === 0) return this.popTask();
+
+    // 单帧迭代状态机：本帧内直接完成 storage 取能与邻近 spawn/extension 分发，
+    // 不再 push fillRes/carryRes 后递归 execLastTask（每填 1 个 ext 深度 +2，填约 4 个
+    // 就会撞 TASK_EXEC_MAX_DEPTH=10 被守卫连弹任务甚至清空 memory.tasks，导致 hive 永远填不满）。
+    for (let step = 0; step < 80; step++) {
+        if (this.store[RESOURCE_ENERGY] > 0) {
+            const { x, y } = this.pos;
+            let target: any;
+            let closestRange = Infinity;
+            for (const candidate of (room.spawn || []).concat(room.extension || [])) {
+                if (!candidate || !candidate.store || room.hiveEnergySendingUsed[candidate.id]) continue;
+                if ((candidate.store.getFreeCapacity(RESOURCE_ENERGY) || 0) <= 0) continue;
+                const range = Math.max(Math.abs(candidate.pos.x - x), Math.abs(candidate.pos.y - y));
+                if (range < closestRange) { target = candidate; closestRange = range; }
+            }
+            if (!target) return this.popTask();
+            if (!this.pos.isNearTo(target)) {
+                room.hiveEnergySendingUsed[target.id] = true;
+                this.moveTo(target, { reusePath: 20 });
+                return; // fillHive 留在栈顶，下 tick 继续分发
+            }
+            const free = target.store.getFreeCapacity(RESOURCE_ENERGY) || 0;
+            if (free <= 0) { room.hiveEnergySendingUsed[target.id] = true; continue; }
+            const amt = Math.min(this.store[RESOURCE_ENERGY], free);
+            const code = this.transfer(target, RESOURCE_ENERGY, amt);
+            if (code === OK) {
+                this.store[RESOURCE_ENERGY] -= amt;
+                target.store[RESOURCE_ENERGY] = (target.store[RESOURCE_ENERGY] || 0) + amt;
+                continue;
+            }
+            if (code === ERR_NOT_IN_RANGE) { this.moveTo(target, { reusePath: 20 }); return; }
+            return this.popTask();
         }
-    }
-    if (target) {
-        room.hiveEnergySendingUsed[target.id] = true;
-        this.addTask(UtilsTask.task(target, "fillRes", undefined, { resType: RESOURCE_ENERGY }));
-        this.execLastTask();
-    } else {
-        this.popTask();
+
+        // 空手：直接从 storage 取能（storage 无货时退 terminal），不叠 carryRes 任务层
+        let storage = this.room.storage || room.storage;
+        if (!storage || (storage.store[RESOURCE_ENERGY] || 0) <= 0) {
+            const term = this.room.terminal || room.terminal;
+            storage = term && (term.store[RESOURCE_ENERGY] || 0) > 0 ? term : undefined;
+        }
+        if (!storage) return this.popTask();
+        if (!this.pos.isNearTo(storage)) {
+            this.moveTo(storage, { reusePath: 20 });
+            return; // fillHive 留在栈顶，下 tick 取货
+        }
+        const amt = Math.min(this.store.getFreeCapacity(RESOURCE_ENERGY), storage.store[RESOURCE_ENERGY]);
+        if (amt <= 0) return this.popTask();
+        const code = this.withdraw(storage, RESOURCE_ENERGY, amt);
+        if (code !== OK) return;
+        this.store[RESOURCE_ENERGY] = (this.store[RESOURCE_ENERGY] || 0) + amt;
+        storage.store[RESOURCE_ENERGY] -= amt;
     }
 };
 

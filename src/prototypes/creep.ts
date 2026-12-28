@@ -476,7 +476,12 @@ Creep.prototype.goToNearPop = function (this: any): void {
     const obj = this.memory.tasks.last();
     const position = new RoomPosition(obj.x, obj.y, obj.roomName);
     if (this.pos.isNearTo(position)) {
-        this.memory.dontPullMe = true;
+        if (this.powers || typeof this.usePower === "function") {
+            // PowerCreep 空任务停在 storage 旁路格会挡住 carrier 取能，不锁 dontPullMe 让别人推得动。
+            if (this.memory.dontPullMe) this.memory.dontPullMe = false;
+        } else {
+            this.memory.dontPullMe = true;
+        }
         this.popTask();
         this.execLastTask();
     }

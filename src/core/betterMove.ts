@@ -588,9 +588,17 @@ function lockedCivilian(creep: any): any {
  * @param {boolean} ignoreCreeps
  */
 /** 本 tick 无法通过 trySwap 推让路的己方爬（疲劳 / 无 MOVE / 孵化中 / 不可推标记 / 安全区限制）。 */
+function isPowerCreepLike(c: any): boolean {
+    return !!c && typeof c.usePower === "function";
+}
+
 function unpushableForSwap(c: any): boolean {
-    if (!c || !c.my || c._nukeEvacHandled === Game.time || c.memory.dontPullMe || lockedCivilian(c)) return true;
-    return !Array.isArray(c.body) || !!c.spawning || !hasActiveBodypart(c.body, MOVE) || c.fatigue > 0;
+    if (!c || !c.my || c._nukeEvacHandled === Game.time || c.spawning) return true;
+    // PowerCreep 没有 body 部件但原生可移动：不能被 body 的 MOVE 检查判成推不动；
+    // 同时忽略 goToNearPop 历史写下的 dontPullMe（见 prototypes/creep.ts）。
+    if (isPowerCreepLike(c)) return false;
+    if (c.memory.dontPullMe || lockedCivilian(c)) return true;
+    return !Array.isArray(c.body) || !hasActiveBodypart(c.body, MOVE) || c.fatigue > 0;
 }
 
 function trySwap(creep: any, pos: any, bypassHostileCreeps: any, ignoreCreeps: any): number {     // ERR_NOT_FOUND 开销 0.00063，否则 0.0066
@@ -604,7 +612,7 @@ function trySwap(creep: any, pos: any, bypassHostileCreeps: any, ignoreCreeps: a
             if (c.my) {
                 // originMove 绕过了 Creep 的公共占位检查；不能把有任务的平民先推走。
                 // 本 tick 已被核弹撤离接管的单位也不许被推（v0.78.580）。
-                if (c._nukeEvacHandled === Game.time || c.memory.dontPullMe || lockedCivilian(c)) {
+                if (c._nukeEvacHandled === Game.time || (!isPowerCreepLike(c) && (c.memory.dontPullMe || lockedCivilian(c)))) {
                     return ERR_INVALID_TARGET;
                 }
                 if (pushedMoveCache[c.name] === Game.time) {
@@ -617,7 +625,9 @@ function trySwap(creep: any, pos: any, bypassHostileCreeps: any, ignoreCreeps: a
                     if (unpushableForSwap(c)) {
                         return ERR_INVALID_TARGET;
                     }
-                    const pc = originMove.call(c, getDirection(pos, creep.pos));
+                    const pc = isPowerCreepLike(c) && typeof c.move === "function"
+                        ? c.move(getDirection(pos, creep.pos))
+                        : originMove.call(c, getDirection(pos, creep.pos));
                     if (pc === ERR_NO_BODYPART && creep.pull) {
                         creep.pull(c);
                         originMove.call(c, creep);
@@ -1617,6 +1627,13 @@ const betterMoveApi: any = {
             return OK;
         }
         return ERR_INVALID_ARGS;
+    },
+    /** 对拍/单测诊断：push-guard 推让可行性判定与单次对穿尝试。 */
+    unpushableForSwap(c: any): boolean {
+        return unpushableForSwap(c);
+    },
+    trySwap(creep: any, pos: any, bypassHostileCreeps: any, ignoreCreeps: any): number {
+        return trySwap(creep, pos, bypassHostileCreeps, ignoreCreeps);
     },
     /** 原生引擎 move（绕过 push-guard 包装），供 hatch 腾位救援在任务执行后强制覆盖移动意图。 */
     moveNative(creep: any, dir: any) {

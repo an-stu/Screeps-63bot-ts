@@ -49,6 +49,9 @@ const pro: any = {
      */
     hiveFillByCarriers(room: any): boolean {
         if (!room || room.level < 6) return false;
+        const cap = room.energyCapacityAvailable || 0;
+        // hive 被抽到极低能量时允许 worker 一起补 hive，别把车少时的唯一运力排除掉
+        if (StationHive.HiveNeedToFill(room) && cap > 0 && room.getEnergyAvailable() < cap * 0.25) return false;
         return room.creeps("carrier", false).length >= 2;
     },
 
@@ -910,34 +913,53 @@ const pro: any = {
                 if (hiveDeficit > cap * 0.3 && busyCnt >= carrierCnt - 1) carrierTarget += 2;
             }
         }
+        // 预算内小车体型（CARRY:MOVE=1:1，成本 100×组数）：满配 carrier 超过当前 energyAvailable 时用它取能点火。
+        const smallCarrierBody = (budget: number): any[] => {
+            const pairs = Math.min(20, Math.floor(budget / 100));
+            if (pairs < 1) return [];
+            const carries: any[] = Array.from({ length: pairs }, () => CARRY);
+            return carries.concat(Array.from({ length: pairs }, () => MOVE));
+        };
+        const terminalEnergy = room.terminal ? (room.terminal.store[RESOURCE_ENERGY] || 0) : 0;
+        const storageUsable = room.storage ? Math.max(0, (room.storage.store[RESOURCE_ENERGY] || 0) - 2000) : 0;
+        const containerEnergy = (room.container || []).reduce((a: number, c: any) => a + (c.store[RESOURCE_ENERGY] || 0), 0);
+        const linkEnergy = (room.link || []).reduce((a: number, l: any) => a + (l.store[RESOURCE_ENERGY] || 0), 0);
+        const haulableEnergy = terminalEnergy + storageUsable + containerEnergy + linkEnergy;
+
         // 极端自救：只有 worker 与 carrier 同时为零才立即评估。有存量能量 → 当前预算内
-        // 最大的 carrier；没有存量 → 当前预算内最大的 worker（去挖矿）。
+        // 能孵得起的小 carrier；没有存量 → 当前预算内最大的 worker（去挖矿）。
         if (workerCnt === 0 && carrierCnt === 0
             && StationHive.HiveNeedToFill(room)
-            && room.energyAvailable >= 200) {
-            // 可用存量 = terminal 全部 + storage 超过 2000 的部分 + container/link。
-            // storage 只有几百能量时 carrier 取不出来，应改生 worker 挖矿。
-            const terminalEnergy = room.terminal ? (room.terminal.store[RESOURCE_ENERGY] || 0) : 0;
-            const storageUsable = room.storage ? Math.max(0, (room.storage.store[RESOURCE_ENERGY] || 0) - 2000) : 0;
-            const containerEnergy = room.container.reduce((a: number, c: any) => a + (c.store[RESOURCE_ENERGY] || 0), 0);
-            const linkEnergy = room.link.reduce((a: number, l: any) => a + (l.store[RESOURCE_ENERGY] || 0), 0);
-            const haulableEnergy = terminalEnergy + storageUsable + containerEnergy + linkEnergy;
+            && room.energyAvailable >= 100) {
+            const budget = Math.min(pro.spawnTickBudget(room), room.energyAvailable);
             const noEnergyProducer = room.creeps("harvestEnergyKeeper", false).length === 0;
-            if (haulableEnergy > 0) {
-                spawnCarrierNow(StationCarry.getCarrierBodyConfig(room));
+            if (haulableEnergy > 0 && budget >= 100) {
+                spawnCarrierNow(smallCarrierBody(budget));
             } else if (noEnergyProducer && room.energyAvailable >= 200) {
                 const workerBody = StationWork.getMiddleLevelWorkerBodyConfig(room);
                 const harData = _.values(room.memory[StationSources.stationName] || {}).find((d: any) => d && d.id);
                 const bootTasks = harData ? StationSources.generatorReleaseAbleHarTask(harData) : [];
                 if (Utils.getBodyEnergyNeed(workerBody) <= pro.spawnTickBudget(room)) {
                     room.spawnFailure = false;
-                    // 同 spawnCarrierNow：只解粘滞标记，不动孵化预算缓存。
                     StationHive.trySpawn(room, room.name, workerBody, "worker", bootTasks);
                 }
             }
             if (room.memory.carryBusy.length > 130) room.memory.carryBusy = room.memory.carryBusy.slice(-100)
             room.memory.carryBusy.push(0)
             return;
+        }
+        // 低 hive 低能量补小车：carrier 还没死绝（1~2 只且常将老死）但 energyAvailable 不够满配车预算时，
+        // 按现有可用能量补能取货的小车，把 storage/terminal 的能量搬回 spawn/extension，避免全房死在 500 能量。
+        const carrierBodyMinEnergyEarly = Math.min(2500, (room.energyCapacityAvailable || 0) * 0.6);
+        if (StationHive.HiveNeedToFill(room) && haulableEnergy > 0
+            && room.energyAvailable >= 200 && room.energyAvailable < carrierBodyMinEnergyEarly
+            && carrierCnt < 2 && (global.taskDispatchThrottle === false || (Game.time + room.hashCode()) % 10 === 0)) {
+            const budget = Math.min(pro.spawnTickBudget(room), room.energyAvailable);
+            const body = smallCarrierBody(budget);
+            if (body.length && Utils.getBodyEnergyNeed(body) <= pro.spawnTickBudget(room)) {
+                spawnCarrierNow(body);
+                return;
+            }
         }
         // 「够满配 carrier」的门槛按本房容量折算，不能写死 2,500 —— 那是 RCL8（12,900）的
         // 量级，对 cap ≤ 2,500 的 RCL5/6 房永不可达（2026-11-01 W26N58：目标 4 只、在职 2 只，
