@@ -105,7 +105,7 @@ declare var BALANCE_POWER_FACTORY_MAP: { [level: number]: { [res: string]: numbe
 declare var BASE_DEPOSITS: string[];
 declare var LEVEL0_DEPOSITS: string[];
 declare var ROLE_PRIORITY: { [role: string]: number };
-declare var ROLE_PRIORITY_ALLOWED: (role: string) => boolean;
+declare var ROLE_PRIORITY_ALLOWED: (role: string, creep?: Creep) => boolean;
 declare var SPECIAL_ROOM: Set<string>;
 declare var RES_PRIORITY_LIST: string[];
 declare var RES_PRIORITY_MAP: { [resource: string]: number };

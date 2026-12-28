@@ -211,6 +211,30 @@ function loadShard(name) {
     assert.equal(s3.MIN_CPU, true, "shard3 keeps MIN_CPU CPU-saving rule");
 }
 
+// RCL8 renewal was dispatched but then frozen for hundreds of ticks at
+// the boost lab (E59S38) and on top of a full container (W33N53).
+{
+    const s = loadShard("shard3");
+    s.Game.cpu.bucket = 975;
+    const controller = {my:true, level:8, ticksToDowngrade:71546};
+    s.Game.rooms.W33N53 = {controller};
+    const creep = {memory:{roomName:"W33N53", tasks:[{taskName:"boostCreepBodyPart"}]}};
+    assert.equal(s.ROLE_PRIORITY_ALLOWED("upgrader", creep), true);
+    creep.memory.tasks[0].taskName = "upgradeKeeper";
+    controller.ticksToDowngrade = 80001;
+    assert.equal(s.ROLE_PRIORITY_ALLOWED("upgrader", creep), true);
+    assert.equal(s.ROLE_PRIORITY_ALLOWED("worker", creep), false);
+    assert.equal(s.ROLE_PRIORITY_ALLOWED("upgrader"), false);
+    controller.my = false;
+    assert.equal(s.ROLE_PRIORITY_ALLOWED("upgrader", creep), false);
+    controller.my = true;
+    controller.level = 7;
+    assert.equal(s.ROLE_PRIORITY_ALLOWED("upgrader", creep), false);
+    controller.level = 8;
+    s.Game.cpu.bucket = 40;
+    assert.equal(s.ROLE_PRIORITY_ALLOWED("upgrader", creep), false);
+}
+
 // 7. shard2 execLocal: auto-watch E50S30 from SCOUT_WATCH_ROOMS -> auto flag + intel + haulers (boosted 1x or 33C17M squad).
 function runLocalConvoyScenario(boostOk) {
     const s2 = loadShard("shard2");

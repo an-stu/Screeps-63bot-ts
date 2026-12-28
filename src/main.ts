@@ -374,7 +374,7 @@ const pro: any = {
             if (e._nukeEvacHandled === Game.time) return false;
             const mission = runningResourceMission(e);
             if (mission) resumeResourceMission(e);
-            if (MIN_CPU && !ROLE_PRIORITY_ALLOWED(e.memory.role) && !mission) {
+            if (MIN_CPU && !ROLE_PRIORITY_ALLOWED(e.memory.role, e) && !mission) {
                 // Do not count repairs or retreat intents that the CPU filter would discard.
                 const siege = e.room?._siege;
                 if (!siege || (!siege.repairs?.jobs.has(e) && siege.safe(e.pos))) return false;

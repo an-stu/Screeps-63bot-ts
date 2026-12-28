@@ -38,7 +38,15 @@ global.ROLE_PRIORITY = {
  * 经济命脉）照常运行。旧实现用 `ROLE_PRIORITY[role] > 0` 判断，未列出的角色是
  * `undefined > 0 === false`，会被静默冻死且没有任何日志。
  */
-global.ROLE_PRIORITY_ALLOWED = (role: string): boolean => {
+global.ROLE_PRIORITY_ALLOWED = (role: string, creep?: Creep): boolean => {
+    // RCL8 upgraders are spawned below 80k downgrade ticks on shard3.
+    // Let the entire renewal task stack run, including boost, travel and
+    // withdrawal. Freezing again at 80k strands the creep on its work tile.
+    if (role === "upgrader" && Game.shard.name === "shard3" && Game.cpu.bucket > 40) {
+        const home = creep?.memory?.roomName;
+        const controller = home && Game.rooms[home]?.controller;
+        if (controller && controller.my && controller.level === 8) return true;
+    }
     const priority = (ROLE_PRIORITY as any)[role];
     return priority === undefined || priority > 0;
 };
