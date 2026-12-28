@@ -1,8 +1,9 @@
 // Sim-generated unboosted-first dictionary tests:
 // - OIP_SIM_DICT non-empty; every entry obeys pure-RA rule (pure RA -> ranged, else melee),
 //   order unboosted -> non-T3 boost -> T3 boost, bodies plainSpeed and fit RCL8 cap.
-// - dispatch reads dict for known sigs: picks first affordable unboosted entry immediately with
-//   NO boostCreepBodyPart task and works even when boost stock is completely unavailable.
+// - dispatch 按用户 2026-12-28 新规则「体型从小到大找、能打过里最小、一波小队对应一种体型（单只）」：
+//   选中的体型不超过最小无强化参照（字典无强化或 legacy 最小），boost 任务与 boostRes 严格一致，
+//   强化库存完全不可用时绝不选强化方案。
 const assert = require("node:assert/strict");
 const mock = require("./mock-sandbox.cjs");
 
@@ -71,21 +72,39 @@ for (const fx of fixtures) {
     const r1 = runOnce();
     assert.ok(r1.plan, "plan chosen from dict for " + fx.sig);
     assert.equal(r1.plan.kind, fx.ranged ? "ranged" : "melee", "kind rule at dispatch for fixture");
-    const expectedFirst = dict[fx.sig].find(it => {
-        const br = it.b && Object.keys(it.b).length ? it.b : null;
-        return P.cost(it.body) <= 12900 && (!br || !boostStockEmpty);
-    });
-    if (expectedFirst && !expectedFirst.b) {
-        assert.equal(r1.plan.key, expectedFirst.k, "unboosted first dict entry selected directly");
-        assert.ok(!r1.sp[0].tasks.some(t => t.taskName === "boostCreepBodyPart"), "no boost task spawned for unboosted dict entry");
-        assert.equal(r1.sp[0] && s.Game.creeps[r1.sp[0].name].memory.requiredBoostRes, undefined, "requiredBoostRes not set on unboosted spawn");
-        // Stock empty must not change unboosted choice.
-        boostStockEmpty = true;
-        s.Game.time += 5;
-        const r2 = runOnce();
-        assert.equal(r2.plan && r2.plan.key, expectedFirst.k, "unboosted dict choice unaffected by empty boost stock");
-        assert.ok(r2.sp[0] && !r2.sp[0].tasks.some(t => t.taskName === "boostCreepBodyPart"), "still zero boost tasks when stock empty");
+    assert.equal(r1.plan.bodies.length, 1, "one invader wave maps to ONE body type (single body), sig=" + fx.sig);
+    assert.ok(P.plainSpeed(r1.plan.bodies[0]), "chosen body has plain speed for " + fx.sig);
+    const profs = invaderCreeps.map(c => P.profile(c));
+    const refs = dict[fx.sig]
+        .filter(it => (!it.b || !Object.keys(it.b).length) && P.cost(it.body) <= 12900)
+        .map(it => it.body.length);
+    const lp = P.legacyChoose(profs, 12900);
+    if (lp && lp.bodies?.length === 1 && (!lp.boostRes || !Object.keys(lp.boostRes).length)) refs.push(lp.bodies[0].length);
+    const hasUnboostedLib = P.candidates(profs, 12900).some(c => !c.boostRes && c.kind === (fx.ranged ? "ranged" : "melee"));
+    const hasUnboostedOption = refs.length > 0 || hasUnboostedLib;
+    if (refs.length) {
+        const minRef = Math.min(...refs);
+        assert.ok(r1.plan.bodies[0].length <= minRef,
+            "chosen body <= smallest unboosted reference (" + r1.plan.bodies[0].length + " <= " + minRef + ") for " + fx.sig);
     }
+    const br1 = r1.plan.boostRes && Object.keys(r1.plan.boostRes).length ? r1.plan.boostRes : null;
+    if (br1) {
+        assert.ok(r1.sp[0] && r1.sp[0].tasks.some(t => t.taskName === "boostCreepBodyPart"), "boosted plan adds boostCreepBodyPart task");
+    } else if (r1.sp[0]) {
+        assert.ok(!r1.sp[0].tasks.some(t => t.taskName === "boostCreepBodyPart"), "unboosted plan carries no boost task");
+        assert.equal(s.Game.creeps[r1.sp[0].name].memory.requiredBoostRes, undefined, "requiredBoostRes not set on unboosted spawn");
+    }
+
+    // Stock completely empty: boosted plans are filtered by boostAble; if unboosted options exist they must be picked.
+    boostStockEmpty = true;
+    s.Game.time += 5;
+    const r2 = runOnce();
+    if (hasUnboostedOption) assert.ok(r2.plan, "unboosted plan chosen when boost stock empty for " + fx.sig);
+    if (r2.plan) {
+        assert.ok(!r2.plan.boostRes || !Object.keys(r2.plan.boostRes).length, "no boosted plan with empty boost stock for " + fx.sig);
+        assert.ok(!r2.sp[0] || !r2.sp[0].tasks.some(t => t.taskName === "boostCreepBodyPart"), "zero boost tasks when stock empty");
+    }
+    boostStockEmpty = false;
 }
 
 console.log("test-outer-sim-dict ok (dict sigs=" + sigKeys.length + ")");

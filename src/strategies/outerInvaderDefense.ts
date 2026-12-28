@@ -17,7 +17,7 @@ const SCOUT_WAIT = 220;
 /** 出兵窗口的安全余量（tick），叠加在行军/作战耗时之后。 */
 const FIGHT_MARGIN = 35;
 /** body 策略版本串：参与选型 signature，改策略就换版本。 */
-const BODY_POLICY_VERSION = "sim-dict-v2-98";
+const BODY_POLICY_VERSION = "size-first-v1";
 /** 一次「没接触到敌人就过期」的进攻只允许重试一次。 */
 const MAX_UNCONFIRMED_RETRIES = 1;
 /** 允许重试的结果集合（都属「没接战就结束」，不是打输了）。 */
@@ -480,25 +480,36 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
         };
         const libRaw = typeof OuterInvaderPlan.candidates === "function"
             ? OuterInvaderPlan.candidates(live, cap) : [];
-        const libSorted = libRaw.slice().sort((a: any, b: any) => boostTier(a) - boostTier(b));
-        // 字典命中时按字典实测顺序直接取（字典内已排好无强化→非T3→T3），其后补库内无强化/同向候选做有界后备。
         const dictRaw = OIP_SIM_DICT[groupKey(live)] || [];
         const dictPlans = dictRaw.map((d: any) => ({
             key: d.k, kind: d.kind, bodies: [d.body.slice()],
             boostRes: d.b && Object.keys(d.b).length ? { ...d.b } : undefined,
             rounds: d.r, verifiedCounter: true, allowContact: true,
         }));
+        // 用户 2026-12-28：「应该从小到大找啊，尽可能小能打过就行」，且「一一对应」指一波小队对应一种体型
+        // （除非配合编队否则只派一只，bodies 恒为单只）。解析最小体型也入池一起按部件数从小到大比。
+        const legacyPool: any[] = [];
+        if (typeof OuterInvaderPlan.legacyChoose === "function") {
+            const lp = OuterInvaderPlan.legacyChoose(live, cap);
+            if (lp && Array.isArray(lp.bodies) && lp.bodies.length === 1 && lp.bodies[0]?.length) {
+                legacyPool.push(lp);
+            }
+        }
         const seenKeys = new Set<string>();
         const pool: any[] = [];
-        for (const c of [...dictPlans, ...libSorted]) {
-            if (!c || c.bodies?.length !== 1 || seenKeys.has(c.key)) continue;
+        for (const c of [...dictPlans, ...libRaw, ...legacyPool]) {
+            if (!c || !Array.isArray(c.bodies) || c.bodies.length !== 1 || seenKeys.has(c.key)) continue;
             seenKeys.add(c.key);
             pool.push(c);
         }
+        // 体型从小到大排：部件数升序 → 能量造价升序 → 同体型造价时无强化优先 → key 稳定序；再顺序过「能打过」闸门。
+        pool.sort((a: any, b: any) => a.bodies[0].length - b.bodies[0].length
+            || OuterInvaderPlan.cost(a.bodies[0]) - OuterInvaderPlan.cost(b.bodies[0]) || boostTier(a) - boostTier(b)
+            || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
         let anyBoostSkipped = false;
         const tryPool = (list: any[]): any => {
             for (const cand of list) {
-                if (!cand || cand.bodies?.length !== 1) continue;
+                if (!cand || !Array.isArray(cand.bodies) || cand.bodies.length !== 1) continue;
                 if (cand.kind !== expectedKind) continue;
                 if (op.excludedBoostKeys && op.excludedBoostKeys[cand.key]
                     && Game.time - op.excludedBoostKeys[cand.key] < 120) continue;
