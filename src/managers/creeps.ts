@@ -111,6 +111,17 @@ const managerCreeps = {
         for (const pcName in Memory.powerCreeps) {
             if (!Game.powerCreeps[pcName]) delete Memory.powerCreeps[pcName];
         }
+        // 本地存活 PowerCreep 同样必须保证 memory.tasks 是数组：官方 PowerCreep.memory getter
+        // 在条目缺失时只创建 {}（不建 tasks），而 isFree/execLastTask/addTask 直接读写 tasks，
+        // 导致每 tick 抛 TypeError（shard2 实测 P0/P8/P12/P13/P14 共 5 只 PC 因此空 {} 卡死刷屏，
+        // 并让 %10 的 checkPowerCreepRoomPowered 在 init 内中断、跳过后续按房归组）。
+        // 必须在下方 checkPowerCreepRoomPowered 之前补齐；跨 shard PC 不建本地记忆。
+        for (const pc of powerCreeps) {
+            if (!pc || !pc.ticksToLive || LOCAL_SHARD_NAME !== ((pc as any).shard || LOCAL_SHARD_NAME)) continue;
+            const m = pc.memory;
+            if (!m) continue;
+            if (!Array.isArray(m.tasks)) m.tasks = [];
+        }
 
         // 电源开启与 GENERATE_OPS 都是分钟级状态，没必要每 tick 扫全部 PC。
         if (Game.time % 10 === 0) managerCreeps.checkPowerCreepRoomPowered();
