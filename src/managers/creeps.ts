@@ -115,12 +115,36 @@ const managerCreeps = {
         // 在条目缺失时只创建 {}（不建 tasks），而 isFree/execLastTask/addTask 直接读写 tasks，
         // 导致每 tick 抛 TypeError（shard2 实测 P0/P8/P12/P13/P14 共 5 只 PC 因此空 {} 卡死刷屏，
         // 并让 %10 的 checkPowerCreepRoomPowered 在 init 内中断、跳过后续按房归组）。
+        // 只补 tasks 后这些 PC 仍会因缺 memory.roomName/role 被 opfContext（要求 pc.mainRoom() 等于旗子房）
+        // 拒绝派活而继续挂机；缺失主房/角色时按同名标准 OPF_<名> 旗所在自有房恢复（与 spawnPowerCreep 一致）。
         // 必须在下方 checkPowerCreepRoomPowered 之前补齐；跨 shard PC 不建本地记忆。
+        let opfFlagByPc: { [name: string]: any } | null = null;
         for (const pc of powerCreeps) {
             if (!pc || !pc.ticksToLive || LOCAL_SHARD_NAME !== ((pc as any).shard || LOCAL_SHARD_NAME)) continue;
             const m = pc.memory;
             if (!m) continue;
             if (!Array.isArray(m.tasks)) m.tasks = [];
+            if (!m.roomName || !m.role) {
+                if (!opfFlagByPc) {
+                    opfFlagByPc = {};
+                    for (const fname in Game.flags) {
+                        const f: any = Game.flags[fname];
+                        if (!f || typeof f.getNameSplit !== "function") continue;
+                        const parts = f.getNameSplit();
+                        if (Array.isArray(parts) && parts[0] === "OPF" && parts[1]
+                            && (fname === "OPF" + parts[1] || fname === "OPF_" + parts[1])) {
+                            opfFlagByPc[parts[1]] = f;
+                        }
+                    }
+                }
+                const flag = opfFlagByPc[pc.name];
+                const flagRoomName = flag && flag.pos && flag.pos.roomName;
+                if (!m.roomName && flagRoomName) {
+                    const flagRoom = Game.rooms[flagRoomName];
+                    if (flagRoom && flagRoom.my) m.roomName = flagRoomName;
+                }
+                if (!m.role && m.roomName) m.role = "OPF";
+            }
         }
 
         // 电源开启与 GENERATE_OPS 都是分钟级状态，没必要每 tick 扫全部 PC。

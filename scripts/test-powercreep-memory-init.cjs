@@ -139,5 +139,60 @@ test('2. 多 tick 连续 init + 无 pc.shard 私服兼容 + tasks 非数组脏�
     assert.ok(Array.isArray(dirtyPc.memory.tasks) && dirtyPc.memory.custom === 3, 'tasks 脏值修复为 [] 且保留其它字段');
 });
 
+
+test('3. 端到端：缺失 roomName/role 的本地 PC 经 init 按 OPF 旗恢复后，真实 StrategyFactoryPowerCreep.execRoom 成功派上任务（非空泛）', () => {
+    delete s.Game._alivePowerCreeps; delete s.Game._coreObjects;
+    s.Memory.powerCreeps = {};
+    s.Game.powerCreeps = {};
+    s.Game.flags = {};
+    const roomName = 'E_HOME';
+    const roomObj = { name: roomName, my: true };
+    const ps = { structureType: s.STRUCTURE_POWER_SPAWN || 'powerSpawn', id: 'ps_home_1', room: roomObj, my: true, isActive: () => true };
+    roomObj.powerSpawn = ps;
+    const storage = { id: 'stor_home_1', pos: new s.RoomPosition(24, 15, roomName) };
+    roomObj.storage = storage;
+    s.Game.rooms[roomName] = roomObj;
+
+    const flag = new s.Flag();
+    flag.name = 'OPF_P77';
+    flag.pos = new s.RoomPosition(22, 16, roomName);
+    flag.room = roomObj;
+    flag.memory = {};
+    if (typeof flag.getNameSplit !== 'function') flag.getNameSplit = () => flag.name.split('_');
+    s.Game.flags[flag.name] = flag;
+
+    const pc = makePc('P77', LOCAL_SHARD, 2000, {}); // memory 只有 {}，之后 init 前模拟未补状态
+    pc.store = { [s.RESOURCE_OPS]: 500, getFreeCapacity: () => 100 };
+    pc.needGetOps = () => false;
+    pc.needGenerateOps = () => false;
+    pc.needOpStorage = () => storage; // 命中 execRoom 的 OpStorage 分支（走真实 addTask / UtilsTask.task）
+    pc.mainRoom = function () { return s.Game.rooms[this.memory.roomName]; };
+    pc.isFree = s.PowerCreep.prototype.isFree || function () { return !this.memory.tasks.length; };
+    if (typeof pc.isFree !== 'function' || pc.isFree.toString().indexOf('native') >= 0) {
+        pc.isFree = function () { return this.memory.tasks.length === 0; };
+    }
+    // 使用 bundle 内真实 PowerCreep.prototype.addTask（复制自 Creep.prototype）
+    assert.equal(typeof s.PowerCreep.prototype.addTask, 'function', 'addTask 原型方法存在');
+    if (pc.isFree.toString().indexOf('memory.tasks') < 0) pc.isFree = function () { return this.memory.tasks.length === 0; };
+
+    // 前置条件（非空泛）：修复前 init 状态下 execRoom 因 pc.mainRoom() 为 undefined 直接拒绝，不派任务
+    pc.memory = {}; // 清回空 {}（模拟 0.78.881 前未自愈状态）
+    s.StrategyFactoryPowerCreep.execRoom(flag);
+    assert.ok(!pc.memory.tasks || pc.memory.tasks.length === 0, '前置条件：无 roomName 时 execRoom 必须派不上任务（复现挂机根因）');
+
+    // 执行真实 ManagerCreeps.init 修复 memory，再跑真实 execRoom
+    delete s.Game._alivePowerCreeps; delete s.Game._coreObjects;
+    s.ManagerCreeps.init();
+    assert.equal(pc.memory.roomName, roomName, 'init 必须从 OPF 旗恢复 memory.roomName');
+    assert.equal(pc.memory.role, 'OPF', 'init 必须补 role=OPF');
+    assert.ok(Array.isArray(pc.memory.tasks), 'tasks 必须是数组');
+    assert.equal(pc.mainRoom().name, roomName, 'pc.mainRoom() 必须恢复指向主房');
+
+    s.StrategyFactoryPowerCreep.execRoom(flag);
+    assert.ok(Array.isArray(pc.memory.tasks) && pc.memory.tasks.length === 1, 'init 修复后 execRoom 必须成功派上 1 个任务');
+    assert.equal(pc.memory.tasks[0].taskName, 'OpStorage', '派发的任务应为 OpStorage');
+    assert.equal(pc.isFree(), false, '有任务后 isFree 必须为 false（正在干活而非挂机）');
+});
+
 console.log(`test-powercreep-memory-init: ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
