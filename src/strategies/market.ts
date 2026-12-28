@@ -97,6 +97,10 @@ function marketSlowPassTicks(): number {
  * 旧写法 `(Game.time + hash) % 80` 与「只在 time%10==0 执行」互斥，2026-11 实测 13 个自有房里
  * 只有 E55S39 命中，其余房间的买入/矿物卖出/商品 deal 全部静默失效。
  */
+function isGclRoom(room: any): boolean {
+    return !!(room && typeof room.flags === "function" && room.flags("GCLRoom")?.length);
+}
+
 function marketSlowPass(room: any, ticks?: number): boolean {
     const period = Math.max(1, Math.round((ticks || marketSlowPassTicks()) / 40));
     if (period <= 1) return true;
@@ -452,6 +456,7 @@ const pro: any = {
         let totalDeals = 0;
         let lastDealInfo: any = null;
         for (const resType of sellList) {
+            if (resType === RESOURCE_ENERGY && isGclRoom(room)) continue;
             const level = (COMMODITIES as any)[resType]?.level || 0;
             const minDeal = level >= 3 ? 1 : MARKET_MIN_COMMODITY_DEAL;
             let availLeft = room.terminal.store[resType] || 0;
@@ -2000,6 +2005,7 @@ const pro: any = {
     sell(roomName: any, price: any, resType: any, amount: any): any {
         const room: any = Game.rooms[roomName];
         if (!room || !room.terminal || !room.terminal.my) return undefined;
+        if (resType === RESOURCE_ENERGY && isGclRoom(room)) return undefined;
         if (!resType) {
             resType = Object.keys(room.terminal.store).filter((e: any) => e !== RESOURCE_ENERGY).maxBy((e: string) => room.storage.store[e]);
         }
@@ -2026,6 +2032,15 @@ const pro: any = {
      * 其他资源直接按历史均价挂。返回当前挂单价。
      */
     autoSell(resType: any, room: any): any {
+        // GCL 房永不卖能量：撤掉残留能量卖单并拒绝挂新单
+        if (resType === RESOURCE_ENERGY && isGclRoom(room)) {
+            for (const o of _.values(Game.market.orders) as any[]) {
+                if (o && o.type === ORDER_SELL && o.resourceType === RESOURCE_ENERGY && o.roomName === room.name) {
+                    Game.market.cancelOrder(o.id);
+                }
+            }
+            return undefined;
+        }
         // 能量：RCL<8 的房间（升级/恢复期）不自动卖能量，保证升级能源不流失
         if (resType === RESOURCE_ENERGY && room.level < 8) return undefined;
         // 获取该房间该资源类型的所有售卖订单
@@ -2524,6 +2539,7 @@ const pro: any = {
                 bestPrice = (maxOrder.price * sellAmount - transactionEnergy * energyPrice) / sellAmount;
                 if (bestPrice < maxPrice) continue;
 
+                if (resType === RESOURCE_ENERGY && isGclRoom(room)) return;
                 const code = Game.market.deal(maxOrder.id, sellAmount, room.name);
                 if (code === OK) {
                     if (Game.shard.name === "shard2" && Memory.commodityWatch?.[resType])

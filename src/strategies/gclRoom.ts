@@ -21,6 +21,10 @@ const TERMINAL_SEND_BUDGET = 7;
 const GCL_BOOST_RES = ["XGH2O", "GH2O", "GH"];
 /** terminalProcess 不该外送的资源（ops 外推回供能房会与 autoBuyRoomOps 形成「买→推回→再买」死循环）。 */
 const TERMINAL_AVOID_RES = new Set<string>(["XGH2O", "GH2O", "GH", "energy", RESOURCE_OPS]);
+
+function isGclRoom(room: any): boolean {
+    return !!(room && typeof room.flags === "function" && room.flags("GCLRoom")?.length);
+}
 /** RCL<6（或 terminal 未激活）时 GCLCarrier 从供能房背能的上限与供能房保护线。 */
 const GCL_MAX_CARRIERS = 4;
 const GCL_HOME_STORAGE_MIN = 30000;
@@ -505,37 +509,82 @@ const pro: any = {
         }
     },
 
-    /** 自动买能量补 GCL 房（30 tick 一次）：按 storage 余量动态抬价。 */
+    /**
+     * GCL 房只买不卖能量（15 tick 一次，RCL<6 的 GCL 房同样买）：
+     *  · 撤掉本房所有残留能量卖单（GCL 房永不卖能量）；
+     *  · 同房只留一张 ORDER_BUY energy 买单，按 storage 缺口挂 10 万~30 万大批单，
+     *    出价对齐外部最低卖价/最高买价与历史均价的有竞争力区间；
+     *  · 顺带 deal 吃进价格合理的便宜外部卖单加速成交（不为自己的买单付款）。
+     */
     autoBuyGCLEnergyBoost(flag: any): void {
         const room = flag.room;
-        if (!room || (flag.memory.lastVis || 0) > Game.time - 30) return;
-        if (!room.terminal || !room.storage || room.level < 6) return;
+        if (!room || !isGclRoom(room)) return;
+        if ((flag.memory.lastVis || 0) > Game.time - 15) return;
         flag.memory.lastVis = Game.time;
-        const avg = StrategyMarketPrice.getResTypeHistory(RESOURCE_ENERGY);
-        const myOrder: any = (_.values(Game.market.orders) as any[])
-            .filter((e: any) => e.remainingAmount && e.resourceType === "energy" && e.type === ORDER_BUY)
-            .find((e: any) => e.roomName === room.name);
-
-        if (!flag.memory.energyPrice) flag.memory.energyPrice = avg; // 初始化价格
-
-        const storage = room.storage;
-        let needAddPrice = ((storage.store.getFreeCapacity(RESOURCE_ENERGY) - 100000) / storage.store.getCapacity(RESOURCE_ENERGY));
-        if (needAddPrice > 0) needAddPrice = needAddPrice / 10;
-        if (!myOrder) {
-            if (storage.store.getFreeCapacity(RESOURCE_ENERGY) > 100000 && room.terminal.store.getFreeCapacity(RESOURCE_ENERGY) > 50000) {
-                Game.market.createOrder({
-                    type: ORDER_BUY,
-                    resourceType: RESOURCE_ENERGY,
-                    price: flag.memory.energyPrice * (needAddPrice > 0 ? 0.97 : 0.94),
-                    totalAmount: 50000,
-                    roomName: room.name,
-                });
+        const allOrders: any[] = _.values(Game.market.orders || {});
+        for (const o of allOrders) {
+            if (o && o.type === ORDER_SELL && o.resourceType === RESOURCE_ENERGY && o.roomName === room.name) {
+                Game.market.cancelOrder(o.id);
             }
-        } else if (needAddPrice > 0 && room.terminal.store.getFreeCapacity(RESOURCE_ENERGY) > 10000) {
-            // 空间越多给价越高，但不超过均价 2 倍
-            const newPrice = Math.min(myOrder.price * (1 + needAddPrice), avg * 2);
-            Game.market.changeOrderPrice(myOrder.id, newPrice);
-            flag.memory.energyPrice = newPrice;
+        }
+        if (!room.terminal || !room.storage || !room.terminal.my) return;
+
+        const avg = StrategyMarketPrice.getResTypeHistory(RESOURCE_ENERGY) || 1;
+        const storage = room.storage;
+        const storageFree = storage.store.getFreeCapacity(RESOURCE_ENERGY);
+        const termFree = room.terminal.store.getFreeCapacity(RESOURCE_ENERGY);
+        const myBuys = allOrders.filter((e: any) => e && e.remainingAmount > 0 && e.resourceType === RESOURCE_ENERGY
+            && e.type === ORDER_BUY && e.roomName === room.name);
+        for (let i = 1; i < myBuys.length; i++) Game.market.cancelOrder(myBuys[i].id);
+        const myOrder = myBuys[0];
+
+        const cacheList = (global as any).StrategyMarket?.getAllOrdersCacheList;
+        const rawSells = typeof cacheList === "function"
+            ? cacheList(RESOURCE_ENERGY, ORDER_SELL)
+            : Game.market.getAllOrders({ resourceType: RESOURCE_ENERGY, type: ORDER_SELL });
+        const rawBuys = typeof cacheList === "function"
+            ? cacheList(RESOURCE_ENERGY, ORDER_BUY)
+            : Game.market.getAllOrders({ resourceType: RESOURCE_ENERGY, type: ORDER_BUY });
+        const extSells = (rawSells || []).filter((o: any) => o && o.amount > 0 && o.price > 0
+            && !(Game.market.orders && Game.market.orders[o.id]) && !(o.roomName && Game.rooms?.[o.roomName]?.my))
+            .sort((a: any, b: any) => a.price - b.price);
+        let maxBuyPrice = 0;
+        for (const o of rawBuys || []) {
+            if (o && o.amount > 0 && o.price > maxBuyPrice
+                && !(Game.market.orders && Game.market.orders[o.id]) && !(o.roomName && Game.rooms?.[o.roomName]?.my)) maxBuyPrice = o.price;
+        }
+        const minSellPrice = extSells.length ? extSells[0].price : 0;
+        const priceCap = Math.max(avg * 2.5, 1);
+        const target = Math.max(avg * 1.15, maxBuyPrice > 0 ? maxBuyPrice * 1.03 : 0, minSellPrice > 0 ? minSellPrice * 1.01 : 0);
+        const price = Math.round(Math.min(priceCap, Math.max(target, avg * 1.05)) * 1000) / 1000;
+
+        if (storageFree > 50000 && termFree > 10000) {
+            const totalAmount = Math.max(100000, Math.min(300000, storageFree - 50000));
+            if (!myOrder) {
+                Game.market.createOrder({ type: ORDER_BUY, resourceType: RESOURCE_ENERGY, price, totalAmount, roomName: room.name });
+            } else if (Math.abs(myOrder.price - price) / Math.max(price, 0.001) > 0.02) {
+                Game.market.changeOrderPrice(myOrder.id, price);
+            }
+        }
+
+        if (room.terminal.cooldown || termFree < 1000) return;
+        let deals = 0;
+        for (const o of extSells) {
+            if (deals >= 2 || room.terminal.store.getFreeCapacity(RESOURCE_ENERGY) < 1000) break;
+            if (!(o.price <= Math.max(avg * 1.5, minSellPrice))) continue;
+            let amt = Math.min(o.amount, room.terminal.store.getFreeCapacity(RESOURCE_ENERGY), 50000);
+            let fee = Game.market.calcTransactionCost(amt, room.name, o.roomName) || 0;
+            const unitFeeRatio = fee / amt;
+            const termEnergy = () => room.terminal.store[RESOURCE_ENERGY] || 0;
+            while (amt >= 500 && fee > termEnergy() - 1000) {
+                amt = Math.floor(amt / 2);
+                if (amt < 500) break;
+                fee = Game.market.calcTransactionCost(amt, room.name, o.roomName) || 0;
+            }
+            if (amt < 500 || fee > termEnergy()) continue;
+            if (o.price + unitFeeRatio * avg > avg * 1.6) continue;
+            const code = Game.market.deal(o.id, amt, room.name);
+            if (code === OK) deals++;
         }
     },
 

@@ -17,6 +17,10 @@ const TERMINAL_EVAC_RAMPART_HITS = 5000000;
 const TERMINAL_EVAC_ENERGY_KEEP = 20000;
 
 /** T3 强化剂最值钱，其次 bar/商品，最后基础矿物。 */
+function isGclRoom(room: any): boolean {
+    return !!(room && typeof room.flags === "function" && room.flags("GCLRoom")?.length);
+}
+
 function evacRank(res: string): number {
     if (res === RESOURCE_POWER || res === RESOURCE_OPS) return 4;
     if (/^X[A-Z]*H2O$|^X[A-Z]*O2$/.test(res)) return 5;
@@ -594,6 +598,7 @@ const pro: any = {
      * 每 40 tick 每房检查一次（与 balance 的 10/20 tick 节拍错开）。
      */
     sellSurplusEnergy(room: any): number {
+        if (isGclRoom(room)) return 0;
         if ((Game.time + room.hashCode()) % 40 !== 0) return 0;
         if (room._energyTransferTick === Game.time) return 0;
         const surplus = pro.energySurplus(room);
