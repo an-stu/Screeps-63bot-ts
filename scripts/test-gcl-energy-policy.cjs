@@ -39,8 +39,9 @@ function addOrder(o) {
 
 const terminalStore = (energy, cap = 300000) => {
     const st = { energy };
-    st.getFreeCapacity = (r) => (r === s.RESOURCE_ENERGY || r === undefined ? cap - (st.energy || 0) : cap - (st[r] || 0));
-    st.getCapacity = () => cap;
+    // 模拟官服 terminal：带参数 'energy' 返回 undefined，无参才返回通用剩余空间
+    st.getFreeCapacity = (r) => (r !== undefined ? undefined : cap - (st.energy || 0));
+    st.getCapacity = (r) => (r !== undefined ? undefined : cap);
     return st;
 };
 const storageStore = (energy, cap = 1000000) => {

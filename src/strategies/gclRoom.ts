@@ -531,8 +531,15 @@ const pro: any = {
 
         const avg = StrategyMarketPrice.getResTypeHistory(RESOURCE_ENERGY) || 1;
         const storage = room.storage;
-        const storageFree = storage.store.getFreeCapacity(RESOURCE_ENERGY);
-        const termFree = room.terminal.store.getFreeCapacity(RESOURCE_ENERGY);
+        // terminal 上 getFreeCapacity('energy') 在官服会返回 undefined，必须无参调用取通用剩余空间
+        const freeCap = (st: any): number => {
+            const v = st.getFreeCapacity();
+            if (typeof v === "number" && Number.isFinite(v)) return v;
+            const cap = st.getCapacity();
+            return typeof cap === "number" ? Math.max(0, cap - (st.energy || 0)) : 0;
+        };
+        const storageFree = freeCap(storage.store);
+        const termFree = freeCap(room.terminal.store);
         const myBuys = allOrders.filter((e: any) => e && e.remainingAmount > 0 && e.resourceType === RESOURCE_ENERGY
             && e.type === ORDER_BUY && e.roomName === room.name);
         for (let i = 1; i < myBuys.length; i++) Game.market.cancelOrder(myBuys[i].id);
@@ -570,9 +577,10 @@ const pro: any = {
         if (room.terminal.cooldown || termFree < 1000) return;
         let deals = 0;
         for (const o of extSells) {
-            if (deals >= 2 || room.terminal.store.getFreeCapacity(RESOURCE_ENERGY) < 1000) break;
+            const curFree = freeCap(room.terminal.store);
+            if (deals >= 2 || curFree < 1000) break;
             if (!(o.price <= Math.max(avg * 1.5, minSellPrice))) continue;
-            let amt = Math.min(o.amount, room.terminal.store.getFreeCapacity(RESOURCE_ENERGY), 50000);
+            let amt = Math.min(o.amount, curFree, 50000);
             let fee = Game.market.calcTransactionCost(amt, room.name, o.roomName) || 0;
             const unitFeeRatio = fee / amt;
             const termEnergy = () => room.terminal.store[RESOURCE_ENERGY] || 0;
@@ -581,7 +589,7 @@ const pro: any = {
                 if (amt < 500) break;
                 fee = Game.market.calcTransactionCost(amt, room.name, o.roomName) || 0;
             }
-            if (amt < 500 || fee > termEnergy()) continue;
+            if (!Number.isFinite(amt) || amt < 500 || !Number.isFinite(fee) || fee > termEnergy()) continue;
             if (o.price + unitFeeRatio * avg > avg * 1.6) continue;
             const code = Game.market.deal(o.id, amt, room.name);
             if (code === OK) deals++;
