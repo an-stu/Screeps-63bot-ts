@@ -50,10 +50,15 @@ export const sourceMethods4: any = {
             const side = pro.outerRetreatMineSide(roomName, mineRoom);
             const edge = side ? pro.outerRetreatEdgeDistance(creep.pos, mineRoom) : -2;
             if (!side || edge < 0) {
-                // 已在主房：原地待命即可，绝不往矿房方向走（旧逻辑在主房也可能 direction=-1 把爬指回矿房门口）。
+                // 已在主房：不能原地冻结在核心道路上（2026-12-28 shard2 E58S26：
+                // E55S25/E56S25 被袭时 14 只外矿搬运车停在主房核心路网上堵死全房），
+                // 统一挪到主房非道路安全空位待命；绝不往矿房方向走。
                 const home = creep.mainRoom ? creep.mainRoom() : null;
                 const homeName = home?.name || creep.memory?.roomName;
-                if (!targetRoom && homeName && roomName === homeName) return;
+                if (homeName && roomName === homeName) {
+                    pro.outerRetreatParkInHome(creep, homeName, mineRoom);
+                    return;
+                }
                 // 与撤退矿房不相邻（如对角邻房）：direction 必须 +1 朝主房/回程方向撤，不能 -1 往被侵矿房挤；
                 // 缓存路走不通时再朝主房 storage 直接寻路兜底，杜绝停在 x/y 边境角落不动。
                 if (!targetRoom && raid?.npc && data && !creep.fatigue) {
@@ -166,6 +171,167 @@ export const sourceMethods4: any = {
             const step = PathFinder.search(creep.pos, {pos: hunter.pos, range: 8}, {flee: true, maxRooms: 1}).path[0];
             if (step) return pro.defenseStep(creep, new RoomPosition(step.x, step.y, creep.room.name), 0);
         }
+    },
+    /**
+     * 外矿被 NPC Invader 袭击时，仍留在主房里的非战斗爬离开道路/核心通道待命。
+     * 2026-12-28 shard2 E58S26：E55S25/E56S25 被袭期间 14 只外矿搬运车被原地
+     * 冻结在核心路网上，把 storage、孵化出口与窄廊全堵死。选位规则：1..48 非墙、
+     * 非建筑（只允许己方/公开 rampart，避开 road/container/工地）、避开 storage
+     * 4 格核心区与 spawn 2 格孵化区、矿/控/来源格及该矿缓存路线；避开其它爬的
+     * 当前位置与待命点。待命格缓存 60 tick，到位后原地待命。
+     */
+    outerRetreatParkInHome(creep: any, homeName: any, mineRoom: any) {
+        const room = creep && creep.room;
+        const pos = creep && creep.pos;
+        if (!room || !pos || !homeName || room.name !== homeName) return false;
+        const terrain = room.getTerrain ? room.getTerrain()
+            : (Game.map && Game.map.getRoomTerrain ? Game.map.getRoomTerrain(homeName) : null);
+        if (!terrain) return false;
+        const mem = creep.memory || (creep.memory = {});
+        const tick = Game.time;
+        let stat: any = room._outerRetreatParkStatic;
+        if (!stat || stat.tick !== tick) {
+            const around: Set<number> = new Set();
+            const addBox = (cx: any, cy: any, radius: any) => {
+                for (let dx = -radius; dx <= radius; dx++) {
+                    for (let dy = -radius; dy <= radius; dy++) {
+                        const tx = cx + dx;
+                        const ty = cy + dy;
+                        if (tx >= 1 && tx <= 48 && ty >= 1 && ty <= 48) around.add(tx * 50 + ty);
+                    }
+                }
+            };
+            if (typeof FIND_MY_SPAWNS !== "undefined" && typeof room.find === "function") {
+                for (const sp of room.find(FIND_MY_SPAWNS) || []) {
+                    const p = sp && (sp.pos || sp);
+                    if (p) addBox(p.x, p.y, 2);
+                }
+            }
+            if (room.storage && room.storage.pos) addBox(room.storage.pos.x, room.storage.pos.y, 4);
+            const specials: any[] = [];
+            if (typeof FIND_SOURCES !== "undefined" && typeof room.find === "function") {
+                specials.push(...(room.find(FIND_SOURCES) || []));
+            }
+            if (typeof FIND_MINERALS !== "undefined" && typeof room.find === "function") {
+                specials.push(...(room.find(FIND_MINERALS) || []));
+            }
+            for (const o of specials) {
+                const p = o && (o.pos || o);
+                if (p) around.add(p.x * 50 + p.y);
+            }
+            if (room.controller && room.controller.pos) around.add(room.controller.pos.x * 50 + room.controller.pos.y);
+            stat = room._outerRetreatParkStatic = { tick, around };
+        }
+        const around: Set<number> = stat.around;
+        const lanesByRoom: any = room._outerRetreatLanes || (room._outerRetreatLanes = Object.create(null));
+        let lanes: Set<number> | undefined;
+        if (mineRoom) {
+            lanes = lanesByRoom[mineRoom];
+            if (!lanes) {
+                lanes = new Set<number>();
+                const stations = Memory.rooms && Memory.rooms[mineRoom] && Memory.rooms[mineRoom][pro.stationName];
+                for (const source of Object.values(stations || {}) as any[]) {
+                    if (!source || !source.id) continue;
+                    for (const p of pro.getOuterRoadPath(source) || []) {
+                        if (p.roomName === homeName) lanes.add(p.x * 50 + p.y);
+                    }
+                }
+                lanesByRoom[mineRoom] = lanes;
+            }
+        }
+        const tileOk = (x: any, y: any, skip?: Set<number>) => {
+            if (x < 1 || x > 48 || y < 1 || y > 48) return false;
+            const key = x * 50 + y;
+            if (around.has(key) || (lanes && lanes.has(key))) return false;
+            if (skip && skip.has(key)) return false;
+            if (terrain.get(x, y) & TERRAIN_MASK_WALL) return false;
+            const structures = typeof room.lookForAt === "function" ? room.lookForAt(LOOK_STRUCTURES, x, y) || [] : [];
+            for (const s of structures) {
+                if (!(s.structureType === STRUCTURE_RAMPART && (s.my || s.isPublic))) return false;
+            }
+            if (typeof LOOK_CONSTRUCTION_SITES !== "undefined" && typeof room.lookForAt === "function"
+                && (room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y) || []).length) return false;
+            return true;
+        };
+        if (tileOk(pos.x, pos.y)) {
+            if (mem.outerRetreatPark) delete mem.outerRetreatPark;
+            if (mem.dontPullMe) mem.dontPullMe = false; // 待命时不钉住格子，过路爬可对穿
+            return true;
+        }
+        let park = mem.outerRetreatPark;
+        if (park && (park.room !== homeName || typeof park.t !== "number" || tick - park.t >= 60
+            || typeof park.x !== "number" || typeof park.y !== "number"
+            || !tileOk(park.x, park.y))) {
+            park = undefined;
+        }
+        if (park && typeof room.lookForAt === "function") {
+            const occupied = room.lookForAt(LOOK_CREEPS, park.x, park.y) || [];
+            if (occupied.some((c: any) => c && c.name !== creep.name)) park = undefined;
+        }
+        if (room._outerRetreatParkClaimsTick !== tick) {
+            room._outerRetreatParkClaimsTick = tick;
+            room._outerRetreatParkClaims = new Set();
+        }
+        const claimed: Set<number> = room._outerRetreatParkClaims;
+        if (park) {
+            claimed.add(park.x * 50 + park.y);
+            if (!creep.fatigue && (pos.x !== park.x || pos.y !== park.y)) {
+                creep.moveTo(new RoomPosition(park.x, park.y, homeName), { range: 0, maxRooms: 1, reusePath: 4 });
+            }
+            return true;
+        }
+        const taken = new Set<number>();
+        if (typeof room.find === "function") {
+            for (const other of room.find(FIND_CREEPS) || []) {
+                if (!other || other.name === creep.name) continue;
+                const op = other.pos;
+                if (op && op.roomName === homeName) taken.add(op.x * 50 + op.y);
+                const om = other.memory && other.memory.outerRetreatPark;
+                if (om && om.room === homeName && typeof om.t === "number" && tick - om.t < 60
+                    && typeof om.x === "number" && typeof om.y === "number") taken.add(om.x * 50 + om.y);
+            }
+        }
+        const skip = new Set<number>();
+        for (let attempt = 0; attempt < 3; attempt++) {
+            let pick: any = null;
+            for (let r = 1; r <= 49 && !pick; r++) {
+                const scan = (x: any, y: any) => {
+                    if (pick) return;
+                    const key = x * 50 + y;
+                    if (taken.has(key) || claimed.has(key) || (x === pos.x && y === pos.y)) return;
+                    if (!tileOk(x, y, skip)) return;
+                    pick = { x, y };
+                };
+                for (let dx = -r; dx <= r && !pick; dx++) {
+                    scan(pos.x + dx, pos.y - r);
+                    scan(pos.x + dx, pos.y + r);
+                }
+                for (let dy = -r + 1; dy <= r - 1 && !pick; dy++) {
+                    scan(pos.x - r, pos.y + dy);
+                    scan(pos.x + r, pos.y + dy);
+                }
+            }
+            if (!pick) break;
+            const key = pick.x * 50 + pick.y;
+            if (creep.fatigue) {
+                park = { x: pick.x, y: pick.y, room: homeName, t: tick };
+                mem.outerRetreatPark = park;
+                claimed.add(key);
+                return true;
+            }
+            const code = creep.moveTo(new RoomPosition(pick.x, pick.y, homeName),
+                { range: 0, maxRooms: 1, reusePath: 4 });
+            if (code === ERR_NO_PATH || code === ERR_INVALID_ARGS) {
+                skip.add(key);
+                continue;
+            }
+            park = { x: pick.x, y: pick.y, room: homeName, t: tick };
+            mem.outerRetreatPark = park;
+            claimed.add(key);
+            return true;
+        }
+        if (mem.outerRetreatPark) delete mem.outerRetreatPark;
+        return false;
     },
     /** 外矿房对应的主房：读放在该矿区、名字为 har_<home> 的旗。 */
     outerHomeRoom(mineRoom: any) {

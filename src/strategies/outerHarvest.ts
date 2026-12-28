@@ -523,6 +523,7 @@ const pro: any = {
                     if (StationSources.outerRetreatState?.(raidWait)?.npc) { delete c.memory.outerStuck; return; }
                     delete c.memory.outerRaidWaitRoom;
                     delete c.memory.outerStuck;
+                    delete c.memory.outerRetreatPark;
                 }
                 const m = c.memory.outerStuck;
                 if (m && m.room === c.pos.roomName && m.x === c.pos.x && m.y === c.pos.y
