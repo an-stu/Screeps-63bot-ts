@@ -74,18 +74,12 @@ for (const fx of fixtures) {
     assert.equal(r1.plan.kind, fx.ranged ? "ranged" : "melee", "kind rule at dispatch for fixture");
     assert.equal(r1.plan.bodies.length, 1, "one invader wave maps to ONE body type (single body), sig=" + fx.sig);
     assert.ok(P.plainSpeed(r1.plan.bodies[0]), "chosen body has plain speed for " + fx.sig);
-    const profs = invaderCreeps.map(c => P.profile(c));
-    const refs = dict[fx.sig]
-        .filter(it => (!it.b || !Object.keys(it.b).length) && P.cost(it.body) <= 12900)
-        .map(it => it.body.length);
-    const lp = P.legacyChoose(profs, 12900);
-    if (lp && lp.bodies?.length === 1 && (!lp.boostRes || !Object.keys(lp.boostRes).length)) refs.push(lp.bodies[0].length);
-    const hasUnboostedLib = P.candidates(profs, 12900).some(c => !c.boostRes && c.kind === (fx.ranged ? "ranged" : "melee"));
-    const hasUnboostedOption = refs.length > 0 || hasUnboostedLib;
-    if (refs.length) {
-        const minRef = Math.min(...refs);
-        assert.ok(r1.plan.bodies[0].length <= minRef,
-            "chosen body <= smallest unboosted reference (" + r1.plan.bodies[0].length + " <= " + minRef + ") for " + fx.sig);
+    const ov = s.OuterInvaderDefense.orderVerifiedDict ? s.OuterInvaderDefense.orderVerifiedDict() : {};
+    const vList = ov[fx.sig];
+    if (vList && vList.length) {
+        // 模拟验证表非空时，满强化库存且窗口充足下应选中表内最小（verifiedList[0]）；
+        // 若最小项被运行时窗口等硬闸挡住则必须在验证表内取次小（仍属于验证表）。
+        assert.ok(vList.includes(r1.plan.key), "full-stock choice comes from sim-verified ordered list (" + r1.plan.key + ") for " + fx.sig);
     }
     const br1 = r1.plan.boostRes && Object.keys(r1.plan.boostRes).length ? r1.plan.boostRes : null;
     if (br1) {
@@ -95,6 +89,8 @@ for (const fx of fixtures) {
         assert.equal(s.Game.creeps[r1.sp[0].name].memory.requiredBoostRes, undefined, "requiredBoostRes not set on unboosted spawn");
     }
 
+    const profs0 = invaderCreeps.map(c => P.profile(c));
+    const hasUnboostedOption = P.candidates(profs0, 12900).some(c => !c.boostRes && c.kind === (fx.ranged ? 'ranged' : 'melee')) || dict[fx.sig].some(it => !it.b || !Object.keys(it.b).length);
     // Stock completely empty: boosted plans are filtered by boostAble; if unboosted options exist they must be picked.
     boostStockEmpty = true;
     s.Game.time += 5;

@@ -6,6 +6,7 @@
  * 体型由 OuterInvaderPlan 选型、StationHive 出兵，回收统一走 recycleCreep。
  * 另注册 Creep.prototype.outerInvaderScout（侦察爬任务）。
  */
+import { OIP_ORDERED_VERIFIED } from "./outerInvaderOrderVerifiedData";
 import { OIP_SIM_DICT } from "./outerInvaderUnboostedDict";
 
 /** 作战历史 Memory.outerInvaderHistory 的保留条数。 */
@@ -17,7 +18,7 @@ const SCOUT_WAIT = 220;
 /** 出兵窗口的安全余量（tick），叠加在行军/作战耗时之后。 */
 const FIGHT_MARGIN = 35;
 /** body 策略版本串：参与选型 signature，改策略就换版本。 */
-const BODY_POLICY_VERSION = "size-first-v1";
+const BODY_POLICY_VERSION = "size-order-v1";
 /** 一次「没接触到敌人就过期」的进攻只允许重试一次。 */
 const MAX_UNCONFIRMED_RETRIES = 1;
 /** 允许重试的结果集合（都属「没接战就结束」，不是打输了）。 */
@@ -41,6 +42,35 @@ const isInvader = (creep: any): boolean => creep.owner?.username === INVADER_USE
 const isKeeper = (creep: any): boolean => creep.owner?.username === "Source Keeper";
 /** 取房间记忆，不存在则建。 */
 const roomMemory = (name: any): any => Memory.rooms[name] || (Memory.rooms[name] = {});
+
+/**
+ * defenser 出身体位顺序（用户 2026-12-28 硬规则）：
+ * - 近战：MOVE 放最前面（_recalc-body 从尾部配满 100 血，前部先掉 hits 失效，保护后部 ATTACK/HEAL）；
+ * - 远程防守：RA 在前、MOVE 在 RA 后（MOVE 靠后晚失效，风筝时更久保住移动能力），HEAL 放尾部。
+ * 纯稳定重排并返回新数组：不修改入参、不增删部件；非法输入返回空数组。
+ */
+function orderDefenseBody(body: any, kind: any): any[] {
+    if (!Array.isArray(body)) return [];
+    const rank = (p: any): number => {
+        if (kind === "melee") {
+            if (p === MOVE) return 0;
+            if (p === HEAL) return 3;
+            return 1;
+        }
+        if (p === RANGED_ATTACK) return 0;
+        if (p === MOVE) return 1;
+        if (p === HEAL) return 2;
+        return 3;
+    };
+    return body.map((p: any, i: number) => ({ p, i }))
+        .sort((a: any, b: any) => rank(a.p) - rank(b.p) || a.i - b.i)
+        .map((e: any) => e.p);
+}
+
+const orderPlanBodies = (plan: any): any =>
+    plan && Array.isArray(plan.bodies)
+        ? { ...plan, bodies: plan.bodies.map((b: any) => orderDefenseBody(b, plan.kind)) }
+        : plan;
 
 /** 是否还有未清完的敌群（≥2 只，且视野内或仍在有效期）。 */
 const hasUnclearedGroup = (intel: any, visible: any): boolean => intel?.units?.length >= 2
@@ -463,7 +493,7 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
         const br = lp?.boostRes && Object.keys(lp.boostRes).length ? lp.boostRes : null;
         const ok = !!(lp && lp.bodies?.[0] && (!needRanged || lp.kind === "ranged") && fitsWindow(lp)
             && !(br && (!global.StationLab || !StationLab.boostAble(home, br))));
-        op.choice = { signature: signature + "|legacyFb", plan: ok ? lp : null, evaluatedAt: Game.time,
+        op.choice = { signature: signature + "|legacyFb", plan: ok ? orderPlanBodies(lp) : null, evaluatedAt: Game.time,
             travel: ok ? travelTicks(home, name, data) * (lp.meleeBudget?.travelFactor || 1) : 0, rated: live };
     } else if (!op.names.length && (!previous || previous.signature !== signature || refreshHold || boostRecheck || staleKind)) {
         let candidate: any = null;
@@ -502,7 +532,9 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
             seenKeys.add(c.key);
             pool.push(c);
         }
-        // 体型从小到大排：部件数升序 → 能量造价升序 → 同体型造价时无强化优先 → key 稳定序；再顺序过「能打过」闸门。
+        // 体型从小到大排：部件数升序 → 能量造价升序 → 同体型造价时无强化优先 → key 稳定序。
+        // 先用 sim-defenser-body-order.cjs 验证过「套用 orderDefenseBody 后胜率达标」的候选，全部过小体型优先；
+        // 若验证候选全被库存/窗口/次数闸门挡住，再退回完整池兜底（保证不躺平）。
         pool.sort((a: any, b: any) => a.bodies[0].length - b.bodies[0].length
             || OuterInvaderPlan.cost(a.bodies[0]) - OuterInvaderPlan.cost(b.bodies[0]) || boostTier(a) - boostTier(b)
             || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
@@ -526,7 +558,13 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
             }
             return null;
         };
-        candidate = tryPool(pool);
+        const verifiedKeys = OIP_ORDERED_VERIFIED[groupKey(live)];
+        if (Array.isArray(verifiedKeys) && verifiedKeys.length) {
+            const vSet = new Set(verifiedKeys);
+            const verifiedPool = pool.filter(c => vSet.has(c.key));
+            candidate = verifiedPool.length ? tryPool(verifiedPool) : null;
+        }
+        if (!candidate) candidate = tryPool(pool);
         if (!candidate && pool.length && counterRetry) {
             // 字典/库内未试候选全被排除过时：清一次 failedKeys 重挑（仍受 spawns < 3 硬上限保护）
             if (retryMeta) retryMeta.failedKeys = {};
@@ -537,7 +575,7 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
             candidate = fallback && fallback.kind === expectedKind
                 && (!group || testedGroupPlan(fallback, intel)) ? fallback : null;
         }
-        const plan = candidate && candidate.kind === expectedKind ? candidate : null;
+        const plan = candidate && candidate.kind === expectedKind ? orderPlanBodies(candidate) : null;
         op.choice = { signature, plan, evaluatedAt: Game.time,
             needBoostRecheck: (anyBoostSkipped && !candidate) || undefined,
             travel: plan ? travelTicks(home, name, data) * (plan.meleeBudget?.travelFactor || 1) : 0, rated: live };
@@ -569,7 +607,7 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
         else if (plan.verifiedCounter) op.choice = null;
         return handled;
     }
-    const body = plan.bodies[op.names.length];
+    const body = orderDefenseBody(plan.bodies[op.names.length], plan.kind);
     if (!OuterInvaderPlan.plainSpeed(body) && !OuterInvaderPlan.supportsMeleeBudget(body, plan, cap)) return handled;
     const cost = OuterInvaderPlan.cost(body);
     if (!Number.isFinite(cap) || cost === null || cost > cap
@@ -1607,6 +1645,10 @@ const pro: any = {
     retireLegacy: recycle,
     /** 模拟字典只读视图（诊断/单测核对用）。 */
     simDict: () => OIP_SIM_DICT,
+    /** defenser 体部件顺序规整（近战 MOVE 最前，远程 MOVE 在 RA 后）。 */
+    orderBody: orderDefenseBody,
+    /** 改序后多环境模拟验证通过的候选表（只读核对用）。 */
+    orderVerifiedDict: () => OIP_ORDERED_VERIFIED,
 };
 
 global.OuterInvaderDefense = pro;
