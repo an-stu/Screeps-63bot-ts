@@ -6,6 +6,11 @@
  * 源片按快照选定 portal 两端的最近 hub，把货从「离 portal 近且有货」的 terminal 送到对岸
  * hub，再由 distribute 分给目标片各房。跨分片搬运爬在 crossShardHaul 里，本文件只做
  * 选路/派单/装货上限与分货。
+ *
+ * 用户 2026-12-29（shard2/E58S26 远程小队经常缺 T3 强化）：T3 战斗化合物目标量抬到每房
+ * 3000（辅助 T3 2000），缺口改按「各房缺口求和」而不是全片总量相减（避免别的房富余
+ * 掩盖 E58S26 的缺口）；同时把全部 T3 加入片内 10t 级联平衡，能从 E51S29 等富余房
+ * 直接 terminal.send 补到缺货房，并把跨片在途搬运上限提到 5。
  */
 
 /** 货源片（成熟基地，负责供给）。 */
@@ -21,8 +26,8 @@ const SNAPSHOT_MAX_AGE = 30 * 60 * 1000;
 /** 单趟跨片批量；低于 MIN_BATCH 的量不发。 */
 const BATCH = 1250;
 const MIN_BATCH = 250;
-/** 同时在途的补给搬运爬上限。 */
-const MAX_COURIERS = 3;
+/** 同时在途的补给搬运爬上限（提高 T3 补货吞吐）。 */
+const MAX_COURIERS = 5;
 /** 给目标 terminal 后续批次预留的空间。 */
 const TERMINAL_HEADROOM = BATCH * MAX_COURIERS;
 /** 每房「最近到货」回执的保留条数（只用于扣减快照之后的收货）。 */
@@ -41,8 +46,12 @@ const SUPPLY_JOB_PREFIX = "supply:";
 const FACTORY_BARS = ["utrium_bar", "lemergium_bar", "keanium_bar", "zynthium_bar"];
 /** 已压缩输入（不需要目标片再压一次）。 */
 const COMPRESSED_INPUTS = new Set<any>([...FACTORY_BARS, "ghodium_melt"]);
-/** 片内平衡名单：常用 boost 化合物 + 压缩输入。 */
-const LOCAL_BALANCE: string[] = ["LH", "LH2O", "GH2O", "GH", ...COMPRESSED_INPUTS];
+/** 战斗/外围小队常用 T3 化合物（XGHO2/XKHO2/XLHO2/XUH2O/XZHO2/XZH2O）。 */
+const COMBAT_T3: string[] = ["XGHO2", "XKHO2", "XLHO2", "XUH2O", "XZHO2", "XZH2O"];
+/** 建造/升级/工厂常用 T3 化合物。 */
+const UTILITY_T3: string[] = ["XLH2O", "XGH2O", "XUHO2", "XKH2O"];
+/** 片内平衡名单：全部 T3 化合物（优先战斗 T3）+ 常用 boost 化合物 + 压缩输入。 */
+const LOCAL_BALANCE: string[] = [...COMBAT_T3, ...UTILITY_T3, "LH", "LH2O", "GH2O", "GH", ...COMPRESSED_INPUTS];
 
 /** 已实测的 shard3 <-> shard2 传送门坐标（房名 -> 分片 -> [x, y]）。 */
 const PORTALS: { [name: string]: { [shard: string]: number[] } } = {
@@ -55,11 +64,12 @@ const PORTALS: { [name: string]: { [shard: string]: number[] } } = {
 /** [资源, 每成熟房的持有目标, 源片每房保留量, 权重, 可选结构门禁, 允许的结构等级]。
  *  能量故意不在这里：单趟 1250 对大宗能量没意义，走 ENERGY_* 的电池折算。 */
 const POLICIES: any[] = [
-    // 常规 builder/upgrader 用 T1/T2；T3 只做小额储备，不挤占真正在用的强化。
+    // 常规 builder/upgrader 用 T1/T2；战斗 T3 要撑远程小队/拆核/防守，每房存 3000
+    // （一队 5 人 T3RA 要 150 XGHO2 + 480 XKHO2，2 级拆核要 60 XGHO2+120 XLHO2+870 XKHO2）。
     ["LH2O", 1200, 3000, 6], ["GH2O", 1500, 3000, 6],
     ["LH", 1200, 3000, 5], ["GH", 2500, 3000, 5],
-    ...["XZHO2", "XLHO2", "XGHO2", "XKHO2", "XUH2O", "XZH2O"].map((r: string) => [r, 900, 3000, 4]),
-    ...["XLH2O", "XGH2O", "XUHO2", "XKH2O"].map((r: string) => [r, 900, 3000, 3]),
+    ...COMBAT_T3.map((r: string) => [r, 3000, 3000, 6]),
+    ...UTILITY_T3.map((r: string) => [r, 2000, 3000, 4]),
     ["L", 3000, 3000, 4], ["G", 1800, 3000, 4],
     ...["H", "O", "U", "K", "Z", "X"].map((r: string) => [r, 3000, 3000, 3]),
     ["OH", 1200, 1200, 3],
@@ -191,9 +201,12 @@ function demands(terminals: any[]): any[] {
     const result: any[] = [];
     for (const row of POLICIES) {
         const [resource, target, , weight] = row;
-        const wanted = terminals.filter((room: any) => eligible(room, row)).length * target;
-        const current = terminals.reduce((n: number, room: any) => n + stock(room, resource), 0);
-        const shortage = wanted - current;
+        const eligibleRooms = terminals.filter((room: any) => eligible(room, row));
+        if (!eligibleRooms.length) continue;
+        const wanted = eligibleRooms.length * target;
+        // 按各房缺口求和：别的房堆了几万库存不能把 E58S26 这类单房缺口抵消掉。
+        const shortage = eligibleRooms.reduce((n: number, room: any) =>
+            n + Math.max(0, target - stock(room, resource)), 0);
         if (shortage >= MIN_BATCH) result.push({ resource, shortage, score: weight * shortage / wanted });
     }
     // 能量缺口折算成电池需求，并且排在所有普通补给之前（缺能优先级最高）。
@@ -237,6 +250,7 @@ function send(from: any, to: any, resource: string, limit: number, headroom: num
         limit, terminal.store[resource] || 0, space
     )));
     if (amount < MIN_BATCH || terminal.send(resource, amount, to.name, description) !== OK) return 0;
+    terminal._send = true;
     to._crossShardSupplyIncoming = (to._crossShardSupplyIncoming || 0) + amount;
     return amount;
 }
@@ -413,17 +427,18 @@ function distribute(terminals: any[], incoming: any): boolean {
     return transferred;
 }
 
-/** 片内平衡：每 100 tick 做一次只保日常 boost/工厂用量的小额调拨（不动 distribute 已认领的货）。
- *  全局够用不等于每房都够：缺的地区从富余房就近补，LH 在修 boost 时优先。 */
+/** 片内平衡：每 10 tick 做一次 T3/常用 boost/工厂的小额调拨（不动 distribute 已认领的货）。
+ *  全局够用不等于每房都够：缺的地区从富余房就近补，T3 优先补 E58S26 这类战斗消耗房。 */
 function balanceLocalSupply(terminals: any[], incoming: any): void {
     for (const resource of LOCAL_BALANCE) {
         const rule = POLICY[resource];
+        if (!rule) continue;
         const target = rule[1];
         const balances = terminals.map((room: any) => {
             const held = stock(room, resource);
             const reserved = eligible(room, rule) ? target : 0;
             const committed = incoming?.[room.name]?.[resource]?.amount || 0;
-            return { room, need: reserved - held, spare: Math.min(room.terminal.store[resource] || 0,
+            return { room, need: Math.max(0, reserved - held), spare: Math.min(room.terminal.store[resource] || 0,
                 held - reserved - committed) };
         });
         const donors = balances.filter((b: any) => b.spare >= MIN_BATCH
@@ -434,11 +449,18 @@ function balanceLocalSupply(terminals: any[], incoming: any): void {
             Number(repair(b.room)) - Number(repair(a.room)) || b.need - a.need
             || a.room.name.localeCompare(b.room.name));
         for (const to of targets) {
-            const ranked = donors.map((b: any) => ({ ...b, distance: Game.map.getRoomLinearDistance(b.room.name, to.room.name) }))
+            const ranked = donors.filter((b: any) => !b.room.terminal._send)
+                .map((b: any) => ({ ...b, distance: Game.map.getRoomLinearDistance(b.room.name, to.room.name) }))
                 .sort((a: any, b: any) => a.distance - b.distance || b.spare - a.spare || a.room.name.localeCompare(b.room.name));
-            const description = COMPRESSED_INPUTS.has(resource) ? "local bar balance" : "local boost balance";
-            for (const from of ranked) if (send(from.room, to.room, resource,
-                Math.min(BATCH, from.spare, to.need), TERMINAL_HEADROOM, description)) return;
+            const description = COMPRESSED_INPUTS.has(resource) ? "local bar balance" : "local T3/boost balance";
+            let sent = 0;
+            for (const from of ranked) {
+                if (from.room.terminal._send) continue;
+                sent = send(from.room, to.room, resource,
+                    Math.min(BATCH, from.spare, to.need), TERMINAL_HEADROOM, description);
+                if (sent) break;
+            }
+            if (sent) break;
         }
     }
 }
@@ -451,10 +473,10 @@ function courierCap(): number {
 }
 
 const pro: any = {
-    /** 每 20 tick 的主流程：目标片发布快照并分货，源片按快照对账派单。 */
+    /** 目标片每 10t 分货/片内平衡（快照每 100t 发布）；源片每 20t 对账派单。 */
     exec(): void {
         const shard = Game.shard.name;
-        if ((shard !== ORIGIN && shard !== DESTINATION) || Game.time % 20) return;
+        if (shard !== ORIGIN && shard !== DESTINATION) return;
         const local = state();
         if (local.enabled === false) {
             if (shard === DESTINATION && Game.time % SNAPSHOT_INTERVAL === 0)
@@ -462,10 +484,11 @@ const pro: any = {
             return;
         }
         if (shard === DESTINATION) {
+            if (Game.time % 10 !== 0) return;
             const scheduled = Game.time % SNAPSHOT_INTERVAL === 0;
             const publish = scheduled || !ManagerCrossShard.localShardData?.[ManagerCrossShard.SUPPLY_INTEL_KEY];
             const incoming = local.incoming && Object.keys(local.incoming).length ? local.incoming : null;
-            const terminals: any = publish || incoming ? rooms() : null;
+            const terminals: any = rooms();
             if (publish) {
                 const ends = gateways(terminals, DESTINATION, ORIGIN);
                 for (const hub of Object.values(ends) as any[]) hub.free = free(Game.rooms[hub.room].terminal);
@@ -473,9 +496,10 @@ const pro: any = {
                     couriers: (Object.values(Game.creeps) as any[]).filter((c: any) => c.memory.role === COURIER_ROLE
                         && c.memory.tasks?.some((t: any) => t.supply)).map((c: any) => c.name) });
             }
-            const delivered = incoming && distribute(terminals, incoming);
-            if (scheduled && !delivered) balanceLocalSupply(terminals, incoming);
+            if (incoming) distribute(terminals, incoming);
+            balanceLocalSupply(terminals, local.incoming);
         } else {
+            if (Game.time % 20 !== 0) return;
             const intel = readIntel();
             if (Game.time % SNAPSHOT_INTERVAL === 0 || (!local.route && intel && local.lastIntelAt !== intel.at)) {
                 local.lastIntelAt = intel?.at;
