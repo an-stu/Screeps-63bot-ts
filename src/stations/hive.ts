@@ -35,57 +35,61 @@ Creep.prototype.fillHive = function (this: any): void {
     room.hiveEnergySendingUsed = room.hiveEnergySendingUsed || {};
     if (this.store.getCapacity(RESOURCE_ENERGY) === 0) return this.popTask();
 
-    // 单帧迭代状态机：本帧内直接完成 storage 取能与邻近 spawn/extension 分发，
-    // 不再 push fillRes/carryRes 后递归 execLastTask（每填 1 个 ext 深度 +2，填约 4 个
-    // 就会撞 TASK_EXEC_MAX_DEPTH=10 被守卫连弹任务甚至清空 memory.tasks，导致 hive 永远填不满）。
-    for (let step = 0; step < 80; step++) {
-        if (this.store[RESOURCE_ENERGY] > 0) {
-            const { x, y } = this.pos;
-            let target: any;
-            let closestRange = Infinity;
-            for (const candidate of (room.spawn || []).concat(room.extension || [])) {
-                if (!candidate || !candidate.store || room.hiveEnergySendingUsed[candidate.id]) continue;
-                if ((candidate.store.getFreeCapacity(RESOURCE_ENERGY) || 0) <= 0) continue;
-                const range = Math.max(Math.abs(candidate.pos.x - x), Math.abs(candidate.pos.y - y));
-                if (range < closestRange) { target = candidate; closestRange = range; }
-            }
-            if (!target) return this.popTask();
-            if (!this.pos.isNearTo(target)) {
-                room.hiveEnergySendingUsed[target.id] = true;
-                this.moveTo(target, { reusePath: 20 });
-                return; // fillHive 留在栈顶，下 tick 继续分发
-            }
-            const free = target.store.getFreeCapacity(RESOURCE_ENERGY) || 0;
-            if (free <= 0) { room.hiveEnergySendingUsed[target.id] = true; continue; }
-            const amt = Math.min(this.store[RESOURCE_ENERGY], free);
-            const code = this.transfer(target, RESOURCE_ENERGY, amt);
-            if (code === OK) {
-                this.store[RESOURCE_ENERGY] -= amt;
-                target.store[RESOURCE_ENERGY] = (target.store[RESOURCE_ENERGY] || 0) + amt;
-                continue;
-            }
-            if (code === ERR_NOT_IN_RANGE) { this.moveTo(target, { reusePath: 20 }); return; }
-            return this.popTask();
-        }
+    const energyOf = (st: any): number => (st.getUsedCapacity ? st.getUsedCapacity(RESOURCE_ENERGY) || 0 : (st[RESOURCE_ENERGY] || 0));
+    const freeOf = (st: any): number => Math.max(0, st.getFreeCapacity(RESOURCE_ENERGY) || 0);
+    const bagEnergy = energyOf(this.store);
+    const bagFree = freeOf(this.store);
 
-        // 空手：直接从 storage 取能（storage 无货时退 terminal），不叠 carryRes 任务层
-        let storage = this.room.storage || room.storage;
-        if (!storage || (storage.store[RESOURCE_ENERGY] || 0) <= 0) {
-            const term = this.room.terminal || room.terminal;
-            storage = term && (term.store[RESOURCE_ENERGY] || 0) > 0 ? term : undefined;
-        }
-        if (!storage) return this.popTask();
-        if (!this.pos.isNearTo(storage)) {
-            this.moveTo(storage, { reusePath: 20 });
-            return; // fillHive 留在栈顶，下 tick 取货
-        }
-        const amt = Math.min(this.store.getFreeCapacity(RESOURCE_ENERGY), storage.store[RESOURCE_ENERGY]);
-        if (amt <= 0) return this.popTask();
-        const code = this.withdraw(storage, RESOURCE_ENERGY, amt);
-        if (code !== OK) return;
-        this.store[RESOURCE_ENERGY] = (this.store[RESOURCE_ENERGY] || 0) + amt;
-        storage.store[RESOURCE_ENERGY] -= amt;
+    // 背包塞满非能量资源：弹出 fillHive 交回策略倒库（dumpNonEnergyCargo / fillAllMainRoomStorage），
+    // 避免背着满包杂物只剩几格空间反复取微量能量。
+    if (bagEnergy === 0 && bagFree < this.store.getCapacity(RESOURCE_ENERGY) - 10) {
+        return this.popTask();
     }
+
+    if (bagEnergy > 0) {
+        const { x, y } = this.pos;
+        let target: any;
+        let closestRange = Infinity;
+        for (const candidate of (room.spawn || []).concat(room.extension || [])) {
+            if (!candidate || !candidate.store || room.hiveEnergySendingUsed[candidate.id]) continue;
+            if (freeOf(candidate.store) <= 0) continue;
+            const range = Math.max(Math.abs(candidate.pos.x - x), Math.abs(candidate.pos.y - y));
+            if (range < closestRange) { target = candidate; closestRange = range; }
+        }
+        if (!target) return this.popTask();
+        if (!this.pos.isNearTo(target)) {
+            room.hiveEnergySendingUsed[target.id] = true;
+            this.moveTo(target, { reusePath: 20 });
+            return;
+        }
+        const amt = Math.min(bagEnergy, freeOf(target.store));
+        if (amt <= 0) { room.hiveEnergySendingUsed[target.id] = true; return; }
+        const code = this.transfer(target, RESOURCE_ENERGY, amt);
+        if (code === OK || code === ERR_FULL) {
+            // 不写假 store、不递归；下 tick 用引擎最新库存继续分发（fillHive 留在栈顶）
+            return;
+        }
+        if (code === ERR_NOT_IN_RANGE) { this.moveTo(target, { reusePath: 20 }); return; }
+        return this.popTask();
+    }
+
+    // 空手：直接从 storage 取能（storage 无货时退 terminal），不叠 carryRes 任务层
+    let storage = this.room.storage || room.storage;
+    if (!storage || energyOf(storage.store) <= 0) {
+        const term = this.room.terminal || room.terminal;
+        storage = term && energyOf(term.store) > 0 ? term : undefined;
+    }
+    if (!storage) return this.popTask();
+    if (!this.pos.isNearTo(storage)) {
+        this.moveTo(storage, { reusePath: 20 });
+        return;
+    }
+    const amt = Math.min(bagFree, energyOf(storage.store));
+    if (amt <= 0) return this.popTask();
+    const code = this.withdraw(storage, RESOURCE_ENERGY, amt);
+    if (code === OK) return; // 下 tick 背包已是满的真实能量再分发，不写假 store
+    if (code === ERR_NOT_IN_RANGE) { this.moveTo(storage, { reusePath: 20 }); return; }
+    return this.popTask();
 };
 
 const pro = {

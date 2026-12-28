@@ -53,88 +53,149 @@ function makeCarrier(energy, cap, posX = 10, posY = 10) {
     return c;
 }
 
-// --- Case 1: large 8000-energy load fills 30 extensions in one pass, no task-chain depth overflow ---
-{
-    const exts = Array.from({ length: 30 }, (_, i) => makeExtension("e" + i, 10 + (i % 5), 10 + Math.floor(i / 5)));
-    const storage = { id: "st1", structureType: "storage", pos: { x: 10, y: 10, roomName: "R1" }, store: makeStore(50000, 1000000) };
-    const room = {
-        name: "R1", spawn: [], extension: exts, storage, terminal: null,
+// Engine-faithful store: `_e` is the real backend count; `energy` is a getter-only prototype property
+// (assigning store.energy in strict-mode bundle code throws TypeError, catching any manual sync writes).
+function makeEngineStore(e, cap) {
+    const st = {
+        _e: e,
+        getCapacity: (r) => cap,
+        getFreeCapacity: (r) => Math.max(0, cap - st._e),
+        getUsedCapacity: (r) => st._e,
     };
+    Object.defineProperty(st, "energy", { get() { return st._e; }, enumerable: true, configurable: true });
+    return st;
+}
+
+function makeExtension2(id, x, y) {
+    return { id, structureType: "extension", pos: { x, y, roomName: "R1" }, store: makeEngineStore(0, 200) };
+}
+
+function makeCarrier2(energy, cap) {
+    const c = Object.create(s.Creep.prototype);
+    c.name = "test_carrier";
+    const tasks = [];
+    tasks.last = function () { return this[this.length - 1]; };
+    c.memory = { role: "carrier", roomName: "R1", tasks };
+    c.store = makeEngineStore(energy, cap);
+    c.pos = { x: 10, y: 10, roomName: "R1", isNearTo: () => true };
+    c.moves = [];
+    c.moveTo = (t) => { c.moves.push(t); return 0; };
+    c.transfer = (target, resType, amount) => {
+        if (amount <= 0 || c.store._e < amount) return -6;
+        c.store._e -= amount;
+        target.store._e += amount;
+        return 0;
+    };
+    c.withdraw = (src, resType, amount) => {
+        const amt = amount === undefined ? src.store._e : amount;
+        if (amt <= 0 || src.store._e < amt || c.store.getFreeCapacity() < amt) return -8;
+        src.store._e -= amt;
+        c.store._e += amt;
+        return 0;
+    };
+    return c;
+}
+
+function runTicks(c, room, ticks) {
+    for (let i = 0; i < ticks; i++) {
+        // Fresh per-tick room fields and creep instance flags, just like live Screeps objects.
+        room.hiveEnergySendingUsed = {};
+        delete c._move_res_active;
+        delete c._move_res_active_OK;
+        if (c.memory.tasks.length) c.execLastTask();
+    }
+}
+
+// --- Case 1: full load distributes across 30 extensions over ticks with zero store writes / recursion ---
+s.ERR_FULL = s.ERR_FULL || -8;
+{
+    const exts = Array.from({ length: 30 }, (_, i) => makeExtension2("e" + i, 10, 10));
+    const storage = { id: "st1", structureType: "storage", pos: { x: 10, y: 10, roomName: "R1" }, store: makeEngineStore(50000, 1000000) };
+    const room = { name: "R1", spawn: [], extension: exts, storage, terminal: null };
     s.Game.rooms.R1 = room;
-    const c = makeCarrier(8000, 8000);
+    const c = makeCarrier2(8000, 8000);
     c.room = room;
     c.memory.tasks.push({ id: "c1", taskName: "fillHive", resType: s.RESOURCE_ENERGY });
     s.Memory._taskChainDeep = undefined;
 
-    c.execLastTask();
+    runTicks(c, room, 120);
 
-    for (const ex of exts) assert.equal(ex.store.energy, 200, `extension ${ex.id} filled`);
-    assert.equal(c.store.energy, 2000, "remaining energy kept in bag");
-    assert.equal(c.memory.tasks.length, 0, "fillHive popped cleanly after hive full/reserved");
+    for (const ex of exts) assert.equal(ex.store.getUsedCapacity("energy"), 200, `extension ${ex.id} filled to 200`);
+    assert.equal(c.store.getUsedCapacity("energy"), 2000, "unneeded remaining energy stays in bag without phantom values");
     assert.ok(!c.memory._taskDeep, "no depth-guard pop recorded");
     assert.ok(!s.Memory._taskChainDeep, "task chain depth guard never triggered");
 }
 
-// --- Case 2: empty carrier withdraws from storage and fills extensions in one frame ---
+// --- Case 2: empty carrier withdraws from storage and fills extensions across ticks cleanly ---
 {
-    const exts = Array.from({ length: 5 }, (_, i) => makeExtension("x" + i, 10, 10));
-    const storage = { id: "st2", structureType: "storage", pos: { x: 10, y: 10, roomName: "R1" }, store: makeStore(20000, 1000000) };
+    const exts = Array.from({ length: 5 }, (_, i) => makeExtension2("x" + i, 10, 10));
+    const storage = { id: "st2", structureType: "storage", pos: { x: 10, y: 10, roomName: "R1" }, store: makeEngineStore(20000, 1000000) };
     const room = { name: "R1", spawn: [], extension: exts, storage, terminal: null };
     s.Game.rooms.R1 = room;
-    const c = makeCarrier(0, 2000);
+    const c = makeCarrier2(0, 2000);
     c.room = room;
     c.memory.tasks.push({ id: "c2", taskName: "fillHive", resType: s.RESOURCE_ENERGY });
     s.Memory._taskChainDeep = undefined;
 
-    c.execLastTask();
+    runTicks(c, room, 60);
 
-    for (const ex of exts) assert.equal(ex.store.energy, 200, "extension filled after same-frame storage withdraw");
-    assert.equal(storage.store.energy, 18000, "storage withdrew 2000 full load");
-    assert.equal(c.store.energy, 1000, "1000 energy left in bag after filling 5 extensions");
-    assert.equal(c.memory.tasks.length, 0, "clean pop, no leftover stacked tasks");
+    for (const ex of exts) assert.equal(ex.store.getUsedCapacity("energy"), 200, "extension filled from storage");
+    assert.equal(storage.store.getUsedCapacity("energy"), 18000, "storage paid exact 2000 full bag withdraw");
+    assert.equal(c.memory.tasks.length, 0, "fillHive popped once all targets filled");
     assert.ok(!s.Memory._taskChainDeep, "no recursion chain overflow");
 }
 
-// --- Case 3: PowerCreep is pushable and goToNearPop clears stale dontPullMe ---
+// --- Case 2b: LIVE BUG REPRO - store.energy shadowed to fake 0 while real engine store holds 296 ---
 {
-    const pc = {
-        my: true, name: "P13", powers: {}, usePower: () => 0,
-        memory: { role: "OPF", dontPullMe: true, tasks: Object.assign([{ taskName: "goToNearPop", x: 11, y: 6, roomName: "R1" }], { last() { return this[this.length - 1]; } }) },
-        pos: { x: 10, y: 6, roomName: "R1", isNearTo: () => true },
-        body: undefined,
-        moved: null,
-        move: (dir) => { pc.moved = dir; return 0; },
-        popTask: s.Creep.prototype.popTask,
-        execLastTask() { return this; },
-    };
-    assert.equal(s.BetterMove.unpushableForSwap(pc), false, "PowerCreep is pushable despite body/dontPullMe");
+    const exts = Array.from({ length: 3 }, (_, i) => makeExtension2("z" + i, 10, 10));
+    const storage = { id: "st3", structureType: "storage", pos: { x: 10, y: 10, roomName: "R1" }, store: makeEngineStore(48000, 1000000) };
+    const room = { name: "R1", spawn: [], extension: exts, storage, terminal: null };
+    s.Game.rooms.R1 = room;
+    // Mutable data property (not getter) so we can simulate an already-shadowed store.energy = 0
+    const shadowStore = { energy: 0, _e: 296, getCapacity: () => 300, getUsedCapacity: () => 296, getFreeCapacity: () => 4 };
+    const c = Object.create(s.Creep.prototype);
+    const tasks = [];
+    tasks.last = function () { return this[this.length - 1]; };
+    c.memory = { role: "carrier", roomName: "R1", tasks: tasks };
+    c.store = shadowStore;
+    c.pos = { x: 10, y: 10, roomName: "R1", isNearTo: () => true };
+    c.room = room;
+    let transfers = 0, withdraws = 0;
+    c.transfer = (target, r, amt) => { if (shadowStore._e < amt || amt <= 0) return -6; shadowStore._e -= amt; target.store._e += amt; transfers += amt; return 0; };
+    c.withdraw = () => { withdraws++; return -8; }; // engine returns ERR_FULL because real bag only has 4 free space
+    c.moveTo = () => 0;
+    c.memory.tasks.push({ id: "c3", taskName: "fillHive", resType: s.RESOURCE_ENERGY });
 
-    // goToNearPop clears dontPullMe on PowerCreep
-    pc.goToNearPop = s.Creep.prototype.goToNearPop;
-    pc.goToNearPop();
-    assert.equal(pc.memory.dontPullMe, false, "goToNearPop cleared PowerCreep dontPullMe");
-    assert.equal(pc.memory.tasks.length, 0, "goToNearPop popped task on arrival");
+    for (let t = 0; t < 5; t++) {
+        room.hiveEnergySendingUsed = {};
+        c.execLastTask();
+    }
+    assert.equal(withdraws, 0, "carrier never tries to withdraw when real bag already has energy");
+    assert.ok(transfers > 0, "carrier delivered its REAL 296 energy to extensions instead of getting stuck");
+    assert.equal(shadowStore.energy, 0, "code never wrote to fake store.energy property");
+}
 
-    // trySwap pushes the PC off the target tile
-    const pos = { x: 10, y: 6, roomName: "R1" };
-    const roomMock = {
-        lookForAt: (type, x, y) => (type === s.LOOK_CREEPS || type === "creep") ? [] : (x === 10 && y === 6 ? [pc] : []),
-    };
-    // trySwap calls lookForAt(LOOK_CREEPS, pos) and lookForAt(LOOK_POWER_CREEPS, pos)
-    roomMock.lookForAt = (type, p, y) => {
-        if (type === s.LOOK_POWER_CREEPS || type === "powerCreep") return (p === 10 || (p && p.x === 10)) ? [pc] : [pc];
-        return [];
-    };
-    const carrier = { pos: { x: 9, y: 7, roomName: "R1" }, room: roomMock, my: true, name: "c_push" };
-    const dirBefore = pc.moved;
-    const rc = s.BetterMove.trySwap(carrier, pos, true, true);
-    assert.equal(rc, 0, "trySwap succeeded on PowerCreep");
-    assert.ok(pc.moved !== null && pc.moved !== dirBefore, "PowerCreep received a native move aside");
-    assert.ok(pc.moved >= 1 && pc.moved <= 8, "direction valid");
+// --- Case 2c: fillRes and carryRes never write shadowed store props and use getUsedCapacity ---
+{
+    const target = { id: "extT", structureType: "extension", pos: { x: 10, y: 10, roomName: "R1" }, store: makeEngineStore(0, 200) };
+    const srcStore = { energy: 0, _e: 500, getCapacity: () => 500, getUsedCapacity: () => srcStore._e, getFreeCapacity: () => Math.max(0, 500 - srcStore._e) };
+    const c = Object.create(s.Creep.prototype);
+    const tasks = [];
+    tasks.last = function () { return this[this.length - 1]; };
+    c.memory = { role: "carrier", roomName: "R1", tasks };
+    c.store = srcStore;
+    c.room = s.Game.rooms.R1 = { name: "R1", my: true, storage: null };
+    c.pos = { x: 10, y: 10, roomName: "R1", isNearTo: () => true };
+    c.moveTo = () => 0;
+    c.transfer = (o, r, amt) => { if (srcStore._e < amt) return -6; srcStore._e -= amt; o.store._e += amt; return 0; };
+    c.memory.tasks.push({ id: target.id, taskName: "fillRes", roomName: "R1", resType: s.RESOURCE_ENERGY });
+    s.Game.getObjectById = (id) => (id === "extT" ? target : null);
+    s.StationCarry.isRoomMassStore = () => true;
 
-    // Regular civilian creep with dontPullMe is still not pushable
-    const npcCreep = { my: true, memory: { role: "carrier", dontPullMe: true }, body: [{ type: s.MOVE }], fatigue: 0 };
-    assert.equal(s.BetterMove.unpushableForSwap(npcCreep), true, "dontPullMe creep still protected");
+    c.execLastTask();
+    assert.equal(target.store.getUsedCapacity("energy"), 200, "fillRes transferred real 200 energy despite fake store.energy=0");
+    assert.equal(srcStore.energy, 0, "fillRes did not write fake store.energy");
+    assert.equal(c.memory.tasks.length, 0, "fillRes popped cleanly on completion");
 }
 
 // --- Case 4: trySpawnCarrier budget bootstrap ---

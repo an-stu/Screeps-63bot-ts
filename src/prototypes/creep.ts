@@ -587,11 +587,19 @@ Creep.prototype.pickupRes = function (this: any): void {
     }
 };
 
+/** 读权威库存：官服手动给 store.energy 赋值会产生遮蔽属性，必须与 getUsedCapacity 一致。 */
+function storeResCount(store: any, resType: string): number {
+    if (!store) return 0;
+    if (typeof store.getUsedCapacity === "function") return store.getUsedCapacity(resType) || 0;
+    return store[resType] || 0;
+}
+
 /**
  * 取资源任务（resType / resCount）。
  *
- * 目标选择与“是否值得出发”都在这里；真正 withdraw 成功后同步预估 store，
- * 让同 tick 的后续任务看到正确库存（引擎对象要到下一 tick 才更新）。
+ * 不手动改写 store 资源属性（官服手动赋值只会污染自有属性，getFreeCapacity/getUsedCapacity
+ * 仍读引擎真实计数，两边对不上会导致背着满包能量继续 withdraw 撞 ERR_FULL 卡死）；
+ * 动作成功即弹栈并等下一 tick 用引擎最新库存继续。
  */
 Creep.prototype.carryRes = function (this: any): void {
     const task = this.lastTask();
@@ -601,7 +609,7 @@ Creep.prototype.carryRes = function (this: any): void {
         this.execLastTask();
         return;
     }
-    if (obj.store[task.resType] === 0 || this.storeFull()) {
+    if (storeResCount(obj.store, task.resType) === 0 || this.storeFull()) {
         this.popTask();
         this.execLastTask();
         return;
@@ -610,7 +618,7 @@ Creep.prototype.carryRes = function (this: any): void {
     // a full creep load available. The strict comparison intentionally keeps
     // exactly-one-load energy as a keeper buffer.
     if (task.requireFullLoad && this.storeEmpty()
-        && obj.store[task.resType] <= this.store.getCapacity(task.resType)) {
+        && storeResCount(obj.store, task.resType) <= this.store.getCapacity(task.resType)) {
         // 容器能量不够装满我：hive 缺能时改从 storage 取，避免 carrier 空转。
         if (this.room && StationHive.HiveNeedToFill(this.room)) {
             const storageTasks = StationCarry.generatorCarryStorageEnergyTask(this.room);
@@ -636,18 +644,21 @@ Creep.prototype.carryRes = function (this: any): void {
     if (this._move_res_active) return;
     this._move_res_active = true;
 
-    // Math.min(undefined) is NaN：resCount 缺省时尽量多取。
-    const code = this.withdraw(obj, task.resType, task.resCount
-        ? Math.min(obj.store[task.resType] || 0, this.store.getFreeCapacity(task.resType), task.resCount)
-        : undefined);
-    if (code === OK) {
-        this._move_res_active_OK = true;
-        const amount = Math.min(Math.min(Math.max(this.store.getFreeCapacity(task.resType), 0), task.resCount ? task.resCount : 1e5), obj.store[task.resType]);
-        this.store[task.resType] = (this.store[task.resType] || 0) + amount;
-        obj.store[task.resType] -= amount;
+    const amt = task.resCount
+        ? Math.min(storeResCount(obj.store, task.resType), Math.max(0, this.store.getFreeCapacity(task.resType)), task.resCount)
+        : Math.max(0, Math.min(storeResCount(obj.store, task.resType), this.store.getFreeCapacity(task.resType)));
+    if (amt <= 0) {
         this.popTask();
         this.execLastTask();
+        return;
+    }
+    const code = this.withdraw(obj, task.resType, amt);
+    if (code === OK) {
+        this._move_res_active_OK = true;
+        this.popTask();
     } else if (code === ERR_NOT_ENOUGH_RESOURCES) {
+        this.popTask();
+    } else if (code === ERR_FULL) {
         this.popTask();
     }
 };
@@ -792,7 +803,7 @@ Creep.prototype.fillRes = function (this: any): void {
         return;
     }
     const objFreeCapacity = obj.store.getFreeCapacity(task.resType);
-    if ((obj && objFreeCapacity <= 0) || this.store[task.resType] === 0) {
+    if ((obj && objFreeCapacity <= 0) || storeResCount(this.store, task.resType) === 0) {
         this[task.id] = true;
         this.popTask().execLastTask();
         return;
@@ -807,21 +818,22 @@ Creep.prototype.fillRes = function (this: any): void {
     }
     if (this._move_res_active) return;
     if (this.room.name === task.roomName && this.pos.isNearTo(obj)) {
-        let amount = Math.min(this.store[task.resType], task.resCount ? task.resCount : 100000);
+        const selfCnt = storeResCount(this.store, task.resType);
+        let amount = Math.min(selfCnt, task.resCount ? task.resCount : 100000);
         amount = Math.min(objFreeCapacity, amount);
+        if (amount <= 0) return this.popTask();
         const code = this.transfer(obj, task.resType, amount);
-        if (code === OK && task.resCount > amount && objFreeCapacity !== amount) {
-            this._move_res_active = true;
-            task.resCount -= amount;
-            this.store[task.resType] -= amount;
-            obj.store[task.resType] = (obj.store[task.resType] || 0) + amount;
-            return this.execLastTask();
-        }
         if (code === OK) {
             this._move_res_active = true;
-            this.store[task.resType] -= amount;
-            obj.store[task.resType] = (obj.store[task.resType] || 0) + amount;
-            return this.popTask().execLastTask();
+            if (task.resCount && task.resCount > amount) {
+                task.resCount -= amount;
+                return; // 下 tick 按引擎最新库存续送
+            }
+            return this.popTask(); // 不同步写假 store，下 tick 再执行后续任务
+        }
+        if (code === ERR_FULL || code === ERR_NOT_ENOUGH_RESOURCES) {
+            this[task.id] = true;
+            return this.popTask();
         }
     }
 };
