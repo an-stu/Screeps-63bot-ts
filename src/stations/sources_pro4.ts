@@ -52,11 +52,11 @@ export const sourceMethods4: any = {
             if (!side || edge < 0) {
                 // 已在主房：不能原地冻结在核心道路上（2026-12-28 shard2 E58S26：
                 // E55S25/E56S25 被袭时 14 只外矿搬运车停在主房核心路网上堵死全房），
-                // 统一挪到主房非道路安全空位待命；绝不往矿房方向走。
+                // 按矿路在主房出口内侧分散待命，不跨越边界。
                 const home = creep.mainRoom ? creep.mainRoom() : null;
                 const homeName = home?.name || creep.memory?.roomName;
                 if (homeName && roomName === homeName) {
-                    pro.outerRetreatParkInHome(creep, homeName, mineRoom);
+                    pro.outerRetreatParkInHome(creep, homeName, mineRoom, data, threats);
                     return;
                 }
                 // 与撤退矿房不相邻（如对角邻房）：direction 必须 +1 朝主房/回程方向撤，不能 -1 往被侵矿房挤；
@@ -199,7 +199,7 @@ export const sourceMethods4: any = {
      * 4 格核心区与 spawn 2 格孵化区、矿/控/来源格及该矿缓存路线；避开其它爬的
      * 当前位置与待命点。待命格缓存 60 tick，到位后原地待命。
      */
-    outerRetreatParkInHome(creep: any, homeName: any, mineRoom: any) {
+    outerRetreatParkInHome(creep: any, homeName: any, mineRoom: any, data?: any, threats: any[] = []) {
         const room = creep && creep.room;
         const pos = creep && creep.pos;
         if (!room || !pos || !homeName || room.name !== homeName) return false;
@@ -242,26 +242,42 @@ export const sourceMethods4: any = {
             stat = room._outerRetreatParkStatic = { tick, around };
         }
         const around: Set<number> = stat.around;
-        const lanesByRoom: any = room._outerRetreatLanes || (room._outerRetreatLanes = Object.create(null));
-        let lanes: Set<number> | undefined;
-        if (mineRoom) {
-            lanes = lanesByRoom[mineRoom];
-            if (!lanes) {
-                lanes = new Set<number>();
-                const stations = Memory.rooms && Memory.rooms[mineRoom] && Memory.rooms[mineRoom][pro.stationName];
-                for (const source of Object.values(stations || {}) as any[]) {
-                    if (!source || !source.id) continue;
-                    for (const p of pro.getOuterRoadPath(source) || []) {
-                        if (p.roomName === homeName) lanes.add(p.x * 50 + p.y);
-                    }
+        // 矿路按矿站→主房保存。各矿站可能走不同出口，同 tick 只扫描一次。
+        const routes = stat.routes ||= Object.create(null);
+        if (!routes[mineRoom]) {
+            const lanes = new Set<number>();
+            const gates = new Map<string, any>();
+            for (const source of Object.values(Memory.rooms?.[mineRoom]?.[pro.stationName] || {}) as any[]) {
+                if (!source?.id) continue;
+                for (const p of pro.getOuterRoadPath(source) || []) {
+                    if (p.roomName !== homeName) continue;
+                    lanes.add(p.x * 50 + p.y);
+                    if (p.x === 0 || p.x === 49 || p.y === 0 || p.y === 49) gates.set(source.id, p);
                 }
-                lanesByRoom[mineRoom] = lanes;
             }
+            let fallback = gates.values().next().value;
+            if (!fallback) {
+                const dir = Game.map?.findExit?.(homeName, mineRoom);
+                if ([1, 3, 5, 7].includes(dir)) fallback = pos.findClosestByRange?.(dir);
+                // 暂无可用路线时，选择最近一侧，仍然禁止在核心区域待命。
+                if (!fallback) fallback = [{x:0,y:pos.y}, {x:49,y:pos.y}, {x:pos.x,y:0}, {x:pos.x,y:49}]
+                    .sort((a,b) => pos.getRangeTo(a.x,a.y) - pos.getRangeTo(b.x,b.y))[0];
+            }
+            routes[mineRoom] = { lanes, gates, fallback };
         }
+        const { lanes, gates, fallback } = routes[mineRoom];
+        const gate = gates.get(data?.id) || fallback;
+        const westEast = gate.x === 0 || gate.x === 49;
+        const line = westEast ? gate.y : gate.x;
+        const edge = westEast ? gate.x : gate.y;
         const tileOk = (x: any, y: any, skip?: Set<number>) => {
             if (x < 1 || x > 48 || y < 1 || y > 48) return false;
             const key = x * 50 + y;
-            if (around.has(key) || (lanes && lanes.has(key))) return false;
+            const depth = Math.abs((westEast ? x : y) - edge);
+            if (depth < 2 || depth > 5 || Math.abs((westEast ? y : x) - line) > 12) return false;
+            if (around.has(key) || lanes.has(key)) return false;
+            if (threats.some(h => Math.max(Math.abs(h.pos.x - x), Math.abs(h.pos.y - y)) <= 4)) return false;
+            if (room.lookForAt?.(LOOK_POWER_CREEPS, x, y)?.length) return false;
             if (skip && skip.has(key)) return false;
             if (terrain.get(x, y) & TERRAIN_MASK_WALL) return false;
             const structures = typeof room.lookForAt === "function" ? room.lookForAt(LOOK_STRUCTURES, x, y) || [] : [];
@@ -277,8 +293,12 @@ export const sourceMethods4: any = {
             room._outerRetreatParkClaims = new Set();
         }
         const claimed: Set<number> = room._outerRetreatParkClaims;
-        if (tileOk(pos.x, pos.y)) {
-            if (mem.outerRetreatPark) delete mem.outerRetreatPark;
+        const parked = mem.outerRetreatPark;
+        const assigned = parked?.room === homeName && parked.x === pos.x && parked.y === pos.y;
+        const overflow = Math.abs((westEast ? pos.x : pos.y) - edge) > 3;
+        if ((!overflow || assigned) && tileOk(pos.x, pos.y)) {
+            if (overflow) parked.t = tick;
+            else if (mem.outerRetreatPark) delete mem.outerRetreatPark;
             if (mem.dontPullMe) mem.dontPullMe = false; // 待命时不钉住格子，过路爬可对穿
             // 首辆车停在窄口时，后车会反复对穿。只给仍堵在非停车格上的邻车让位，
             // 直接进入相邻空位，不调用寻路，也不让两辆已停稳的车互相触发。
@@ -291,7 +311,8 @@ export const sourceMethods4: any = {
                 if (queue.length) {
                     for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
                         const x = pos.x + dx, y = pos.y + dy, key = x * 50 + y;
-                        if ((!dx && !dy) || claimed.has(key) || !tileOk(x, y)
+                        if ((!dx && !dy) || Math.abs((westEast ? x : y) - edge) > 3
+                            || claimed.has(key) || !tileOk(x, y)
                             || queue.some((c: any) => c.memory.outerRetreatPark.x === x && c.memory.outerRetreatPark.y === y)
                             || room.lookForAt(LOOK_CREEPS, x, y).length
                             || room.lookForAt(LOOK_POWER_CREEPS, x, y).length) continue;
@@ -305,7 +326,7 @@ export const sourceMethods4: any = {
         let park = mem.outerRetreatPark;
         if (park && (park.room !== homeName || typeof park.t !== "number" || tick - park.t >= 60
             || typeof park.x !== "number" || typeof park.y !== "number"
-            || !tileOk(park.x, park.y))) {
+            || claimed.has(park.x * 50 + park.y) || !tileOk(park.x, park.y))) {
             park = undefined;
         }
         if (park && typeof room.lookForAt === "function") {
@@ -315,7 +336,8 @@ export const sourceMethods4: any = {
         if (park) {
             claimed.add(park.x * 50 + park.y);
             if (!creep.fatigue && (pos.x !== park.x || pos.y !== park.y)) {
-                creep.moveTo(new RoomPosition(park.x, park.y, homeName), { range: 0, maxRooms: 1, reusePath: 4 });
+                const code = creep.moveTo(new RoomPosition(park.x, park.y, homeName), { range: 0, maxRooms: 1, reusePath: 4 });
+                if (code === ERR_NO_PATH || code === ERR_INVALID_ARGS) delete mem.outerRetreatPark;
             }
             return true;
         }
@@ -333,22 +355,23 @@ export const sourceMethods4: any = {
         const skip = new Set<number>();
         for (let attempt = 0; attempt < 3; attempt++) {
             let pick: any = null;
-            for (let r = 1; r <= 49 && !pick; r++) {
-                const scan = (x: any, y: any) => {
-                    if (pick) return;
-                    const key = x * 50 + y;
-                    if (taken.has(key) || claimed.has(key) || (x === pos.x && y === pos.y)) return;
-                    if (!tileOk(x, y, skip)) return;
-                    pick = { x, y };
-                };
-                for (let dx = -r; dx <= r && !pick; dx++) {
-                    scan(pos.x + dx, pos.y - r);
-                    scan(pos.x + dx, pos.y + r);
+            // 出口狭窄或常规车位已满时才退到 4~5 格，仍不回主房核心。
+            for (const depths of [[2, 3], [4, 5]]) {
+                for (let off = 0; off <= 12 && !pick; off++) {
+                    for (const delta of off ? [-off, off] : [0]) {
+                        for (const depth of depths) {
+                            const inward = edge === 0 ? depth : 49 - depth;
+                            const x = westEast ? inward : line + delta;
+                            const y = westEast ? line + delta : inward;
+                            const key = x * 50 + y;
+                            if (taken.has(key) || claimed.has(key) || !tileOk(x, y, skip)) continue;
+                            pick = { x, y };
+                            break;
+                        }
+                        if (pick) break;
+                    }
                 }
-                for (let dy = -r + 1; dy <= r - 1 && !pick; dy++) {
-                    scan(pos.x - r, pos.y + dy);
-                    scan(pos.x + r, pos.y + dy);
-                }
+                if (pick) break;
             }
             if (!pick) break;
             const key = pick.x * 50 + pick.y;

@@ -1,6 +1,6 @@
 // 2026-12-28 shard2 E58S26 regression: while an outer mine is under NPC invader raid,
 // non-combat carriers still inside the home room must not freeze on roads/core lanes.
-// outerRetreatMove must park them on a nearby safe off-road tile (outside storage core,
+// outerRetreatMove must park them on a safe off-road tile at the route exit (outside storage core,
 // spawn hatch zones, structures/sites, and the mine's cached road lane), keep the
 // chosen tile cached across ticks, and leave creeps already on a safe tile still.
 const assert = require("node:assert/strict");
@@ -58,6 +58,10 @@ try {
     ST.outerRetreatMineSide = () => null; // non-adjacent mine (E55S25/E56S25 from E58S26)
     ST.outerRetreatEdgeDistance = () => -2;
 
+    const route = (x, y, id = "srcOut") => ({ id, roomName: MINE,
+        roadPathStr: ST.serializeOuterRoadPath([{x, y, roomName: HOME}]) });
+    s.Memory.rooms[MINE] = { stationSources: { srcOut: route(0, 27) } };
+
     // 1. Creep frozen on a core road tile relocates to a safe off-road tile.
     {
         const room = makeRoom([[11, 12], [15, 8]]); // (15,8) road must be skipped
@@ -95,11 +99,27 @@ try {
         s.Game.time -= 1;
     }
 
+    // Existing interior parking memory must not keep a carrier near storage.
+    {
+        const room = makeRoom([[2, 27]]);
+        const used = new Set();
+        for (let i = 0; i < 14; i++) {
+            const moves = [];
+            const c = makeCreep("queue"+i, 15, 15, room, MINE, moves);
+            c.memory.outerRetreatPark = {x: 16, y: 15, room: HOME, t: s.Game.time};
+            ST.outerRetreatMove(c, false);
+            const [m] = moves;
+            assert.ok(m && [2,3].includes(m.x) && Math.abs(m.y-27) <= 12);
+            assert.notEqual(K(m.x,m.y), K(2,27));
+            used.add(K(m.x,m.y));
+        }
+        assert.equal(used.size, 14);
+    }
     // 3. Creep already on a safe off-road tile stays put (no move intent).
     {
         const room = makeRoom([[11, 12], [15, 8]]);
         const moves = [];
-        const creep = makeCreep("c_parked", 20, 20, room, MINE, moves);
+        const creep = makeCreep("c_parked", 2, 27, room, MINE, moves);
         room._creeps = [creep];
         ST.outerRetreatMove(creep, false);
         assert.equal(moves.length, 0, "creep already parked safely must not move");
@@ -108,36 +128,56 @@ try {
 
     // 4. Cached road lane tile is avoided even when it is otherwise free.
     {
-        const room = makeRoom([[11, 12]]); // (15,8) is plain terrain, only reachable as lane
+        const room = makeRoom([[11, 12]]);
         const moves = [];
         const creep = makeCreep("c_lane", 11, 12, room, MINE, moves);
         room._creeps = [creep];
-        // First free tile outside core would be (15,8); mark it as the mine's road lane.
-        const path = [{ x: 15, y: 8, roomName: HOME }];
+
+        const path = [{x:0,y:27,roomName:HOME},{ x: 2, y: 27, roomName: HOME }];
         s.Memory.rooms[MINE] = { stationSources: { srcOut: { id: "srcOut", roomName: MINE, roadPathStr: ST.serializeOuterRoadPath(path) } } };
         ST.outerRetreatMove(creep, false);
         assert.equal(moves.length, 1);
-        assert.notDeepEqual([moves[0].x, moves[0].y], [15, 8], "must not park on the mine's cached road lane");
-        delete s.Memory.rooms[MINE];
+        assert.notDeepEqual([moves[0].x, moves[0].y], [2, 27], "must not park on the mine's cached road lane");
+        s.Memory.rooms[MINE].stationSources.srcOut = route(0, 16);
     }
 
     // The first carrier should clear a narrow entrance without taking the follower's slot.
     {
-        const room = makeRoom([[17, 17]], [30, 30], null);
-        const lead = makeCreep("lead", 16, 16, room, MINE, []);
-        const tail = makeCreep("tail", 17, 17, room, MINE, []);
+        const room = makeRoom([[4, 17]], [30, 30], null);
+        const lead = makeCreep("lead", 3, 16, room, MINE, []);
+        const tail = makeCreep("tail", 4, 17, room, MINE, []);
         tail.memory.outerRaidWaitRoom = MINE;
-        tail.memory.outerRetreatPark = { x: 15, y: 15, room: HOME, t: s.Game.time };
+        tail.memory.outerRetreatPark = { x: 2, y: 15, room: HOME, t: s.Game.time };
         lead.pos.findInRange = () => [lead, tail];
         const moves = [];
         lead.pos.getDirectionTo = (x, y) => [x, y];
         lead.move = dir => { moves.push(dir); return s.OK; };
         ST.outerRetreatMove(lead, false);
-        assert.deepEqual(moves, [[15, 16]]);
-        assert.ok(room._outerRetreatParkClaims.has(K(15, 16)));
-        tail.pos = new s.RoomPosition(16, 15, HOME);
+        assert.deepEqual(moves, [[2, 16]]);
+        assert.ok(room._outerRetreatParkClaims.has(K(2, 16)));
+        tail.pos = new s.RoomPosition(2, 15, HOME);
         ST.outerRetreatMove(lead, false);
         assert.equal(moves.length, 1, "safe neighbors do not trigger mutual shuffling");
+    }
+    for (const [x,y,tx,ty] of [[49,21,47,21],[20,0,20,2],[21,49,21,47]]) {
+        const moves = [];
+        s.Memory.rooms[MINE].stationSources.srcOut = route(x, y);
+        ST.outerRetreatMove(makeCreep("other", 20, 20, makeRoom(), MINE, moves), false);
+        assert.deepEqual([moves[0].x,moves[0].y], [tx,ty]);
+    }
+    {
+        const room = makeRoom();
+        room.getTerrain = () => ({get: x => x <= 3 ? s.TERRAIN_MASK_WALL : 0});
+        s.Memory.rooms[MINE].stationSources.srcOut = route(0, 27);
+        const moves = [];
+        const c = makeCreep("overflow", 20, 20, room, MINE, moves);
+        ST.outerRetreatMove(c, false);
+        assert.equal(moves[0].x, 4);
+        c.pos = new s.RoomPosition(4, 27, HOME);
+        c.pos.findClosestByRange = () => null;
+        s.Game.time++;
+        ST.outerRetreatMove(c, false);
+        assert.equal(moves.length, 1, "overflow slot stays stable");
     }
     console.log("test-outer-retreat-park ok");
 } finally {
