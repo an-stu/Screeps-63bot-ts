@@ -187,6 +187,7 @@ function simulateOneVsOne(myBodyParts, skSpec, myStart, options = {}) {
         return d <= range && (fopts && fopts.filter ? fopts.filter(e) : true);
     });
     const objMap = { sk1: sk };
+    s.Memory.rooms = s.Memory.rooms || {}; s.Memory.rooms[ROOM_NAME] = Object.assign({}, s.Memory.rooms[ROOM_NAME], { outerLairCount: (room.lairs && room.lairs.length) || 1 });
     s.Game.getObjectById = id => objMap[id] || null;
 
     my.memory.tasks = [{ taskName: 'outerDefense', id: 'srcTaskId', roomName: ROOM_NAME, x: skSpec.source.x, y: skSpec.source.y, defenseGroup: 0 }];
@@ -373,6 +374,7 @@ test('3. 非 Keeper 近战（Invader）行为与旧逻辑等价：range 1 只 at
     inv.pos = new RP(12, 10, ROOM_NAME);
     room.skList = [inv]; room.getHostileCreeps = () => [inv];
     room.lookForAt = () => [];
+    s.Memory.rooms = s.Memory.rooms || {}; s.Memory.rooms[ROOM_NAME] = Object.assign({}, s.Memory.rooms[ROOM_NAME], { outerLairCount: 1 });
     s.Game.getObjectById = id => (id === 'invId' ? inv : null);
 
     for (const [cx, cy] of [[11, 10], [10, 10]]) {
