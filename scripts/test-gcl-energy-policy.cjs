@@ -130,6 +130,30 @@ try {
     assert.ok(created.totalAmount >= 100000, `large batch buy order (got ${created.totalAmount})`);
     assert.ok(created.price >= avgPrice * 1.15);
 
+    // Full storage no longer shuts off terminal imports. Reserve 20k
+    // beyond existing compounds, and do not double-spend pending sends.
+    const {r:rich,flagObj:richFlag}=makeRoom("RICH",7,1000000,127000,true);
+    rich.terminal.store.GH=45000;
+    rich.terminal.store.getResTypeList=()=>["energy","GH"];
+    const sent=[];
+    s.ManagerRooms.getNormalRoom=()=>Array.from({length:10},(_,i)=>({
+        name:"supply"+i,terminal:{store:{energy:50000},send:(res,n)=>{sent.push(n);return s.OK;}}
+    }));
+    s.StationCarry.roomMassStoreCnt=(r,res)=>res==="energy"?500000:40000;
+    s.Game.map.getRoomLinearDistance=()=>2;
+    s.Utils.terminalLinked=()=>true;
+    s.StrategyGCLRoom.terminalProcess(richFlag,{name:"donor"});
+    assert.equal(sent.reduce((a,b)=>a+b,0),108000);
+    assert.ok(sent.length<=7);
+    const prevDeals=calls.deal.length;
+    s.StrategyGCLRoom.autoBuyGCLEnergyBoost(richFlag);
+    assert.equal(calls.deal.length,prevDeals);
+    assert.equal(rich._gclImportSpace,0);
+    const {r:bulk,flagObj:bulkFlag}=makeRoom("BULK",7,1000000,100000,true);
+    bulk.terminal.store.GH=45000;
+    s.StrategyGCLRoom.autoBuyGCLEnergyBoost(bulkFlag);
+    assert.equal(calls.create.find(o=>o.roomName==="BULK").totalAmount,135000);
+
     // --- Case 3: GCL room at RCL8 with full storage & full walls still NEVER sells energy ---
     gcl.level = 8;
     gcl.storage.store = storageStore(900000);

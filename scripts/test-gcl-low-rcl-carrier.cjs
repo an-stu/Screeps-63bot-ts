@@ -151,3 +151,39 @@ assert.equal(loadSt.length, 1, "GCLCarrier withdraws from home storage above res
 
 assert.equal(loadSt[0].id, "homeStorageId", "withdraws from home storage id");
 console.log("test-gcl-low-rcl-carrier ok");
+
+// An existing Terminal can supply local withdrawals even before send is available.
+for (const level of [1,2,3,4,5]) {
+    const stocked=setup({level,termActive:false,storageE:900000});
+    stocked.room.terminal.store.energy=230000;
+    runCarrierPass(stocked,1);
+    assert.equal(countTasks('GCLCarrier'),0,'no unnecessary external hauling at level '+level);
+}
+const combined=setup({level:4,termActive:false,storageE:110000});
+combined.room.terminal.store.energy=220000;
+runCarrierPass(combined,1);
+assert.equal(countTasks('GCLCarrier'),0,'combine both stores');
+const close=setup({level:5,termActive:false,storageE:120000});
+close.room.controller.progress=s.CONTROLLER_LEVELS[5]-125000;
+close.flag.memory.upgrader=['liveT3'];
+fakeObjects.liveT3={room:close.room,ticksToLive:1000,body:[{type:'work',hits:100,boost:'XGH2O'}]};
+runCarrierPass(close,1);
+assert.equal(countTasks('GCLCarrier'),0,'active boost can finish remaining progress');
+delete close.room._needsGclHaul;
+delete fakeObjects.liveT3.body[0].boost;
+runCarrierPass(close,1);
+assert.equal(countTasks('GCLCarrier'),1,'same stock without boost needs backup');
+console.log('PASS combined local GCL reserve, low-RCL haul stop and restart');
+
+const reset=setup({level:8,termActive:true,storageE:990000});
+reset.room.terminal.store.energy=95000;
+runCarrierPass(reset,1);
+assert.equal(countTasks("GCLClaim"),0,"give imports time before starting the next cycle");
+reset.room.terminal.store.energy=240000;
+runCarrierPass(reset,1);
+assert.equal(countTasks("GCLClaim"),1,"high reserve permits normal reset");
+const isolated=setup({level:8,termActive:true,storageE:990000});
+runCarrierPass(isolated,1);
+s.Game.time+=301;
+runCarrierPass(isolated,1);
+assert.equal(countTasks("GCLClaim"),1,"lack of imports must not lock a mature GCL room");

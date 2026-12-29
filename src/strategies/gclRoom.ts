@@ -31,6 +31,52 @@ const GCL_HOME_STORAGE_MIN = 30000;
 const GCL_HOME_TERMINAL_KEEP = 20000;
 const GCL_MIN_UPGRADERS_LOW_RCL = 2;
 
+// Reserve receiving space for boosts/OPS even if the API reports null capacity.
+const GCL_TERMINAL_HEADROOM = 20000;
+const GCL_TERMINAL_TARGET = 250000;
+function terminalBudget(room: any): number {
+    const store = room.terminal?.store;
+    if (!store) return 0;
+    const energy = store.energy || 0;
+    const cap = store.getCapacity?.() || TERMINAL_CAPACITY;
+    const used = store.getUsedCapacity?.() ?? Object.values(store).reduce<number>((n, v) =>
+        n + (typeof v === "number" ? v : 0), 0);
+    return Math.max(0, Math.min(GCL_TERMINAL_TARGET, cap - (used - energy) - GCL_TERMINAL_HEADROOM));
+}
+
+function localEnergy(room: any): number {
+    return (room.storage?.store.energy || 0) + (room.terminal?.store.energy || 0);
+}
+
+// At low RCL the old buildings still allow withdrawal, but the terminal
+// cannot receive sends. Use observed WORK boosts, never assume future T3.
+function needsGclHaul(room: any, flag: any): boolean {
+    if (!room?.my) return true;
+    if (room.level >= 6 && room.terminal?.isActive?.()) return false;
+    const energy = localEnergy(room);
+    if (energy < 50000) return true;
+    if (room.level >= 6) return energy < 300000;
+    if (room._needsGclHaul !== undefined) return room._needsGclHaul;
+    let remaining = -(room.controller.progress || 0);
+    for (let level = room.level; level < 6; level++) remaining += CONTROLLER_LEVELS[level];
+    let work = 0;
+    let progress = 0;
+    for (const id of flag.memory.upgrader || []) {
+        const c: any = Game.getObjectById(id);
+        if (!c || c.spawning || c.room?.name !== room.name) continue;
+        for (const part of c.body || []) {
+            if (part.type !== WORK || !part.hits) continue;
+            work++;
+            progress += (part.boost && (BOOSTS as any)[WORK][part.boost]?.upgradeController) || 1;
+        }
+    }
+    const multiplier = work ? progress / work : 1;
+    // 300k is the threshold for starting long-distance deliveries, not
+    // a claim that 300k covers a complete upgrade cycle.
+    const need = Math.min(300000, Math.ceil(Math.max(0, remaining) / multiplier) + 50000);
+    return room._needsGclHaul = energy < need;
+}
+
 /** 供能房可供外送的能量来源：优先 storage（>3 万），其次 terminal 富余（>2 万）；都不足返回 undefined。 */
 function gclSupplyDonor(spawnRoom: any): any {
     if (!spawnRoom) return undefined;
@@ -111,16 +157,27 @@ Creep.prototype.GCLCenterCarrier = function (this: any): void {
         }
     }
 
-    // 4) storage 太空而 terminal 能量很多：terminal → storage
-    if (storage.store.getFreeCapacity(RESOURCE_ENERGY) > 2000 && terminal.store[RESOURCE_ENERGY] > 100000) {
-        const ops = { resType: RESOURCE_ENERGY };
+    // Keep energy at both sets of upgrader positions. Avoid moving the
+    // same load twice when there is no room left in either structure.
+    if (this.room.level < 6 || terminal.isActive?.() === false) return;
+    const target = terminalBudget(this.room);
+    const energy = terminal.store.energy || 0;
+    const storageEnergy = storage.store.energy || 0;
+    const free = storage.store.getFreeCapacity(RESOURCE_ENERGY) || 0;
+    // Leave a refill window when storage still has room for bulk imports.
+    const floor = storageEnergy < 100000 ? 50000 : free > 50000 ? Math.max(50000, target - 25000) : target;
+    const excess = energy - floor;
+    if (free >= 2000 && excess >= 2000) {
+        const ops = { resType: RESOURCE_ENERGY, resCount: Math.min(free, excess, 2000) };
         return this.addTaskAndExec([UtilsTask.task(storage, "fillRes", "registerUsed", ops),
             UtilsTask.task(terminal, "carryRes", "registerUsed", ops)]);
     }
-    // 5) storage 太满而 terminal 空了：storage → terminal
-    if (storage.store[RESOURCE_ENERGY] > 300000 && terminal.store[RESOURCE_ENERGY] < 94000
-        && terminal.store.getFreeCapacity(RESOURCE_ENERGY) > 2000) {
-        const ops = { resType: RESOURCE_ENERGY };
+    // Preserve the next cycle's storage stock. Let imports cover a larger
+    // deficit, except when terminal-side upgraders are running dry.
+    const available = energy < 50000 ? storageEnergy - 300000
+        : free <= 50000 ? storageEnergy - (ENERGY_HOLD_DEFAULT + 50000) : 0;
+    if (available >= 2000 && energy < target - 4000 && !this.room._gclInbound) {
+        const ops = { resType: RESOURCE_ENERGY, resCount: Math.min(available, target - energy, 2000) };
         return this.addTaskAndExec([UtilsTask.task(terminal, "fillRes", "registerUsed", ops),
             UtilsTask.task(storage, "carryRes", "registerUsed", ops)]);
     }
@@ -176,7 +233,13 @@ Creep.prototype.GCLUpgraderNoStorage = function (this: any): void {
         this.memory.dontPullMe = true;
         return;
     }
-    if (this.memory.gclPos) {
+    if (this.room.storage && this.room.terminal && (!this.room.storage.store.energy || !this.room.terminal.store.energy)) {
+        const source = this.room.storage.store.energy ? this.room.storage : this.room.terminal;
+        if (source.store.energy && !this.pos.isNearTo(source)) {
+            delete this.memory.gclPos;
+            this.moveTo(source, {range:1, reusePath:5});
+        }
+    } else if (this.memory.gclPos) {
         const gclPos = new RoomPosition(this.memory.gclPos.x, this.memory.gclPos.y, this.memory.gclPos.roomName);
         if (this.pos.inRangeTo(gclPos, 1)) {
             if (!this.pos.isEqualTo(gclPos)) this.moveTo(gclPos);
@@ -250,6 +313,10 @@ Creep.prototype.GCLCarrier = function (this: any): void {
     const spawnRoom = flag.getRoom();
     if (!spawnRoom) return;
     if (this.storeEmpty()) {
+        if (flag.room && !needsGclHaul(flag.room, flag)) {
+            this.popTask().addTask(UtilsTask.taskData("recycleCreep"));
+            return;
+        }
         const donor = gclSupplyDonor(spawnRoom);
         if (donor) {
             this.addTask(UtilsTask.task(donor, "carryRes", undefined, { resType: RESOURCE_ENERGY }));
@@ -329,7 +396,7 @@ const pro: any = {
      */
     getUpgraderCntNeed(flag: any, room: any): number {
         if (room._upgraderCntNeed === undefined) {
-            let upgraderCntNeed = room.storage ? (room.storage.store[RESOURCE_ENERGY] / 70000) : 2;
+            let upgraderCntNeed = room.storage ? (localEnergy(room) / 70000) : 2;
             // RCL<6 保底 2 只升级爬：storage 为 0 时不归零，配合 GCLCarrier 送能形成正循环。
             if (room.level < 6) upgraderCntNeed = Math.max(GCL_MIN_UPGRADERS_LOW_RCL, upgraderCntNeed);
             if (room.level >= 8) upgraderCntNeed = 0;
@@ -352,16 +419,16 @@ const pro: any = {
         flag.memory.upgrader = (flag.memory.upgrader || []).filter((e: string) => Game.getObjectById(e as any));
         flag.memory.carrier = (flag.memory.carrier || []).filter((e: string) => Game.getObjectById(e as any));
         const upgraderCnt = flag.memory.upgrader.map((e: string) => Game.getObjectById(e as any))
-            .filter((e: any) => room.level >= 6 || (e.ticksToLive || 1500) > 150).length;
+            .filter((e: any) => room?.level >= 6 || (e.ticksToLive || 1500) > 150).length;
         const carrierCnt = flag.memory.carrier.map((e: string) => Game.getObjectById(e as any))
-            .filter((e: any) => room.level >= 6 || (e.ticksToLive || 1500) > 150).length;
+            .filter((e: any) => room?.level >= 6 || (e.ticksToLive || 1500) > 150).length;
 
         const pc: any = Game.powerCreeps[flag.getNameSplit()[2]];
         if (pc && pc.ticksToLive > 500 && pc.isFree()) {
             if (pc.powers[PWR_OPERATE_STORAGE]) energyHold = ENERGY_HOLD_WITH_OPERATE_STORAGE;
             if (room && room.my && !room.controller.isPowerEnabled) {
                 if (upgraderCnt <= 6 || room.level >= 5) pc.addTask(UtilsTask.task(room.controller, "roomPowerEnable"));
-            } else if (room.controller.isPowerEnabled && room.level >= 6 && room.storage && room.terminal
+            } else if (room?.controller?.isPowerEnabled && room.level >= 6 && room.storage && room.terminal
                 && pc.needOpStorage(room.storage)) {
                 // 判据统一到 needOpStorage：原来这里是「能量 > 90 万 + ops ≥ 100」，
                 // 对 T3 储备房（storage 4.7M 化合物、能量仅 14 万）恒假，效果断档后自锁。
@@ -374,26 +441,31 @@ const pro: any = {
         if (!room || !room.my || room.level === 8
             || (room.level === 7 && room.controller.progressTotal - room.controller.progress < 80000)) {
             const claimer = Game.getObjectById(flag.memory.claimer);
-            if (!claimer && (!room.storage || room.storage.store[RESOURCE_ENERGY] > energyHold)) {
+            // At the end of a cycle keep filling the Terminal before sending
+            // the claimer. A disconnected room must still be able to cycle.
+            const ready = !room?.my || !room.terminal?.isActive?.()
+                || (room.terminal.store.energy || 0) >= terminalBudget(room) - 20000;
+            if (!ready) flag.memory.reserveWaitSince ??= Game.time;
+            else delete flag.memory.reserveWaitSince;
+            if (!claimer && (ready || Game.time - flag.memory.reserveWaitSince >= 300)
+                && (!room?.storage || room.storage.store[RESOURCE_ENERGY] > energyHold)) {
                 const tasks = [UtilsTask.taskFlag(flag, "GCLClaim", "RegisterGCLClaim")];
                 StationHive.trySpawn(spawnRoom, spawnRoom.name, pro.claimer, pro.ClaimerRole, tasks);
             }
         }
 
         if (room) {
+            if (room.level < 7 || (room.level === 7 && room.controller.progressTotal - room.controller.progress >= 80000))
+                delete flag.memory.reserveWaitSince;
             if (!flag.centerCarrier && room.level >= 6 && room.terminal && room.storage) {
                 const tasks = [UtilsTask.taskFlag(flag, "GCLCenterCarrier", "RegisterGCLCenterCarrier")];
                 StationHive.trySpawn(spawnRoom, spawnRoom.name, pro.centerCarrier, pro.carrierRole, tasks);
             }
 
-            // 只有「RCL>=6 且 terminal 已激活」才改用 terminal 送能/买能而停派 GCLCarrier；
-            // RCL<6 即使已有 terminal（未激活、不能用 terminal.send）也必须派 GCLCarrier 背能。
-            const terminalSupply = room.level >= 6 && room.terminal && room.terminal.isActive();
-            let carrierCntNeed = terminalSupply ? 0 : ((!room.storage)
-                ? Math.min(GCL_MAX_CARRIERS, Math.max(2, upgraderCnt * 2))
-                : (3 - room.storage.store[RESOURCE_ENERGY] / 100000) * 3);
-            if (!terminalSupply) carrierCntNeed = Math.max(1, Math.min(GCL_MAX_CARRIERS, carrierCntNeed));
-            if (!terminalSupply && carrierCnt < carrierCntNeed && gclSupplyDonor(spawnRoom)) {
+            const carrierCntNeed = !needsGclHaul(room, flag) ? 0
+                : !room.storage ? Math.min(GCL_MAX_CARRIERS, Math.max(2, upgraderCnt * 2))
+                    : Math.max(1, Math.min(GCL_MAX_CARRIERS, Math.ceil((300000 - localEnergy(room)) / 50000)));
+            if (carrierCnt < carrierCntNeed && gclSupplyDonor(spawnRoom)) {
                 const tasks = [UtilsTask.taskFlag(flag, "GCLCarrier", "RegisterGCLCarrier")];
                 StationHive.trySpawn(spawnRoom, spawnRoom.name, pro.carrier, pro.carrierRole, tasks);
             }
@@ -419,7 +491,8 @@ const pro: any = {
      */
     movePos(flag: any): void {
         if (!flag.room) return;
-        const poss = flag._poss;
+        const available = [flag.room.storage, flag.room.terminal].filter(o => o?.store.energy > 0);
+        const poss = available.length === 1 ? flag._poss.filter((p: any) => p.isNearTo(available[0])) : flag._poss;
         let renewCnt = flag.room.level >= 6 ? (flag.room.level >= 7 ? 2 : 1) : 0;
         if (flag.room.lab.length === 0) renewCnt = 0; // 没有 lab 就不要 renew 了
         const getTTL = (a: any): number => (a.ticksToLive < 12 || !a.body.head().boost || a.memory.renewAble)
@@ -468,7 +541,7 @@ const pro: any = {
     /** 与其它正常房做化合物/能量的双向调剂（每次最多 7 次 send）。 */
     terminalProcess(flag: any, fromRoom: any): void {
         const room = flag.room;
-        if (!room.terminal || room.level < 6) return;
+        if (!room?.terminal || room.level < 6 || room.terminal.isActive?.() === false) return;
 
         const boostRes = GCL_BOOST_RES.filter((e: string) => StationCarry.roomMassStoreCnt(room, e) < 32000);
         let sentTime = 0;
@@ -482,31 +555,47 @@ const pro: any = {
         room.terminal.store.getResTypeList().filter((e: string) => !TERMINAL_AVOID_RES.has(e))
             .forEach((e: string) => room.terminal.send(e, room.terminal.store[e], fromRoom.name));
 
-        targetRooms.filter((e: any) => !e.terminal._send).forEach((targetRoom: any) => {
-            if (sentTime > TERMINAL_SEND_BUDGET) return;
-            boostRes.find((resType: string) => {
-                const resCnt = StationCarry.roomMassStoreCnt(targetRoom, resType);
-                if (resCnt > 6000) {
-                    targetRoom.terminal.send(resType, Math.min(resCnt - 6000, targetRoom.terminal.store[resType]), room.name);
-                    sentTime += 1;
-                }
-                return false;
-            });
-        });
-
-        sentTime = 0;
+        // Account for incoming intents before the engine updates the stores.
+        let free = room.terminal.store.getFreeCapacity?.() ?? Math.max(0, TERMINAL_CAPACITY
+            - (room.terminal.store.getUsedCapacity?.() ?? room.terminal.store.energy ?? 0));
+        const reserved = new Set<string>();
+        const needs = new Map<string, number>(boostRes.map((k: string) =>
+            [k, 32000 - StationCarry.roomMassStoreCnt(room, k)]));
+        for (const donor of targetRooms) {
+            if (sentTime >= TERMINAL_SEND_BUDGET || free <= 5000) break;
+            if (donor.terminal._send || donor.terminal.cooldown) continue;
+            for (const [res, need] of needs) {
+                if (need <= 0) continue;
+                const amount = Math.min(need, free - 5000, donor.terminal.store[res] || 0,
+                    StationCarry.roomMassStoreCnt(donor, res) - 6000);
+                if (amount < 100 || donor.terminal.send(res, amount, room.name) !== OK) continue;
+                needs.set(res, need - amount);
+                free -= amount;
+                reserved.add(donor.name);
+                sentTime++;
+                break;
+            }
+        }
         const myRoomEnergyCnt = StationCarry.roomMassStoreCnt(room, RESOURCE_ENERGY);
-        if (room.terminal.store[RESOURCE_ENERGY] < 150000) {
+        const target = terminalBudget(room);
+        let deficit = Math.min(free - GCL_TERMINAL_HEADROOM, target - (room.terminal.store.energy || 0));
+        if (deficit >= 10000) {
             targetRooms.filter((e: any) => Game.map.getRoomLinearDistance(e.name, room.name) <= 12 && !e.terminal._send)
                 .map((fromRoom2: any) => {
-                    if (sentTime > TERMINAL_SEND_BUDGET) return;
+                    if (sentTime >= TERMINAL_SEND_BUDGET || deficit < 1000 || reserved.has(fromRoom2.name)) return;
                     const energyCnt = StationCarry.roomMassStoreCnt(fromRoom2, RESOURCE_ENERGY);
                     if (energyCnt > 300000 || (myRoomEnergyCnt < 300000 && energyCnt > 150000)) {
-                        fromRoom2.terminal.send(RESOURCE_ENERGY, 20000, room.name);
-                        sentTime += 1;
+                        const amount = Math.min(20000, deficit);
+                        if (fromRoom2.terminal.send(RESOURCE_ENERGY, amount, room.name) === OK) {
+                            deficit -= amount;
+                            free -= amount;
+                            sentTime++;
+                        }
                     }
                 });
         }
+        room._gclImportSpace = Math.max(0, free - GCL_TERMINAL_HEADROOM);
+        if (sentTime) room._gclInbound = true;
     },
 
     /**
@@ -541,7 +630,7 @@ const pro: any = {
             return Math.max(0, cap - (st.energy || 0));
         };
         const storageFree = freeCap(storage.store, 1000000);
-        const termFree = freeCap(room.terminal.store, (global as any).TERMINAL_CAPACITY || 300000);
+        const termFree = Math.max(0, Math.min(room._gclImportSpace ?? Infinity, terminalBudget(room) - (room.terminal.store.energy || 0)));
         const myBuys = allOrders.filter((e: any) => e && e.remainingAmount > 0 && e.resourceType === RESOURCE_ENERGY
             && e.type === ORDER_BUY && e.roomName === room.name);
         for (let i = 1; i < myBuys.length; i++) Game.market.cancelOrder(myBuys[i].id);
@@ -567,8 +656,9 @@ const pro: any = {
         const target = Math.max(avg * 1.15, maxBuyPrice > 0 ? maxBuyPrice * 1.03 : 0, minSellPrice > 0 ? minSellPrice * 1.01 : 0);
         const price = Math.round(Math.min(priceCap, Math.max(target, avg * 1.05)) * 1000) / 1000;
 
-        if (storageFree > 50000 && termFree > 10000) {
-            const totalAmount = Math.max(100000, Math.min(300000, storageFree - 50000));
+        const demand = Math.max(0, storageFree - 50000) + termFree;
+        if (termFree > 10000 && demand >= 100000) {
+            const totalAmount = Math.min(300000, demand);
             if (!myOrder) {
                 Game.market.createOrder({ type: ORDER_BUY, resourceType: RESOURCE_ENERGY, price, totalAmount, roomName: room.name });
             } else if (Math.abs(myOrder.price - price) / Math.max(price, 0.001) > 0.02) {
@@ -576,11 +666,10 @@ const pro: any = {
             }
         }
 
-        if (room.terminal.cooldown || termFree < 1000) return;
-        let deals = 0;
+        if (room.terminal.cooldown || room._gclInbound || termFree < 1000) return;
         for (const o of extSells) {
-            const curFree = freeCap(room.terminal.store, (global as any).TERMINAL_CAPACITY || 300000);
-            if (deals >= 2 || curFree < 1000) break;
+            const curFree = Math.max(0, terminalBudget(room) - (room.terminal.store.energy || 0));
+            if (curFree < 1000) break;
             if (!(o.price <= Math.max(avg * 1.5, minSellPrice))) continue;
             let amt = Math.min(o.amount, curFree, 50000);
             let fee = Game.market.calcTransactionCost(amt, room.name, o.roomName) || 0;
@@ -594,7 +683,7 @@ const pro: any = {
             if (!Number.isFinite(amt) || amt < 500 || !Number.isFinite(fee) || fee > termEnergy()) continue;
             if (o.price + unitFeeRatio * avg > avg * 1.6) continue;
             const code = Game.market.deal(o.id, amt, room.name);
-            if (code === OK) deals++;
+            if (code === OK) break;
         }
     },
 
