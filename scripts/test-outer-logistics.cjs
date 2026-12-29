@@ -199,3 +199,16 @@ console.log('PASS no solo launch for unverified core wave; stale mixed intel exp
     assert.ok(d.nextMineralDetour>s.Game.time);
     console.log('PASS shared mineral Keeper bypass and no-route backoff');
 }
+
+{
+    const room={name:transit,lookForAt:(t,x,y)=>t===s.LOOK_CREEPS && x===48 && y===37 ? [{name:'blocker'}] : []};
+    const actor={name:'incoming',pos:new R(49,36,transit),room};
+    actor.pos.isBorder=()=>true;
+    s.Game.map.getRoomTerrain=()=>({get:()=>0});
+    const first=S.outerRoadLanding(actor,new R(48,37,transit));
+    assert.deepEqual([first.x,first.y],[48,36]);
+    const second=S.outerRoadLanding(actor,new R(48,37,transit));
+    assert.deepEqual([second.x,second.y],[48,35]);
+    assert.equal(S.outerRoadLanding(actor,new R(0,36,home)),undefined);
+    console.log('PASS occupied border landing selects distinct interior alternatives');
+}

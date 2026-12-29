@@ -558,6 +558,11 @@ export const sourceMethods4: any = {
         const here = path[index];
         const near = here && here.roomName === creep.pos.roomName
             ? Math.max(Math.abs(here.x - creep.pos.x), Math.abs(here.y - creep.pos.y)) : 999;
+        const landing = near === 1 && pro.outerRoadLanding(creep, here);
+        if (landing) {
+            task.returnPathIndex = index;
+            return creep.moveTo(landing, {range:0, maxRooms:1}) === OK;
+        }
         if (here && near <= 1 && pro.outerRoadPointOccupied(creep, here)) {
             // 这一侧已无下一格可跳 = 路点就是端点：交回调用方的 goTo 兜底。
             const skip = pro.skipOccupiedRoadPoint(path, index, direction, creep, 1);
@@ -659,6 +664,30 @@ export const sourceMethods4: any = {
         }
         return creep.moveTo(point, {range: 0, reusePath: 5, visualizePathStyle: {stroke: '#fffa00'}});
     },
+    // Moving to a point two tiles ahead can leave the unit on the
+    // border when the first tile is occupied. Step sideways into the room.
+    outerRoadLanding(creep: any, point: any) {
+        const pos = creep.pos;
+        if (!point || pos.roomName !== point.roomName || !pos.isBorder?.()
+            || pos.getRangeTo(point) !== 1 || !pro.outerRoadPointOccupied(creep, point)) return;
+        const vertical = pos.x === 0 || pos.x === 49;
+        const terrain = Game.map.getRoomTerrain(pos.roomName);
+        const room = creep.room;
+        const used = room._outerLandingTiles ||= new Set();
+        for (const offset of [0,-1,1]) {
+            const x = vertical ? (pos.x === 0 ? 1 : 48) : pos.x + offset;
+            const y = vertical ? pos.y + offset : (pos.y === 0 ? 1 : 48);
+            if (x < 1 || x > 48 || y < 1 || y > 48 || used.has(x*50+y)
+                || terrain.get(x,y) & TERRAIN_MASK_WALL) continue;
+            const tile = new RoomPosition(x,y,pos.roomName);
+            if (pro.outerRoadPointOccupied(creep, tile) || !pro.outerRoadTileWalkable(room.lookForAt(LOOK_STRUCTURES,x,y))) continue;
+            if (room.lookForAt(LOOK_POWER_CREEPS,x,y)?.length
+                || room.lookForAt(LOOK_SOURCES,x,y)?.length || room.lookForAt(LOOK_MINERALS,x,y)?.length) continue;
+            used.add(x*50+y);
+            return tile;
+        }
+        return undefined;
+    },
     /** 从缓存路线的第 index 格走到下一格（跨房时同理由 BetterMove 处理落点占用）。 */
     stepFromOuterRoadPoint(creep: any, roadPath: any, index: any, direction: any) {
         const next = roadPath[index + direction];
@@ -666,7 +695,7 @@ export const sourceMethods4: any = {
         if (next.roomName === creep.pos.roomName) {
             // 同 moveToOuterRoadPoint：不用裸 move（目标格被占时它返回 OK 但移动被
             // 静默取消，且无法对穿/拉人），交给 BetterMove。
-            return creep.moveTo(next, {range: 0, reusePath: 3});
+            return creep.moveTo(pro.outerRoadLanding(creep, next) || next, {range: 0, reusePath: 3});
         }
         // 跨房同理（0.78.224）：裸 move(exit) 落点格被占时被引擎静默取消，
         // moveTo(下一路点) 让 BetterMove 处理落点占用。
