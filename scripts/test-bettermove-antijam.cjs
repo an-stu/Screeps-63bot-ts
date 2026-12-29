@@ -176,17 +176,18 @@ for (const mode of ["fatigue", "noMoveParts", "dontPullMe"]) {
     const { s } = createBetterMoveWorld();
     const roomB = s.Game.rooms.E57S26 = {
         name: "E57S26", memory: {}, controller: { my: false },
-        find: (t) => (t === s.FIND_STRUCTURES ? [
+        find: (t) => (t === s.FIND_SOURCES ? [{pos:{x:11,y:11,roomName:"E57S26"}}] :
+            t === s.FIND_STRUCTURES ? [
             { structureType: "link", pos: { x: 10, y: 10, roomName: "E57S26" } },
         ] : []),
         lookForAt: () => [], getTerrain: () => ({ get: () => 0 }),
     };
     s.Game.rooms.E57S26 = roomB;
-    let linkCost = -1;
+    let linkCost = -1, sourceCost = -1;
     s.PathFinder.search = (from, goal, opts) => {
         if (from.roomName !== goal.pos.roomName && opts && opts.roomCallback) {
             const m = opts.roomCallback("E57S26");
-            if (m && typeof m.get === "function") linkCost = m.get(10, 10);
+            if (m && typeof m.get === "function") { linkCost = m.get(10, 10); sourceCost = m.get(11,11); }
         }
         return { incomplete: false, path: [
             { x: 20, y: 20, roomName: "E58S26" }, { x: 20, y: 20, roomName: "E57S26" }, { x: 21, y: 20, roomName: "E57S26" },
@@ -194,6 +195,7 @@ for (const mode of ["fatigue", "noMoveParts", "dontPullMe"]) {
     };
     const c = makeCreep(s, "shard2_xroom1", 20, 20, s.Game.rooms.E58S26);
     c.moveTo(new s.RoomPosition(21, 20, "E57S26"), { reusePath: 20 });
+    assert.equal(sourceCost, 255, "ordinary cross-room search must not step through a source on plain terrain");
     assert.equal(linkCost, 255, "uncached visible neighbor room callback cost matrix marks link unwalkable (255), not 0");
 }
 

@@ -388,6 +388,9 @@ function generateCostMatrix(room: any, pos: any): void {
     let clearDelay: any = Infinity;
     for (const object of blockedWallPoints) {
         x = object.pos.x; y = object.pos.y;
+        // Resource tiles can sit on plain terrain in custom worlds. Both
+        // movement modes must route around them, including normal march.
+        structureCostMat.set(x, y, unWalkableCCost);
         noStructureCostMat.set(x, y, unWalkableCCost);
     }
     const sites: any[] = room.controller && (room.controller.my || room.controller.safeMode)
