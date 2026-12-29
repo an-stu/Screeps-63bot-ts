@@ -272,9 +272,34 @@ export const sourceMethods4: any = {
                 && (room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y) || []).length) return false;
             return true;
         };
+        if (room._outerRetreatParkClaimsTick !== tick) {
+            room._outerRetreatParkClaimsTick = tick;
+            room._outerRetreatParkClaims = new Set();
+        }
+        const claimed: Set<number> = room._outerRetreatParkClaims;
         if (tileOk(pos.x, pos.y)) {
             if (mem.outerRetreatPark) delete mem.outerRetreatPark;
             if (mem.dontPullMe) mem.dontPullMe = false; // 待命时不钉住格子，过路爬可对穿
+            // 首辆车停在窄口时，后车会反复对穿。只给仍堵在非停车格上的邻车让位，
+            // 直接进入相邻空位，不调用寻路，也不让两辆已停稳的车互相触发。
+            if (!creep.fatigue && typeof creep.move === "function" && typeof pos.findInRange === "function") {
+                const queue = pos.findInRange(FIND_MY_CREEPS, 1).filter((c: any) => {
+                    const p = c.memory?.outerRetreatPark;
+                    return c.name !== creep.name && c.memory?.outerRaidWaitRoom === mineRoom
+                        && p?.room === homeName && tick - p.t < 60 && !tileOk(c.pos.x, c.pos.y);
+                });
+                if (queue.length) {
+                    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+                        const x = pos.x + dx, y = pos.y + dy, key = x * 50 + y;
+                        if ((!dx && !dy) || claimed.has(key) || !tileOk(x, y)
+                            || queue.some((c: any) => c.memory.outerRetreatPark.x === x && c.memory.outerRetreatPark.y === y)
+                            || room.lookForAt(LOOK_CREEPS, x, y).length
+                            || room.lookForAt(LOOK_POWER_CREEPS, x, y).length) continue;
+                        if (creep.move(pos.getDirectionTo(x, y)) === OK) claimed.add(key);
+                        return true;
+                    }
+                }
+            }
             return true;
         }
         let park = mem.outerRetreatPark;
@@ -287,11 +312,6 @@ export const sourceMethods4: any = {
             const occupied = room.lookForAt(LOOK_CREEPS, park.x, park.y) || [];
             if (occupied.some((c: any) => c && c.name !== creep.name)) park = undefined;
         }
-        if (room._outerRetreatParkClaimsTick !== tick) {
-            room._outerRetreatParkClaimsTick = tick;
-            room._outerRetreatParkClaims = new Set();
-        }
-        const claimed: Set<number> = room._outerRetreatParkClaims;
         if (park) {
             claimed.add(park.x * 50 + park.y);
             if (!creep.fatigue && (pos.x !== park.x || pos.y !== park.y)) {

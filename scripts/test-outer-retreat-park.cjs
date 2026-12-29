@@ -121,6 +121,24 @@ try {
         delete s.Memory.rooms[MINE];
     }
 
+    // The first carrier should clear a narrow entrance without taking the follower's slot.
+    {
+        const room = makeRoom([[17, 17]], [30, 30], null);
+        const lead = makeCreep("lead", 16, 16, room, MINE, []);
+        const tail = makeCreep("tail", 17, 17, room, MINE, []);
+        tail.memory.outerRaidWaitRoom = MINE;
+        tail.memory.outerRetreatPark = { x: 15, y: 15, room: HOME, t: s.Game.time };
+        lead.pos.findInRange = () => [lead, tail];
+        const moves = [];
+        lead.pos.getDirectionTo = (x, y) => [x, y];
+        lead.move = dir => { moves.push(dir); return s.OK; };
+        ST.outerRetreatMove(lead, false);
+        assert.deepEqual(moves, [[15, 16]]);
+        assert.ok(room._outerRetreatParkClaims.has(K(15, 16)));
+        tail.pos = new s.RoomPosition(16, 15, HOME);
+        ST.outerRetreatMove(lead, false);
+        assert.equal(moves.length, 1, "safe neighbors do not trigger mutual shuffling");
+    }
     console.log("test-outer-retreat-park ok");
 } finally {
     ST.outerRetreatState = origState;
