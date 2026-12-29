@@ -93,7 +93,7 @@ export const sourceMethods4: any = {
                 || structures.some((s: any) => s.structureType === STRUCTURE_ROAD);
             const safeStructures = (structures: any) => structures.every((s: any) =>
                 s.structureType !== STRUCTURE_CONTAINER && pro.outerRoadStructureWalkable(s));
-            if (edge >= 1 && edge <= 3 && x >= 1 && x <= 48 && y >= 1 && y <= 48
+            if (edge >= 2 && edge <= 3 && x >= 1 && x <= 48 && y >= 1 && y <= 48
                 && !local?.lookForAt?.(LOOK_CONSTRUCTION_SITES, x, y)?.length
                 && !threats.some((h: any) => creep.pos.getRangeTo(h.pos) <= 4)) {
                 const structures = structuresAt(x, y);
@@ -127,7 +127,7 @@ export const sourceMethods4: any = {
                 return null;
             };
             const near: any[] = [];
-            for (const dVal of [1, 2, 3]) {
+            for (const dVal of [2, 3]) {
                 const c = findAtDepth(dVal, false);
                 if (c) near.push(c);
             }
@@ -135,13 +135,27 @@ export const sourceMethods4: any = {
                 || a.tx - b.tx || a.ty - b.ty);
             let pick: any = near[0] || null;
             if (!pick) {
-                for (const dVal of [1, 2, 3]) {
+                for (const dVal of [2, 3]) {
                     pick = findAtDepth(dVal, true);
                     if (pick) break;
                 }
             }
+            if (!pick) pick = findAtDepth(1, false) || findAtDepth(1, true);
             if (!pick) return; // 本 tick 无空位就原地不动，绝不往 x=0 边界格挤
             if (pick.tx === x && pick.ty === y) return OK;
+            // An exit tile automatically crosses even while idle. Avoid stepping
+            // along the rail toward a distant parking slot when the lane is busy.
+            if (edge === 0 && creep.move && creep.pos.getDirectionTo) {
+                for (const delta of [0, -1, 1]) {
+                    const tx = horizontal ? x + delta : side === 7 ? 1 : 48;
+                    const ty = horizontal ? side === 1 ? 1 : 48 : y + delta;
+                    if (tx < 1 || tx > 48 || ty < 1 || ty > 48 || parking?.has(tx*50+ty)
+                        || terrain?.get(tx, ty) === TERRAIN_MASK_WALL || local?.lookForAt?.(LOOK_CREEPS, tx, ty)?.length
+                        || !safeStructures(structuresAt(tx, ty))) continue;
+                    parking?.add(tx*50+ty);
+                    return creep.move(creep.pos.getDirectionTo(new RoomPosition(tx, ty, roomName)));
+                }
+            }
             const result = creep.moveTo(new RoomPosition(pick.tx, pick.ty, roomName),
                 {range: 0, maxRooms: 1, maxOps: 250, reusePath: 4, ignoreCreeps: false});
             if (result === OK) parking?.add(pick.key);

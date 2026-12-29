@@ -1631,6 +1631,9 @@ function run(creep: any, task: any): any {
         }
         return approach(creep, task, mates, plan);
     }
+    // A ranged unit may already be in firing range on the arrival tile.
+    // Keep its shot and heal, but reserve the final move intent for entry.
+    const entering = plan.kind === "ranged" && mates.length === 1 && edgeDistance(creep.pos) === 0;
     op.arrived ??= Game.time;
     op.lowest = Math.min(op.lowest ?? 1, ...mates.map((c: any) => c.hits / c.hitsMax));
     const units = new Map<string, any>(intel.units.filter(Boolean).map((u: any) => [u.id, u]));
@@ -1641,7 +1644,13 @@ function run(creep: any, task: any): any {
         tryGarrison(creep, task);
         return;
     }
-    return plan.kind === "pair" ? fightPair(creep, task, op, mates, enemies) : fightSingle(creep, task, op, plan, enemies);
+    if (plan.kind === "pair") return fightPair(creep, task, op, mates, enemies);
+    const action = fightSingle(creep, task, op, plan, enemies);
+    if (entering && !op.result && !creep.fatigue) {
+        const inside = nearbyTiles(creep).slice(1).sort((a, b) => incomingAt(a, enemies) - incomingAt(b, enemies));
+        if (inside.length) moveOne(creep, inside[0]);
+    }
+    return action;
 }
 
 /** 侦察爬主循环（SCOUT）：tripwire 模式只守入口；一次性侦察完成任务立即自杀，不回主房 recycle。 */

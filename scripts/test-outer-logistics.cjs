@@ -212,3 +212,24 @@ console.log('PASS no solo launch for unverified core wave; stale mixed intel exp
     assert.equal(S.outerRoadLanding(actor,new R(0,36,home)),undefined);
     console.log('PASS occupied border landing selects distinct interior alternatives');
 }
+
+// A defender passing through a congested exit can push a waiting miner
+// onto the border. Walk inward first, then leave the arrival lane clear.
+{
+    const rn='E41S19', danger='E42S19';
+    s.Game.map.describeExits=()=>({3:danger});
+    s.Memory.rooms[danger]={outerRetreat:{npc:true,count:2,expireAt:s.Game.time+200}};
+    const room={name:rn,find:()=>[],lookForAt:()=>[]};
+    const creep={room,memory:{roomName:rn},headTask:()=>({roomName:danger}),pos:new R(49,31,rn)};
+    creep.pos.findClosestByRange=()=>null;
+    creep.pos.getDirectionTo=p=>{assert.equal(p.x,48);return 7;};
+    let intent;
+    creep.move=d=>{intent=d;return s.OK;};
+    creep.moveTo=p=>{intent=p.x;return s.OK;};
+    S.outerRetreatMove(creep,false);
+    assert.equal(intent,7);
+    creep.pos.x=48;
+    S.outerRetreatMove(creep,false);
+    assert.equal(intent,47);
+    console.log('PASS retreat leaves arrival lane free after a border push');
+}
