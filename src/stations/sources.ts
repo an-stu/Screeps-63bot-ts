@@ -1954,11 +1954,28 @@ Creep.prototype.harvestEnergyOuterCarry = function (this: any): void {
     // Decide before rebinding, parking or approaching the dock. A carrier
     // filled away from its container must be able to leave immediately.
     const keeperMine = boundStation && this.room.name === task.roomName && rm.outerLairCount > 0;
-    const returning = keeperMine && this.store[RESOURCE_ENERGY] > 0
-        && (lowForReturn || this.store.getFreeCapacity(RESOURCE_ENERGY) === 0);
-    if (keeperMine && !returning && !lowForReturn && pro.outerCarryKeeperLoot(this)) return;
+    // A loaded builder must not switch back to the dock after each step
+    // toward a shared site. Keep the work order until it finishes or expires.
+    const cargo = this.store[RESOURCE_ENERGY] > 0;
+    const returning = cargo && (lowForReturn || this.store.getFreeCapacity(RESOURCE_ENERGY) === 0);
+    if (task.sharedRoadSite) {
+        const site: any = Game.getObjectById(task.sharedRoadSite);
+        if (cargo && !lowForReturn && site?.structureType === STRUCTURE_ROAD && site.my
+            && site.pos.roomName === this.room.name && Game.time < task.sharedRoadUntil
+            && this.getActiveBodyparts(WORK) > 0 && !pro.outerRetreatCheck(this.room.name)) {
+            if (this.pos.inRangeTo(site, 3)) this.build(site);
+            else if (this.moveTo(site, {range: 3, maxRooms: 1, reusePath: 10}) === ERR_NO_PATH)
+                task.sharedRoadUntil = Game.time;
+            return;
+        }
+        delete task.sharedRoadSite;
+        delete task.sharedRoadUntil;
+        if (cargo) task.sharedRoadDone = true;
+    }
+    if (!cargo) delete task.sharedRoadDone;
+    if (keeperMine && !returning && !task.sharedRoadDone && !lowForReturn && pro.outerCarryKeeperLoot(this)) return;
     let sm: any;
-    if (boundStation && !returning) {
+    if (boundStation && !returning && !task.sharedRoadDone) {
         // 动态平衡（用户 2026-11-08）：车与源静态绑死时会出现「一个容器顶满压着
         // keeper 停采、另一个空仓养着闲车」的错位。改绑条件必须是**双向**的：
         // 自己空、邻居有货，或邻居顶格（≥1900 且比本侧多 200）。只在矿区房里、
@@ -2106,10 +2123,12 @@ Creep.prototype.harvestEnergyOuterCarry = function (this: any): void {
         // 同一出兵主房的共用走廊上若有其它矿站的路工地就在附近（如 E55S25 路线落在 E56S25/E57S25
         // 的工地），手上有能量的 WORK 车立刻顺路帮修（不必先在容器旁等攒批装满），
         // 避免本车任务绑在已完工矿点而共用工地长期 0 进度。
-        if (isRoadBuilder && home.name && !pro.outerRetreatCheck(this.room.name)
+        if (isRoadBuilder && !returning && !task.sharedRoadDone && home.name && !pro.outerRetreatCheck(this.room.name)
             && pro.nearestOuterSharedRoadSite) {
             const shared = pro.nearestOuterSharedRoadSite(home.name, this.pos, 25);
             if (shared) {
+                task.sharedRoadSite = shared.site.id;
+                task.sharedRoadUntil = Game.time + 80;
                 if (!this.pos.inRangeTo(shared.site, 3)) {
                     this.moveTo(shared.site, { range: 3, reusePath: 10, visualizePathStyle: { stroke: "#fffa00" } });
                 } else {
@@ -2124,7 +2143,7 @@ Creep.prototype.harvestEnergyOuterCarry = function (this: any): void {
         // 攒批回程：矿区还在出货（容器有货或 keeper 活着）就等到装满（FILL_WAIT），
         // 确实干涸则等 DRY_WAIT 后带货走。两个上限只为「绝不楔死」。
         // 只在**已到矿区**后才计等待（出库途中顺路捡能量不该累积 carryWait）。
-        if (!returning && task.roomName === this.room.name && this.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
+        if (!returning && !task.sharedRoadDone && task.roomName === this.room.name && this.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
             const cont: any = sm2 && Game.getObjectById(sm2[STRUCTURE_CONTAINER]);
             const dry = !cont || !(cont.store[RESOURCE_ENERGY] > 0);
             this.memory.carryWait = (this.memory.carryWait || 0) + 1;

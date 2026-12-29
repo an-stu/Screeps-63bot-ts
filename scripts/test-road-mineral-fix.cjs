@@ -235,7 +235,7 @@ function makeStore(init, cap = 200, capByRes = 2000) {
     s.Memory.rooms.E56S25 = s.Memory.rooms.E56S25 || {};
     s.Memory.rooms.E56S25[ST.stationName] = { ownSrcB: ownData };
 
-    const sharedSite = { structureType: s.STRUCTURE_ROAD, id: "sharedSite1", pos: { x: 38, y: 47, roomName: "E56S25" } };
+    const sharedSite = { my:true, structureType: s.STRUCTURE_ROAD, id: "sharedSite1", pos: { x: 38, y: 47, roomName: "E56S25" } };
     const offRouteSite = { structureType: s.STRUCTURE_ROAD, id: "offRouteSite", pos: { x: 12, y: 12, roomName: "E56S25" } };
     const containerObj = { id: "ownContB", pos: mkPos(38, 44, "E56S25"), store: makeStore({ energy: 800 }, 2000) };
     const roomObj = {
@@ -245,7 +245,7 @@ function makeStore(init, cap = 200, capByRes = 2000) {
     };
     s.Game.rooms.E56S25 = roomObj;
     s.Game.rooms.E58S26 = { name: "E58S26", storage: { id: "homeStor", pos: mkPos(25, 25, "E58S26") } };
-    s.Game.getObjectById = (id) => (id === "ownContB" ? containerObj : null);
+    s.Game.getObjectById = (id) => (id === "ownContB" ? containerObj : id === sharedSite.id ? sharedSite : null);
 
     const home = s.Game.rooms.E58S26;
     const mkWorkCarrier = (pos) => {
@@ -276,6 +276,20 @@ function makeStore(init, cap = 200, capByRes = 2000) {
     const farSite = mkWorkCarrier(mkPos(38, 43, "E56S25")); // range 4 to (38,47)
     farSite.harvestEnergyOuterCarry();
     assert.deepEqual(farSite._events, [["move", "sharedSite1"]], "WORK carrier moves within build range 3 toward sibling shared site");
+
+    farSite.pos = mkPos(38,44,"E56S25");
+    containerObj.pos = mkPos(38,42,"E56S25");
+    farSite.harvestEnergyOuterCarry();
+    assert.deepEqual(farSite._events[1], ["build","sharedSite1"], "stick to work after leaving the container");
+    const loaded = mkWorkCarrier(mkPos(38,44,"E56S25"));
+    loaded.store = makeStore({energy:1250},1250);
+    let dispatched;
+    loaded.addTask = tasks => { dispatched=tasks; return loaded; };
+    ST.outerRoadComplete = () => false;
+    loaded.harvestEnergyOuterCarry();
+    assert.equal(dispatched.taskName,"harvestEnergyOuterCarryRoadBuilder");
+    assert.equal(dispatched.roadDir,1);
+    assert.deepEqual(loaded._events,[], "full carrier does not switch back to the dock");
 
     // Off-route road site in same room is NOT selected by nearestOuterSharedRoadSite.
     const direct = ST.nearestOuterSharedRoadSite("E58S26", mkPos(12, 11, "E56S25"), 25);
