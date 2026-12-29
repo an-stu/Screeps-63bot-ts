@@ -797,7 +797,7 @@ function bypassRoomCallback(roomName: any): any {
 /** 同上，但只搜索 route 上的房间（跨房绕路用）。 */
 function bypassRoomCallbackWithRoute(roomName: any): any {
     if (roomName in route) {
-        if (isAvoidedRoom(roomName)) return false;
+        if (roomName !== bypassRoomName && isAvoidedRoom(roomName)) return false;
         if (roomName === bypassRoomName) {     // 在 findTemporalPath 函数里刚刚建立了 costMatrix
             costMat = bypassCostMat;
         } else {
@@ -901,6 +901,7 @@ function findTemporalPath(creep: any, toPos: any, ops: any): boolean {
 }
 
 let findPathIgnoreCondition: any;
+let searchOrigin: string;
 
 /** findPath 的 roomCallback：本房无矩阵时返回空矩阵（等价于只按地形），有视野障碍则叠加缓存矩阵。 */
 function roomCallback(roomName: any): any {
@@ -921,7 +922,8 @@ function roomCallback(roomName: any): any {
 /** 同上，但只搜 route 上的房间，避免 PathFinder 跑到 route 外的房里。 */
 function roomCallbackWithRoute(roomName: any): any {
     if (roomName in route) {
-        if (isAvoidedRoom(roomName)) return false;
+        // The avoid list forbids entering a room, never leaving it.
+        if (roomName !== searchOrigin && isAvoidedRoom(roomName)) return false;
         costMat = getRoomCostMat(roomName);
         if (userCostCallback) {
             const resultCostMat = userCostCallback(roomName, roomName in costMatrixCache ? costMat.clone() : new PathFinder.CostMatrix());
@@ -975,6 +977,7 @@ function findPath(fromPos: any, toPos: any, ops: any): any {
         PathFinderOpts.maxOps = ops.maxOps || 4000 + route.length ** 2 * 100;  // 跨 10 room 则有 4000+10*10*100=14000
         PathFinderOpts.maxRooms = PathFinderOpts.maxRooms || route.length + 1;
         route = route.reduce(routeReduce, { [fromPos.roomName]: 1 });   // key in Object 比 Array.includes 快
+        searchOrigin = fromPos.roomName;
         PathFinderOpts.roomCallback = roomCallbackWithRoute;
     } else {
         // 同上：同房目标的搜索范围固定在本房间。PathFinder 缺省 maxRooms=16，

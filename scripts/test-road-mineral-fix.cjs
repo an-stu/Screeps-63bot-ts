@@ -371,6 +371,17 @@ function makeStore(init, cap = 200, capByRes = 2000) {
     c3.moveTo(dst, { reusePath: 20 });
     assert.ok(routeCalls > rCallsAfterFirst, "new high-core avoid room invalidates previously cached path");
 
+    // Already inside a newly avoided room: the origin must remain searchable.
+    const trapped = Object.create(s.Creep.prototype);
+    Object.assign(trapped,{my:true,spawning:false,name:"core_escape",fatigue:0,
+        pos:new s.RoomPosition(38,1,"E56S26"),room:{name:"E56S26",find:()=>[],lookForAt:()=>[]},
+        body:[{type:"move",hits:100}],memory:{roomName:"E58S26"}});
+    routeRooms = [{room:"E57S26"},{room:"E58S26"}];
+    lastCbE56S26 = false;
+    trapped.moveTo(new s.RoomPosition(22,17,"E58S26"));
+    assert.notEqual(lastCbE56S26,false,"the origin is traversable to escape a newly avoided room");
+    assert.equal(lastRouteCost,Infinity,"an escape must not reopen the core to through traffic");
+
     // Core removed -> no longer avoided.
     s.Game.time++;
     delete s.Memory.rooms.E56S26.invaderCore;
