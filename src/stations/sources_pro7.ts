@@ -148,6 +148,21 @@ export const sourceMethods7: any = {
      * （4 个窝 = 6 次跨房寻路）被反复重算，那是 outerHarvestDefenser 1.16 CPU/只的主因。
      */
     outerDefenseLairGroups(room: any, lairs: any) {
+        // 不采矿物的 SK 房若编制只有 1 只防守爬：岗位分组直接只用活跃能量巢并合成单组，
+        // 使这一只防守爬的岗位覆盖全部能量源窝，不把 mineral 巢编进分组（用户 2026-12-29）。
+        if (room && pro.outerMineralOff(room.name)) {
+            const active = pro.defenseLairsForWork(room);
+            if (active.length) lairs = active;
+            if (active.length && pro.outerDefenseQuota(room, room.name) <= 1) {
+                const key0 = lairs.map((e: any) => e.id).join(",");
+                const mem0 = room.memory;
+                if (mem0.defenseLairGroupsKey !== key0 || !mem0.defenseLairGroups || mem0.defenseLairGroups.length !== 1) {
+                    mem0.defenseLairGroupsKey = key0;
+                    mem0.defenseLairGroups = [lairs.map((e: any) => e.id)];
+                }
+                return [lairs];
+            }
+        }
         const key = lairs.map((e: any) => e.id).join(",");
         const mem = room.memory;
         if (mem.defenseLairGroups && mem.defenseLairGroupsKey === key) {

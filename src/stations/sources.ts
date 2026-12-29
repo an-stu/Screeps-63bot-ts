@@ -1286,12 +1286,29 @@ Creep.prototype.outerDefense = function (this: any): void {
     //  1) 守卫半径内的窝区敌人（keeper 出窝）；
     //  2) 友军遇袭：敌人贴近任何己方爬（OUTER_DEFENSE_HELP_RADIUS）。
     // 威胁判定全房统一，但按分组纪律过滤（见下）。
-    const defenseThreats = pro.defenseHostiles(this.room).filter((e: any) => pro.outerHostileIsThreat(e));
+    let defenseThreats = pro.defenseHostiles(this.room).filter((e: any) => pro.outerHostileIsThreat(e));
+    const activeEnergyLairs = pro.defenseLairsForWork(this.room);
+    const allLairsNow = allLairsCached(this);
+    if (pro.outerMineralOff(this.room.name) && activeEnergyLairs.length < allLairsNow.length) {
+        // 用户 2026-12-29：不采矿物时不去打 mineral 的 Source Keeper。
+        // 旧 keeperOnly 过滤有「距任意友军≤8 格」OR 分支，搬运车路过 mineral 巢附近就会把 mineral keeper
+        // 拉进目标列表，单只防守爬被调去杀 mineral keeper 导致能量源 keeper 循环清不干净。
+        // 按 Keeper<lairId> 巢 ID 精确剔除非活跃巢来源的 keeper（其余 owner 不是 SK 的不动）。
+        const workIds = new Set(activeEnergyLairs.map((l: any) => l.id));
+        const allIds = new Set(allLairsNow.map((l: any) => l.id));
+        defenseThreats = defenseThreats.filter((e: any) => {
+            if (!e.owner || e.owner.username !== "Source Keeper") return true;
+            const lid = typeof e.name === "string" && e.name.indexOf("Keeper") === 0 ? e.name.slice(6) : "";
+            if (lid && workIds.has(lid)) return true;
+            if (lid && allIds.has(lid)) return false;
+            return activeEnergyLairs.some((l: any) => e.pos.getRangeTo(l.pos) <= OUTER_DEFENSE_GUARD_RADIUS);
+        });
+    }
     // 中九房只有 Source Keeper（没有 Invader 突袭）：全房 Keeper 视为同一场战斗，
     // 不按窝区半径裁剪，也不走普通外矿的 Invader 分组纪律；两只守军成对集火。
     const keeperOnly = defenseThreats.length > 0
         && defenseThreats.every((e: any) => e.owner && e.owner.username === "Source Keeper");
-    const activeLairs = keeperOnly ? pro.defenseLairsForWork(this.room) : allLairsCached(this);
+    const activeLairs = keeperOnly ? activeEnergyLairs : allLairsNow;
     let hostileCreeps = keeperOnly
         ? defenseThreats.filter((e: any) => activeLairs.some((l: any) => e.pos.getRangeTo(l.pos) <= OUTER_DEFENSE_GUARD_RADIUS)
             || alliesCached(this).some((c: any) => c.pos.getRangeTo(e.pos) <= OUTER_DEFENSE_HELP_RADIUS))
@@ -1341,8 +1358,10 @@ Creep.prototype.outerDefense = function (this: any): void {
             && h.hits < h.hitsMax);
         let pick: any;
         if (keeperOnly) {
-            // 同一目标：血量最低优先、id 定序，全部守军集火同一只 Keeper。
+            // 血量最低优先（先把已掉血的收掉，避免拖到 lair 300t 刷新替换成满血）；
+            // 血量相同（都是满血）时选**离自己最近**的那只，避免按 id 字典序跨半张图舍近求远。
             pick = hostileCreeps.slice().sort((a: any, b: any) => (a.hits - b.hits)
+                || this.pos.getRangeTo(a.pos) - this.pos.getRangeTo(b.pos)
                 || String(a.id).localeCompare(String(b.id)))[0];
         } else if (wounded.length) {
             wounded.sort((a: any, b: any) => (b.hitsMax - b.hits) - (a.hitsMax - a.hits)
