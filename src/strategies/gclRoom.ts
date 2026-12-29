@@ -6,15 +6,19 @@
  *  · 1 只 centerCarrier：站在旗上，在 storage/terminal/lab/spawn/tower 之间倒货；
  *  · N 只 upgrader：贴着 storage/terminal 升级，按 lab 数量做 renew / boost；
  *  · 若干 GCLCarrier：无 storage 阶段把能量从出兵房搬过来；
- *  · 1 只 claimer：房间掉级时补 claim（能量不足时先攒到 energyHold 再动）。
+ *  · 1 只 claimer：房间掉级时补 claim（重置前先核对本房储备）。
  * 空转约 1 CPU，属特色房间，不做优化。
  */
 
 /** 化合物升级表：低阶化合物满了就攒高阶。 */
 const BOOST_HIGH_LEVEL: { [res: string]: string } = { GH2O: "XGH2O", GH: "GH2O" };
-/** unclaim 前 storage 至少要留的能量（有 OPF 时提高到 250 万）。 */
-const ENERGY_HOLD_DEFAULT = 900000;
-const ENERGY_HOLD_WITH_OPERATE_STORAGE = 2500000;
+// Controller progress still required at the start of this level.
+function upgradeToSix(start: number): number {
+    let progress = 0;
+    for (let level = start; level < 6; level++) progress += CONTROLLER_LEVELS[level];
+    return progress;
+}
+const GCL_RESERVE_WAIT = 300;
 /** 每次 terminalProcess 最多发起多少次 send（防 CPU 爆掉）。 */
 const TERMINAL_SEND_BUDGET = 7;
 /** GCL 房优先屯的三种升级化合物。 */
@@ -49,10 +53,38 @@ function storageSpace(storage: any): number {
     const store = storage?.store;
     if (!store) return 0;
     const free = store.getFreeCapacity?.(RESOURCE_ENERGY);
-    if (typeof free === "number") return Math.max(0, free);
+    if (Number.isFinite(free)) return Math.max(0, free);
+    // On servers without a capacity reading use the actual effect on this
+    // storage, never the level of a PC that might be busy or in another room.
+    const effect = storage.effects?.find((e: any) =>
+        (e.effect ?? e.power) === PWR_OPERATE_STORAGE && e.ticksRemaining > 0);
+    const bonus = effect ? (POWER_INFO[PWR_OPERATE_STORAGE].effect as number[])[effect.level - 1] || 0 : 0;
     const used = store.getUsedCapacity?.() ?? Object.values(store).reduce<number>((sum, v) =>
         sum + (typeof v === "number" ? v : 0), 0);
-    return Math.max(0, (store.getCapacity?.() || STORAGE_CAPACITY) - used);
+    return Math.max(0, (store.getCapacity?.() || STORAGE_CAPACITY + bonus) - used);
+}
+
+// Try to fill the available capacity first. After the grace period,
+// stop delaying GCL cycles for surplus that RCL1–6 will not consume.
+function resetReserveReady(room: any, memory: any): boolean {
+    if (!room?.my || !room.storage) {
+        delete memory.reserveWaitSince;
+        return true;
+    }
+    const stored = room.storage.store.energy || 0;
+    const terminal = room.terminal?.store.energy || 0;
+    const free = storageSpace(room.storage);
+    const usable = stored + free;
+    const minimum = Math.min(usable, Math.max(900000,
+        Math.min(Math.ceil(usable * 0.9), upgradeToSix(1) + 50000 - terminal)));
+    const full = free <= 10000 && (!room.terminal?.isActive?.()
+        || terminal >= terminalBudget(room) - 20000);
+    if (full && stored >= minimum) {
+        delete memory.reserveWaitSince;
+        return true;
+    }
+    memory.reserveWaitSince ??= Game.time;
+    return Game.time - memory.reserveWaitSince >= GCL_RESERVE_WAIT && stored >= minimum;
 }
 
 function localEnergy(room: any): number {
@@ -68,8 +100,7 @@ function needsGclHaul(room: any, flag: any): boolean {
     if (energy < 50000) return true;
     if (room.level >= 6) return energy < 300000;
     if (room._needsGclHaul !== undefined) return room._needsGclHaul;
-    let remaining = -(room.controller.progress || 0);
-    for (let level = room.level; level < 6; level++) remaining += CONTROLLER_LEVELS[level];
+    const remaining = upgradeToSix(room.level) - (room.controller.progress || 0);
     let work = 0;
     let progress = 0;
     for (const id of flag.memory.upgrader || []) {
@@ -422,8 +453,6 @@ const pro: any = {
         if (!spawnRoom) throw Error(flag.getRoomName() + " error : " + flag.name);
         if (spawnRoom.creeps("carrier").length === 0) return;
 
-        let energyHold = ENERGY_HOLD_DEFAULT;
-
         flag.memory.upgrader = (flag.memory.upgrader || []).filter((e: string) => Game.getObjectById(e as any));
         flag.memory.carrier = (flag.memory.carrier || []).filter((e: string) => Game.getObjectById(e as any));
         const upgraderCnt = flag.memory.upgrader.map((e: string) => Game.getObjectById(e as any))
@@ -433,7 +462,6 @@ const pro: any = {
 
         const pc: any = Game.powerCreeps[flag.getNameSplit()[2]];
         if (pc && pc.ticksToLive > 500 && pc.isFree()) {
-            if (pc.powers[PWR_OPERATE_STORAGE]) energyHold = ENERGY_HOLD_WITH_OPERATE_STORAGE;
             if (room && room.my && !room.controller.isPowerEnabled) {
                 if (upgraderCnt <= 6 || room.level >= 5) pc.addTask(UtilsTask.task(room.controller, "roomPowerEnable"));
             } else if (room?.controller?.isPowerEnabled && room.level >= 6 && room.storage && room.terminal
@@ -445,19 +473,11 @@ const pro: any = {
             }
         }
 
-        // 掉级/未占到：派 claimer（storage 能量不足 energyHold 时先攒能量）
+        // 仅在重置前等储备，失去所有权后不阻塞重新占领。
         if (!room || !room.my || room.level === 8
             || (room.level === 7 && room.controller.progressTotal - room.controller.progress < 80000)) {
             const claimer = Game.getObjectById(flag.memory.claimer);
-            // At the end of a cycle keep filling the Terminal before sending
-            // the claimer. A disconnected room must still be able to cycle.
-            const ready = !room?.my || !room.terminal?.isActive?.()
-                || (storageSpace(room.storage) <= 10000
-                    && (room.terminal.store.energy || 0) >= terminalBudget(room) - 20000);
-            if (!ready) flag.memory.reserveWaitSince ??= Game.time;
-            else delete flag.memory.reserveWaitSince;
-            if (!claimer && (ready || Game.time - flag.memory.reserveWaitSince >= 300)
-                && (!room?.storage || room.storage.store[RESOURCE_ENERGY] > energyHold)) {
+            if (!claimer && resetReserveReady(room, flag.memory)) {
                 const tasks = [UtilsTask.taskFlag(flag, "GCLClaim", "RegisterGCLClaim")];
                 StationHive.trySpawn(spawnRoom, spawnRoom.name, pro.claimer, pro.ClaimerRole, tasks);
             }

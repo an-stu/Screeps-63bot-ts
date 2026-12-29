@@ -220,3 +220,34 @@ waitStorage.room.storage.store.energy=999000;
 runCarrierPass(waitStorage,1);
 assert.equal(countTasks("GCLClaim"),1);
 console.log('PASS storage first, partial load, expanded capacity, emergency and reset');
+
+// The reset gate follows the active storage bonus, not the assigned PC.
+function reserveCase(level, energy, terminal=235000, other=0, waited=0, ttl=500) {
+    const env=setup({level:8,termActive:true,storageE:energy});
+    env.storage.store.X=other;
+    env.storage.effects=level?[{effect:s.PWR_OPERATE_STORAGE,level,ticksRemaining:ttl}]:[];
+    env.room.terminal.store.energy=terminal;
+    if(waited) env.flag.memory.reserveWaitSince=s.Game.time-waited;
+    runCarrierPass(env,1);
+    return countTasks("GCLClaim");
+}
+for(const [level,capacity] of [1000000,1500000,2000000,3000000,5000000,8000000].entries()){
+    assert.equal(reserveCase(level,capacity-10000),1);
+    assert.equal(reserveCase(level,capacity-10001),0);
+    const min=Math.min(capacity*0.9,1850200-235000);
+    assert.equal(reserveCase(level,min-1,235000,0,301),0);
+    assert.equal(reserveCase(level,min,235000,0,301),1);
+}
+assert.equal(reserveCase(1,1440000,235000,50000),1);
+assert.equal(reserveCase(1,990000,235000,0,0,0),1);
+assert.equal(reserveCase(4,1615200,0,0,301),0);
+assert.equal(reserveCase(4,1850200,0,0,301),1);
+s.Game.powerCreeps.P0={ticksToLive:900,isFree:()=>true,powers:{[s.PWR_OPERATE_STORAGE]:{level:5}},needOpStorage:()=>false};
+assert.equal(reserveCase(0,990000),1);
+s.Game.powerCreeps.P0.isFree=()=>false;
+assert.equal(reserveCase(2,990000,235000,0,301),0);
+const lost=setup({level:0,termActive:false,storageE:0});
+lost.room.my=false;
+runCarrierPass(lost,1);
+assert.equal(countTasks("GCLClaim"),1);
+console.log('PASS GCL reserve levels 0-5, expired effects, PC busy/free, non-energy stock and reclaim');
