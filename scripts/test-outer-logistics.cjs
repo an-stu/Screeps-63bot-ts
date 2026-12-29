@@ -161,3 +161,41 @@ s.Memory.rooms[core]={outerInvaderIntel:{mixed:true,raidUntil:s.Game.time-1},out
 defense.settleAbsent(core);
 assert.equal(expired.result,'expired-unconfirmed');
 console.log('PASS no solo launch for unverified core wave; stale mixed intel expires');
+
+// Three remote routes share a diagonal beside an ignored mineral Keeper.
+// Preserve both anchors and avoid a search per vehicle or per source.
+{
+    const roomName='E56S25';
+    const at=(x,y)=>new R(x,y,roomName);
+    R.prototype.isEqualTo=function(p){return this.x===p.x && this.y===p.y && this.roomName===p.roomName;};
+    const room=s.Game.rooms[roomName]={name:roomName,memory:{outerLairCount:4},mineral:{pos:at(38,40)}};
+    S.defenseLairs=()=>[{pos:at(37,38)}];
+    S.outerMineralOff=()=>true;
+    const points=[[39,46],[40,45],[41,44],[42,43],[43,42],[44,41],[45,40]].map(([x,y])=>at(x,y));
+    const safe=[[40,46],[41,46],[42,46],[43,46],[44,45],[44,44],[44,43],[44,42],[44,41]].map(([x,y])=>at(x,y));
+    let searches=0;
+    S.outerRoadRoomCallback=()=>({set(){}});
+    S.outerRoadSourceContainerPassThroughs=()=>[];
+    s.PathFinder.search=(start,goal,options)=>{
+        searches++;
+        assert.equal(options.maxRooms,1);
+        assert.equal(start.x,39);
+        assert.equal(goal.pos.x,44);
+        return {path:safe,incomplete:false};
+    };
+    for (let id=0;id<3;id++) {
+        const d={roomName:'E55S25',id:'source'+id};
+        const route=S.patchMineralCrossing(points,d);
+        assert.ok(route.every(p=>p.getRangeTo(room.mineral.pos)>5));
+        assert.equal(route.at(-1).x,45);
+        assert.equal(S.patchMineralCrossing(route,d),undefined);
+    }
+    assert.equal(searches,1);
+    delete room._mineralDetours;
+    s.PathFinder.search=()=>({incomplete:true,path:[]});
+    const d={roomName:'E55S25',id:'failed',roadPathStr:'original'};
+    assert.equal(S.patchMineralCrossing(points,d),undefined);
+    assert.equal(d.roadPathStr,'original');
+    assert.ok(d.nextMineralDetour>s.Game.time);
+    console.log('PASS shared mineral Keeper bypass and no-route backoff');
+}

@@ -191,7 +191,69 @@ export const sourceMethods2: any = {
             if (cm.get(pos.x, pos.y) >= srcConst.OUTER_ROAD_WORK_TILE_COST) return;
             cm.set(pos.x, pos.y, srcConst.OUTER_ROAD_WORK_TILE_COST);
         });
+        const mineral = pro.outerMineralExclusion(room);
+        if (mineral) {
+            const radius = srcConst.OUTER_KEEPER_FLEE_RANGE + 1;
+            for (let x = Math.max(0, mineral.x - radius); x <= Math.min(49, mineral.x + radius); x++)
+                for (let y = Math.max(0, mineral.y - radius); y <= Math.min(49, mineral.y + radius); y++)
+                    if (cm.get(x, y) < 254) cm.set(x, y, 80);
+        }
         return cm;
+    },
+
+    // Mineral Keepers are deliberately not hunted. Every tile next to
+    // that mineral can host the Keeper, plus the civilian flee radius.
+    outerMineralExclusion(room: any) {
+        if (!(room?.memory?.outerLairCount > 0) || !room.mineral?.pos) return;
+        const mineral = room.mineral.pos;
+        if (!pro.defenseLairs(room).some((l: any) => l.pos.getRangeTo(mineral) <= 6)) return;
+        if (!pro.outerMineralOff(room.name)) return;
+        return mineral;
+    },
+    // Keep both exits and all other rooms intact. A failed patch must
+    // never erase the working route or retry a full search every tick.
+    patchMineralCrossing(path: any[], data: any) {
+        if (data.nextMineralDetour > Game.time) return;
+        for (const [name, segment] of pro.outerRoadIndex(path)) {
+            if (segment.repeated || name === data.roomName) continue;
+            const room = Game.rooms[name];
+            const mineral = pro.outerMineralExclusion(room);
+            if (!mineral) continue;
+            const radius = srcConst.OUTER_KEEPER_FLEE_RANGE + 1;
+            const risk = (p: any) => Math.max(Math.abs(p.x - mineral.x), Math.abs(p.y - mineral.y)) <= radius;
+            const bad = segment.indices.filter((i: number) => risk(path[i]));
+            if (!bad.length) continue;
+            const first = bad[0]; const last = bad[bad.length - 1];
+            const start = path[first - 1]; const end = path[last + 1];
+            if (start?.roomName !== name || end?.roomName !== name) continue;
+            const cache = (room as any)._mineralDetours ||= new Map();
+            const key = [start.x, start.y, end.x, end.y].join(",");
+            if (!cache.has(key)) {
+                const matrix = pro.outerRoadRoomCallback(name, true, path[path.length - 1].roomName);
+                for (let x = Math.max(0, mineral.x - radius); x <= Math.min(49, mineral.x + radius); x++)
+                    for (let y = Math.max(0, mineral.y - radius); y <= Math.min(49, mineral.y + radius); y++)
+                        matrix.set(x, y, 255);
+                for (let i = 0; i < 50; i++) {
+                    matrix.set(i, 0, 255); matrix.set(i, 49, 255);
+                    matrix.set(0, i, 255); matrix.set(49, i, 255);
+                }
+                matrix.set(start.x, start.y, 1);
+                matrix.set(end.x, end.y, 1);
+                const result = PathFinder.search(start, {pos:end, range:0}, {
+                    maxRooms:1, maxOps:1200, roomCallback: (rn: string) => rn === name ? matrix : false,
+                });
+                cache.set(key, result.incomplete ? null : result.path);
+            }
+            const steps = cache.get(key);
+            if (!steps?.length || steps.length > last - first + 14 || !end.isEqualTo(steps[steps.length - 1])
+                || steps.some((p: any) => p.roomName !== name || risk(p))) {
+                data.nextMineralDetour = Game.time + 500;
+                return;
+            }
+            const patched = path.slice(0, first).concat(steps, path.slice(last + 2));
+            delete data.nextMineralDetour;
+            return pro.saveOuterRoadPath(data, patched, pro.outerRoadSourceContainerPassThroughs(patched, data).join("|"));
+        }
     },
 
     /** 两个未变的同房锚点之间只在冲突段周围 3 格内重算局部绕行；新路比被换掉的段长 5 格以上就放弃。 */
@@ -280,6 +342,7 @@ export const sourceMethods2: any = {
     saveOuterRoadPath(data: any, path: any, crossingSig: any) {
         const serialized = pro.serializeOuterRoadPath(path);
         if (serialized !== data.roadPathStr) delete data.roadSiteBatch;
+        if (serialized !== data.roadPathStr) delete data.nextMineralDetour;
         data.roadPathStr = serialized;
         data.roadPathTick = Game.time;
         data.roadSourceContainerCrossingSig = crossingSig;
@@ -304,6 +367,7 @@ export const sourceMethods2: any = {
         if (data.roadPathStr && data.roadPathStr.indexOf("undefined") < 0 && data.roadPathTick) {
             const cached = pro.getOuterRoadPath(data);
             const end = cached && cached.last();
+            const checkMineral = !data.roadValidateTick || Game.time - data.roadValidateTick >= srcConst.OUTER_ROAD_VALIDATE_INTERVAL;
             // 起点也要校验：容器可能是在缓存路线**之后**才建成的（E33S29：旧缓存从 source
             // (34,22) 出发、首点 (35,21)，容器后来建在 (35,23)，keeper 多走两格）。
             const startObj = data.container && Game.getObjectById(data.container);
@@ -320,6 +384,10 @@ export const sourceMethods2: any = {
                 && pro.outerRoadWalkable(cached, data)) {
                 // 旧缓存可能是「road 直接压在 source 邻格」的年代：先把 source 相邻的首点裁掉，
                 // road 终点退到 2 格外，那一格留给 container。
+                if (checkMineral) {
+                    const repaired = pro.patchMineralCrossing(cached, data);
+                    if (repaired) return repaired;
+                }
                 const approach = pro.trimOuterRoadSourceApproach(cached, data);
                 if (approach.containerPos && approach.path.length > 1
                     && approach.path.length !== cached.length) {
