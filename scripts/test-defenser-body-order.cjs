@@ -125,6 +125,13 @@ test("1. orderBody 纯函数：近战 MOVE 最前、远程 MOVE 在 RA 后，不
     const rOut = D.orderBody(rIn, "ranged");
     assert.deepEqual(rIn, rCopy, "input array not mutated (ranged)");
     assertRangedOrder(rOut, "mixed ranged");
+    assert.equal(rOut[0],"tough");
+    const duo = D.orderBody([...Array(4).fill("ranged_attack"), ...Array(11).fill("move"),
+        ...Array(4).fill("heal"), ...Array(3).fill("tough")],"ranged");
+    // E42S19 lost all four RA at 1738 hits because padding was at the tail.
+    const disabled = Math.floor((2200-1738)/100);
+    assert.equal(duo.slice(disabled).filter(p=>p==="ranged_attack").length,3);
+    assert.equal(duo.at(-1),"heal");
     assert.deepEqual(rOut.slice().sort(), rCopy.slice().sort(), "ranged multiset unchanged");
     assert.deepEqual(D.orderBody(rOut, "ranged"), rOut, "idempotent ranged");
 });
