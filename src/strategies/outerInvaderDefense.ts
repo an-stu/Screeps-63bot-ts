@@ -18,7 +18,7 @@ const SCOUT_WAIT = 220;
 /** 出兵窗口的安全余量（tick），叠加在行军/作战耗时之后。 */
 const FIGHT_MARGIN = 35;
 /** body 策略版本串：参与选型 signature，改策略就换版本。 */
-const BODY_POLICY_VERSION = "size-boost-v2";
+const BODY_POLICY_VERSION = "size-boost-v3";
 /** 一次「没接触到敌人就过期」的进攻只允许重试一次。 */
 const MAX_UNCONFIRMED_RETRIES = 1;
 /** 允许重试的结果集合（都属「没接战就结束」，不是打输了）。 */
@@ -71,6 +71,19 @@ const orderPlanBodies = (plan: any): any =>
     plan && Array.isArray(plan.bodies)
         ? { ...plan, bodies: plan.bodies.map((b: any) => orderDefenseBody(b, plan.kind)) }
         : plan;
+
+const groupKey = (units: any[]) => (units || []).map((u: any) => {
+    const bprov = (Array.isArray(u?.boostProvenance) ? u.boostProvenance : []).map((p: any) => p.type + ":" + p.mineral).sort();
+    return [u?.a || 0, u?.r || 0, u?.h || 0, u?.m || 0, u?.workCount || 0, bprov.join("+")].join(":");
+}).sort().join("|");
+
+// An exact simulated formation with no passing body must never fall back
+// to a generic estimate. Other formations keep the analytical planner.
+function failedMatrix(units: any[]): boolean {
+    if (!units?.length || units.some(u => !u)) return false;
+    const key = groupKey(units);
+    return !!OIP_SIM_DICT[key] && !OIP_ORDERED_VERIFIED[key]?.length;
+}
 
 /** 是否还有未清完的敌群（≥2 只，且视野内或仍在有效期）。 */
 const hasUnclearedGroup = (intel: any, visible: any): boolean => intel?.units?.length >= 2
@@ -360,6 +373,10 @@ function scout(name: any, home: any): void {
 function travelTicks(home: any, target: any, data: any): number {
     const length = data?.keeperTravelTime || data?.pathTime;
     if (Number.isFinite(length) && length > 0 && data?.pathOriginRoom === home.name) return Math.ceil(length * 1.5) + 15;
+    // A decoded source-to-storage route also proves which home this estimate belongs to.
+    const road = data?.roadPathStr && global.StationSources?.getOuterRoadPath?.(data);
+    if (road?.length && road[0].roomName === target && road[road.length - 1].roomName === home.name)
+        return Math.ceil(road.length * 1.5) + 15;
     const route = Game.map.findRoute(home.name, target, {
         routeCallback: (name: any): any => {
             const room = Game.rooms[name];
@@ -395,7 +412,8 @@ function settleAbsent(name: any): void {
     const anyAlive = op.names.some((n: any) => Game.creeps[n]);
     if (op.names.length && op.lastSpawn !== Game.time && !anyAlive) {
         finish(op, "member-lost");
-    } else if (op.until && op.until <= Game.time && !anyAlive) {
+    } else if (!anyAlive && (op.until ?? mem.outerInvaderIntel?.raidUntil) > 0
+        && (op.until ?? mem.outerInvaderIntel?.raidUntil) <= Game.time) {
         finish(op, "expired-unconfirmed");
     }
 }
@@ -411,6 +429,12 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
     if (!room) settleAbsent(name);
     let op = mem.outerInvaderOperation;
     const group = hasUnclearedGroup(intel, !!room);
+    if (group && failedMatrix(intel.units)) {
+        if (op && !op.result) finish(op, "group-hold");
+        const row = op && report(op);
+        if (row) { row.plan = "hold"; row.holdReason = "no-passing-simulation"; }
+        return handled;
+    }
     // 只有已验证的 Light 组合能单人应对；解析式双人兜底会把半成型的队伍晾死
     if (group && !testedGroup(intel) && !liveGroupStillCovered(op, intel)) {
         if (op?.names?.length) finish(op, "group-hold");
@@ -477,7 +501,11 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
     for (const exp of [mem.outerInvaderSeen?.expireAt, mem.outerRetreat?.expireAt]) {
         if (Number.isFinite(exp) && exp < effectiveUntil) effectiveUntil = exp;
     }
-    const estTravel = travelTicks(home, name, data);
+    // Once the roster is complete there is no spawn decision to price.
+    if (op.names.length && op.names.every((n: string) => Game.creeps[n] || op.lastSpawn === Game.time)
+        && op.names.length >= op.choice?.plan?.bodies?.length) return handled;
+    const estTravel = previous?.signature === signature && Number.isFinite(previous.baseTravel)
+        ? previous.baseTravel : travelTicks(home, name, data);
     const fitsWindow = (p: any): boolean => {
         if (!p || !p.bodies || !p.bodies[0]) return false;
         const br = p.boostRes && Object.keys(p.boostRes).length ? p.boostRes : null;
@@ -494,15 +522,11 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
         const ok = !!(lp && lp.bodies?.[0] && (!needRanged || lp.kind === "ranged") && fitsWindow(lp)
             && !(br && (!global.StationLab || !StationLab.boostAble(home, br))));
         op.choice = { signature: signature + "|legacyFb", plan: ok ? orderPlanBodies(lp) : null, evaluatedAt: Game.time,
-            travel: ok ? travelTicks(home, name, data) * (lp.meleeBudget?.travelFactor || 1) : 0, rated: live };
+            baseTravel: estTravel, travel: ok ? estTravel * (lp.meleeBudget?.travelFactor || 1) : 0, rated: live };
     } else if (!op.names.length && (!previous || previous.signature !== signature || refreshHold || boostRecheck || staleKind)) {
         let candidate: any = null;
         // 用户规则：敌方有纯 RA（a=0,r>0）只派远程风筝，没有纯 RA 只派近战。
         const expectedKind = needRanged ? "ranged" : "melee";
-        const groupKey = (units: any[]) => (units || []).map((u: any) => {
-            const bprov = (Array.isArray(u?.boostProvenance) ? u.boostProvenance : []).map((p: any) => p.type + ":" + p.mineral).sort();
-            return [u?.a || 0, u?.r || 0, u?.h || 0, u?.m || 0, u?.workCount || 0, bprov.join("+")].join(":");
-        }).sort().join("|");
         const boostTier = (cand: any): number => {
             const br = cand.boostRes && Object.keys(cand.boostRes).length ? cand.boostRes : null;
             if (!br) return 0; // 无强化永远优先
@@ -510,7 +534,8 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
         };
         const libRaw = typeof OuterInvaderPlan.candidates === "function"
             ? OuterInvaderPlan.candidates(live, cap) : [];
-        const dictRaw = OIP_SIM_DICT[groupKey(live)] || [];
+        const formation = groupKey(live);
+        const dictRaw = OIP_SIM_DICT[formation] || [];
         const dictPlans = dictRaw.map((d: any) => ({
             key: d.k, kind: d.kind, bodies: [d.body.slice()],
             boostRes: d.b && Object.keys(d.b).length ? { ...d.b } : undefined,
@@ -549,7 +574,10 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
                 if (retryMeta && retryMeta.failedKeys && retryMeta.failedKeys[cand.key]) continue;
                 if (group && !testedGroupPlan(cand, intel)) continue;
                 if (!fitsWindow(cand)) continue;
-                if (Number.isFinite(cap) && OuterInvaderPlan.cost(cand.bodies[0]) > cap) continue;
+                const body = cand.bodies[0];
+                const cost = OuterInvaderPlan.cost(body);
+                if (!body?.length || body.length > 50 || !Number.isFinite(cost) || cost > cap) continue;
+                if (!OuterInvaderPlan.plainSpeed(body) && !OuterInvaderPlan.supportsMeleeBudget(body, cand, cap)) continue;
                 const br = cand.boostRes && Object.keys(cand.boostRes).length ? cand.boostRes : null;
                 if (br && (!global.StationLab || !StationLab.boostAble(home, br))) {
                     anyBoostSkipped = true;
@@ -559,27 +587,21 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
             }
             return null;
         };
-        const verifiedKeys = OIP_ORDERED_VERIFIED[groupKey(live)];
+        const verifiedKeys = OIP_ORDERED_VERIFIED[formation];
         if (Array.isArray(verifiedKeys) && verifiedKeys.length) {
             const vSet = new Set(verifiedKeys);
             const verifiedPool = pool.filter(c => vSet.has(c.key));
             candidate = verifiedPool.length ? tryPool(verifiedPool) : null;
         }
         if (!candidate) candidate = tryPool(pool);
-        if (!candidate && pool.length && counterRetry) {
-            // 字典/库内未试候选全被排除过时：清一次 failedKeys 重挑（仍受 spawns < 3 硬上限保护）
-            if (retryMeta) retryMeta.failedKeys = {};
-            candidate = tryPool(pool);
-        }
         if (!candidate && (!pool.length || needRanged)) {
             const fallback = OuterInvaderPlan.choose(live, cap);
-            candidate = fallback && fallback.kind === expectedKind
-                && (!group || testedGroupPlan(fallback, intel)) ? fallback : null;
+            candidate = fallback ? tryPool([fallback]) : null;
         }
         const plan = candidate && candidate.kind === expectedKind ? orderPlanBodies(candidate) : null;
         op.choice = { signature, plan, evaluatedAt: Game.time,
             needBoostRecheck: (anyBoostSkipped && !candidate) || undefined,
-            travel: plan ? travelTicks(home, name, data) * (plan.meleeBudget?.travelFactor || 1) : 0, rated: live };
+            baseTravel: estTravel, travel: plan ? estTravel * (plan.meleeBudget?.travelFactor || 1) : 0, rated: live };
         const row = report(op);
         if (row) {
             row.plan = plan?.key ?? "hold";
@@ -1142,7 +1164,7 @@ function counterRangedDps(creep: any): number {
     let dps = 0;
     for (const part of creep.body || []) {
         if (!part || part.type !== RANGED_ATTACK || part.hits <= 0) continue;
-        const mult = part.boost && table[part.boost] && table[part.boost].ranged_attack || 1;
+        const mult = part.boost && table[part.boost] && table[part.boost].rangedAttack || 1;
         dps += 10 * mult;
     }
     return dps;

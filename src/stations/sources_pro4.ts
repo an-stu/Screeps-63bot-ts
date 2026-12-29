@@ -81,8 +81,9 @@ export const sourceMethods4: any = {
                 lanes = new Set();
                 for (const source of Object.values(Memory.rooms[mineRoom]?.[pro.stationName] || {}) as any[]) {
                     if (!source?.id) continue;
-                    for (const p of pro.getOuterRoadPath(source) || [])
-                        if (p.roomName === roomName) lanes.add(p.x * 50 + p.y);
+                    const path = pro.getOuterRoadPath(source);
+                    const segment = path && pro.outerRoadRoomIndex(path, roomName);
+                    if (segment) for (const key of segment.first.keys()) lanes.add(key);
                 }
                 if (byMine) byMine[mineRoom] = lanes;
             }
@@ -92,7 +93,9 @@ export const sourceMethods4: any = {
                 || structures.some((s: any) => s.structureType === STRUCTURE_ROAD);
             const safeStructures = (structures: any) => structures.every((s: any) =>
                 s.structureType !== STRUCTURE_CONTAINER && pro.outerRoadStructureWalkable(s));
-            if (edge >= 1 && edge <= 3 && x >= 1 && x <= 48 && y >= 1 && y <= 48) {
+            if (edge >= 1 && edge <= 3 && x >= 1 && x <= 48 && y >= 1 && y <= 48
+                && !local?.lookForAt?.(LOOK_CONSTRUCTION_SITES, x, y)?.length
+                && !threats.some((h: any) => creep.pos.getRangeTo(h.pos) <= 4)) {
                 const structures = structuresAt(x, y);
                 if (!onLane(x, y, structures) && safeStructures(structures)) return OK;
             }
@@ -115,6 +118,8 @@ export const sourceMethods4: any = {
                             || local?.lookForAt?.(LOOK_CREEPS, tx, ty)?.length) continue;
                         const structures = structuresAt(tx, ty);
                         if (!safeStructures(structures)) continue;
+                        if (local?.lookForAt?.(LOOK_CONSTRUCTION_SITES, tx, ty)?.length) continue;
+                        if (threats.some((h: any) => Math.max(Math.abs(h.pos.x - tx), Math.abs(h.pos.y - ty)) <= 4)) continue;
                         if (!allowLane && onLane(tx, ty, structures)) continue;
                         return {tx, ty, key};
                     }
@@ -418,8 +423,12 @@ export const sourceMethods4: any = {
         if (room?.controller?.my) return false;
         if (room) {
             // 只观测 raid，不改变玩家/SK 的通行政策。
-            if (pro.outerInvaderCount(room) > 0) return !!pro.outerRetreatCheck(roomName)?.npc;
-            return !!pro.outerRetreatState(roomName)?.npc;
+            const visible: any = room;
+            if (visible._outerTransitTick !== Game.time) {
+                visible._outerTransitUnsafe = !!pro.outerRetreatCheck(room)?.npc;
+                visible._outerTransitTick = Game.time;
+            }
+            return visible._outerTransitUnsafe;
         }
         const state = pro.outerRetreatState(roomName);
         if (state) return state.npc || (state.threatCount || state.count || 0) > 0;
@@ -455,7 +464,9 @@ export const sourceMethods4: any = {
         else if (exit.x >= 49) tx = 2;
         else if (exit.y <= 0) ty = 47;
         else if (exit.y >= 49) ty = 2;
-        const ret = creep.moveTo(new RoomPosition(tx, ty, homeRoom),
+        // findExitTo returns only the first hop. The final home can be several rooms away.
+        const adjacent = Game.map?.describeExits?.(creep.room.name)?.[dir as ExitConstant] || homeRoom;
+        const ret = creep.moveTo(new RoomPosition(tx, ty, adjacent),
             {range: 1, maxRooms: 2, reusePath: 2, ignoreCreeps: false});
         return typeof ERR_NO_PATH == "undefined" || ret !== ERR_NO_PATH;
     },
@@ -473,15 +484,27 @@ export const sourceMethods4: any = {
      * 危险房内，则朝主房边界退出（不许继续深入）。返回 true 表示已接管，
      * 调用方不要再发起跨房移动。
      */
-    outerTransitHold(creep: any, toRoomName: any) {
+    outerTransitHold(creep: any, toRoomName: any, path?: any[], direction = -1, cursor?: number) {
         if (!creep || !creep.room || !toRoomName || creep.room.name === toRoomName) return false;
         if (pro.outerTransitExempt(creep)) return false;
         if (pro.outerTransitInsideDanger(creep, toRoomName)) {
             pro.outerTransitExit(creep, creep.memory.roomName);
             return true;
         }
-        const next = pro.outerNextRoomToward(creep.room.name, toRoomName);
-        if (!next || !pro.outerTransitThreat(next)) return false;
+        // Check the exit the road will actually take, before the automatic
+        // border crossing. Do not ask findRoute for a different, hypothetical exit.
+        const part = path?.length && pro.outerRoadRoomIndex(path, creep.room.name);
+        let next = part && (direction === 1 ? part.outboundHome : part.outboundMine);
+        if (part?.repeated && path) {
+            let i = cursor ?? -1;
+            if (path[i]?.roomName !== creep.room.name || creep.pos.getRangeTo(path[i]) > 1)
+                i = pro.nextRoadPathIndex(path, creep.pos).index;
+            while (path[i]?.roomName === creep.room.name) i += direction;
+            next = path[i]?.roomName;
+        }
+        if (!next) next = pro.outerNextRoomToward(creep.room.name, toRoomName);
+        if (!next || (!pro.outerTransitThreat(next)
+            && !pro.outerRoadAvoidsRoom(next, creep.memory?.roomName, toRoomName))) return false;
         pro.outerTransitWait(creep, next);
         return true;
     },
@@ -491,23 +514,16 @@ export const sourceMethods4: any = {
      * 让调用方走一次原生寻路兜底，并在连续失败后触发路线重建。
      */
     moveOuterCarrierOnRoad(creep: any, task: any, data: any, direction: any, skipTransitHold = false) {
-        // 途经房情报留档：外矿爬路过时把当前房的 Invader 情况写进 outerInvaderSeen
-        // （含 expireAt）——途经房没有常驻视野，后面的车只能据此在边界外等待。
-        if (creep && creep.room && !pro.outerTransitExempt(creep)
-            && (creep.room.getHostileCreeps || creep.room.find)) {
-            pro.outerTransitThreat(creep.room.name);
-        }
-        // 途经危险房在走到 x=0/49 边界路点之前就统一接管（outerTransitHold 同时处理「已身处危险途经房
-        // 退出主房」与「下一途经房有 Invader 本房停车位等待」）。旧逻辑只在 point 跨房时才拦，会把爬
-        // 一路送到 E34S29 的 x=0 边界路点（0:25 / 0:7）再挤进危险房边界反复横跳。
-        if (task && task.roomName && !skipTransitHold && !pro.outerTransitExempt(creep)) {
-            const goalRoom = direction === -1 ? task.roomName : (creep.memory?.roomName || task.roomName);
-            if (pro.outerTransitHold(creep, goalRoom)) return true;
-        }
         const path = data && pro.getOuterRoadPath(data);
+        if (!skipTransitHold && task?.roomName) {
+            const goal = direction === -1 ? task.roomName : (creep.memory?.roomName || task.roomName);
+            if (pro.outerTransitHold(creep, goal, path, direction, task.returnPathIndex)) return true;
+        }
         if (!path || !path.length) return false;
         let index = task.returnPathIndex;
-        if (index === undefined || index < 0 || index >= path.length) {
+        let relocated = false;
+        if (!Number.isInteger(index) || index < 0 || index >= path.length) {
+            relocated = true;
             const nearest = pro.nextRoadPathIndex(path, creep.pos);
             if (nearest.dist >= 999) return false;
             index = nearest.index;
@@ -515,7 +531,7 @@ export const sourceMethods4: any = {
         let point = path[index];
         let range = point.roomName === creep.pos.roomName
             ? Math.max(Math.abs(point.x - creep.pos.x), Math.abs(point.y - creep.pos.y)) : 999;
-        if (range > 1) {
+        if (range > 1 && !relocated) {
             const nearest = pro.nextRoadPathIndex(path, creep.pos);
             if (nearest.dist >= 999) return false;
             index = nearest.index;
@@ -551,11 +567,6 @@ export const sourceMethods4: any = {
         index = Math.max(0, Math.min(index, path.length - 1));
         task.returnPathIndex = index;
         point = path[index];
-        // 已经在途经危险房内（不是自己的矿）：朝主房边界退出，不许继续深入。
-        if (!pro.outerTransitExempt(creep) && pro.outerTransitInsideDanger(creep, task.roomName)) {
-            pro.outerTransitExit(creep, creep.memory.roomName);
-            return true;
-        }
         // 途经房有 Invader：不进入该房间，停在边界外等待（用户 2026-12-03）；
         // 战斗爬例外 —— 它们必须进去处理敌人。
         if (point.roomName !== creep.pos.roomName && !pro.outerTransitExempt(creep)
@@ -691,13 +702,29 @@ export const sourceMethods4: any = {
     nearestOuterRoadRepair(roadPath: any, pos: any) {
         const room = Game.rooms[pos.roomName];
         if (!room || !roadPath || !roadPath.length || !room.lookForAt) return undefined;
+        // Never cache live road objects across ticks. Loaded builders share
+        // the damaged subset for their route in this room for just one tick.
+        const local = room as any;
+        if (local._outerDamagedTick !== Game.time) {
+            local._outerDamagedTick = Game.time;
+            local._outerDamagedRoads = new WeakMap();
+        }
+        const cache = local._outerDamagedRoads;
+        let targets = cache.get(roadPath);
+        if (!targets) {
+            targets = [];
+            for (const i of pro.outerRoadRoomIndex(roadPath, pos.roomName)?.indices || []) {
+                const p = roadPath[i];
+                if (!p.x || p.x === 49 || !p.y || p.y === 49) continue;
+                const road = room.lookForAt(LOOK_STRUCTURES, p.x, p.y)
+                    .find((s: any) => s.structureType === STRUCTURE_ROAD);
+                if (road && road.hits < road.hitsMax * srcConst.OUTER_ROAD_KEEP_HITS
+                    && !pro.outerRoadContainerTile(room, p.x, p.y)) targets.push(road);
+            }
+            cache.set(roadPath, targets);
+        }
         let best: any;
-        for (const p of roadPath) {
-            if (!p || p.roomName !== pos.roomName || p.x === 0 || p.x === 49 || p.y === 0 || p.y === 49) continue;
-            const road: any = room.lookForAt(LOOK_STRUCTURES, p.x, p.y)
-                .find((s: any) => s.structureType === STRUCTURE_ROAD);
-            if (!road || road.hits >= road.hitsMax * srcConst.OUTER_ROAD_KEEP_HITS) continue;
-            if (pro.outerRoadContainerTile(room, p.x, p.y)) continue;
+        for (const road of targets) {
             const range = pos.getRangeTo(road);
             if (!best || range < best.range) best = { road, range };
         }
@@ -815,12 +842,8 @@ export const sourceMethods4: any = {
     outerRoadSiteCount(data: any, visibleOnly: any = false) {
         const path = pro.getOuterRoadPath(data);
         if (!path || !path.length) return -1;
-        const routeTiles: any = {};
-        path.forEach((p: any) => {
-            (routeTiles[p.roomName] = routeTiles[p.roomName] || {})[p.x + ":" + p.y] = true;
-        });
         let cnt = 0;
-        for (const roomName in routeTiles) {
+        for (const [roomName, segment] of pro.outerRoadIndex(path)) {
             const room = Game.rooms[roomName];
             if (!room) {
                 if (!visibleOnly) return -1;
@@ -828,7 +851,7 @@ export const sourceMethods4: any = {
             }
             room.find(FIND_MY_CONSTRUCTION_SITES).forEach(site => {
                 if (site.structureType !== STRUCTURE_ROAD) return;
-                if (routeTiles[roomName][site.pos.x + ":" + site.pos.y]) cnt++;
+                if (segment.first.has(site.pos.x * 50 + site.pos.y)) cnt++;
             });
         }
         return cnt;
@@ -890,7 +913,8 @@ export const sourceMethods4: any = {
         const drops = room.find(FIND_DROPPED_RESOURCES).filter((d: any) => d.resourceType === RESOURCE_ENERGY && d.amount > 0);
         if (!tombs.length && !drops.length) return jobs;
         const sources = room.find(FIND_SOURCES);
-        const stations = Memory.rooms[room.name][pro.stationName];
+        const stations = Memory.rooms[room.name]?.[pro.stationName];
+        if (!stations) return jobs;
         const threats = pro.defenseHostiles(room).filter(pro.outerHostileIsThreat);
         const carriers = pro.defenseAllies(room).filter((c: any) => !c.spawning
             && c.memory?.tasks?.at(-1)?.taskName === "harvestEnergyOuterCarry"
@@ -908,6 +932,9 @@ export const sourceMethods4: any = {
             return best;
         };
         const assignedTiles = new Set();
+        const imminent = lairs.filter((l: any) => Number.isFinite(l.ticksToSpawn));
+        const unsafePickup = (pos: any, walk: number) => imminent.some((l: any) =>
+            l.ticksToSpawn <= walk + 5 && pos.getRangeTo(l.pos) <= srcConst.OUTER_KEEPER_FLEE_RANGE + 1);
         const byLair = new Map<any, any>(lairs.map((l: any) => [l, nearest(l.pos, sources)]));
         // The Keeper name includes the lair id. A ground pile has no owner,
         // so use the closest lair and ignore unrelated distant road spills.
@@ -929,14 +956,16 @@ export const sourceMethods4: any = {
             for (const c of carriers) {
                 const task = c.memory.tasks.at(-1);
                 if (jobs.has(c.name) || task.id !== source.id || task.roomName !== room.name) continue;
-                const range = c.pos.getRangeTo(pos); const walk = Math.max(0, range - 1);
+                const range = c.pos.getRangeTo(pos);
+                const walk = Math.max(0, range - 1) + (range > 1 ? Math.ceil((c.fatigue || 0)
+                    / Math.max(1, 2 * (c.getActiveBodyparts?.(MOVE) || 0))) : 0);
                 if (walk && ((!atDock && (container?.store[RESOURCE_ENERGY] || 0) >= 1500)
                     || (loot.store ? loot.store[RESOURCE_ENERGY] : loot.amount) < 100)) continue;
-                if (loot.ticksToDecay <= walk || (Number.isFinite(lair.ticksToSpawn) && lair.ticksToSpawn <= walk + 5)
+                if (loot.ticksToDecay <= walk || unsafePickup(pos, walk) || (Number.isFinite(lair.ticksToSpawn) && lair.ticksToSpawn <= walk + 5)
                     || c.ticksToLive < pro.outerCarryReturnTicks(station) + srcConst.OUTER_CARRIER_LOAD_RETURN_MARGIN + walk) continue;
-                if (range < distance || (range === distance && c.name < best.name)) {
+                if (walk < distance || (walk === distance && c.name < best.name)) {
                     best = c;
-                    distance = range;
+                    distance = walk;
                 }
             }
             if (best) {

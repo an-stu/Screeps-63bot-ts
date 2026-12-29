@@ -575,7 +575,7 @@ Creep.prototype.harvestMineralOuterKeeper = function (this: any): void {
     const station = Memory.rooms[task.roomName] && Memory.rooms[task.roomName][StationMineral.stationName];
     const container: any = station && Game.getObjectById(station.container);
     if (task.roomName !== this.room.name) {
-        this.goTo(task);
+        if (!pro.outerTransitHold(this, task.roomName)) this.goTo(task);
         return;
     }
     // 原来卸 K 只写在下面 17 tick 的「有尸体/掉落」分支里：和平采矿时没有尸体掉落，
@@ -659,6 +659,8 @@ Creep.prototype.harvestMineralOuterCarry = function (this: any): void {
     // 撤退政策要覆盖**所有**外矿爬（用户 2026-11-21）：矿物搬运以前没有这一行，
     // ≥2 invader 时它照样进房送死。
     if (task && pro.outerRetreatCheck(task.roomName)) return pro.outerRetreatMove(this, false);
+    if (pro.outerTransitHold(this, this.store.getUsedCapacity() > 0
+        ? task.homeRoom || this.memory.roomName : task.roomName)) return;
     const rm = Memory.rooms[task.roomName];
     const data = rm && rm[StationMineral.stationName];
     const resType = data && data.resType;
@@ -1079,7 +1081,7 @@ Creep.prototype.reserveOuterHar = function (this: any): void {
         if (occ && occ.armed && Game.time - occ.at <= 500) return pro.outerRetreatMove(this, false);
     }
     if (task && task.roomName !== this.room.name) {
-        this.goTo(task); // reserver 目标是控制器，不走矿区道路
+        if (!pro.outerTransitHold(this, task.roomName)) this.goTo(task); // reserver 目标是控制器，不走矿区道路
     } else {
         const controller: any = this.headTaskObj();
         const stand = controller && pro.reserveOuterHarStandPos(this, controller);
@@ -1217,12 +1219,15 @@ Creep.prototype.outerDefense = function (this: any): void {
         if (pro.healOuterAfterInvader(this)) return;
         delete this.memory.outerHealAfterInvader;
     }
-    // Overmind SourceReaperOverlord 策略：中九房遇 1~2 只 Invader 时，
-    // 不整房拉回近战收割者，留房直接击杀（矿工/搬运照旧避险）；
-    // ≥3 只或非 Invader 强队才走常规撤退/专项流程。
+    // SK 巡逻只接可承受的小波次，重火力、混编和专项队已接手的波次先撤。
     const keeperRoomInvaderFight = retreat && retreat.invadersOnly && retreat.count <= 2
         && pro.isKeeperRoom(undefined, task.roomName)
-        && this.getActiveBodyparts(ATTACK) >= 15;
+        && this.getActiveBodyparts(ATTACK) >= 15
+        && pro.keeperPatrolCanEngage(this, task.roomName);
+    if (retreat?.npc && !keeperRoomInvaderFight && pro.isKeeperRoom(undefined, task.roomName)) {
+        if (this.hits < this.hitsMax && this.getActiveBodyparts(HEAL)) this.heal(this);
+        return pro.outerRetreatMove(this, false);
+    }
     if (retreat && !keeperRoomInvaderFight && (retreat.count >= 2 || task.invaderDuoKey)) {
         if (task.invaderDuoKey && task.invaderDuoAbandoned === task.invaderDuoKey) {
             return pro.outerRetreatMove(this, false);
@@ -1677,6 +1682,12 @@ Creep.prototype.harvestEnergyOuterCarryRoadBuilder = function (this: any): void 
         }
         return;
     }
+    // Builders can have a visible endpoint while still several rooms away.
+    // Check before work, border steps, and the uncached fallback alike.
+    const roadPath = data && pro.getOuterRoadPath(data);
+    const travelDir = task.roadDir === -1 ? -1 : 1;
+    const destination = travelDir === 1 ? (this.memory?.roomName || task.roomName) : (task.mineRoom || task.roomName);
+    if (pro.outerTransitHold(this, destination, roadPath, travelDir, task.pathIndex)) return;
     let complete = !data || pro.outerRoadComplete(data);
     if (data && complete) {
         const root = this.headTask?.();
@@ -1778,10 +1789,9 @@ Creep.prototype.harvestEnergyOuterCarryRoadBuilder = function (this: any): void 
     }
     // 旧任务没有 roadDir 时曾使 pathIndex += undefined 变成 NaN。外矿路径由
     // source 指向 storage，默认正向即可兼容历史任务并保持路线唯一。
-    const roadDir = task.roadDir === -1 ? -1 : 1;
+    const roadDir = travelDir;
     task.roadDir = roadDir;
     // 规划路径：固定路线修路，路点索引增量推进（O(1)，不每 tick 全路径扫描）
-    const roadPath = data && pro.getOuterRoadPath(data);
     if (roadPath && roadPath.length) {
         // Exit tiles are special: a creep may arrive on a cached border point
         // while its task index still names that same point. Force one exact

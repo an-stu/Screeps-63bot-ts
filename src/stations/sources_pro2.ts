@@ -640,7 +640,7 @@ export const sourceMethods2: any = {
      * 路点按房间分桶的索引。解码后的路线不可变；替换数组会得到新索引，
      * 旧索引可随旧路线一起回收。
      */
-    outerRoadRoomIndex(roadPath: any, roomName: any) {
+    outerRoadIndex(roadPath: any) {
         const indexes = pro._outerRoadIndexes || (pro._outerRoadIndexes = new WeakMap());
         let rooms = indexes.get(roadPath);
         if (!rooms) {
@@ -649,6 +649,13 @@ export const sourceMethods2: any = {
                 const p = roadPath[i];
                 let part = rooms.get(p.roomName);
                 if (!part) rooms.set(p.roomName, part = { indices: [], first: new Map(), last: new Map() });
+                // Every contiguous segment has one exit in each direction.
+                if (i && roadPath[i - 1].roomName !== p.roomName) {
+                    const previous = rooms.get(roadPath[i - 1].roomName);
+                    previous.outboundHome = p.roomName;
+                    part.outboundMine = roadPath[i - 1].roomName;
+                    if (part.indices.length) part.repeated = true;
+                }
                 const key = p.x * 50 + p.y;
                 part.indices.push(i);
                 if (!part.first.has(key)) part.first.set(key, i);
@@ -656,7 +663,10 @@ export const sourceMethods2: any = {
             }
             indexes.set(roadPath, rooms);
         }
-        return rooms.get(roomName);
+        return rooms;
+    },
+    outerRoadRoomIndex(roadPath: any, roomName: any) {
+        return pro.outerRoadIndex(roadPath).get(roomName);
     },
 
     /** 路径上离当前位置最近的路点索引与距离（同房用切比雪夫距离，跨房记 999）。 */

@@ -272,12 +272,14 @@ export const sourceMethods7: any = {
         const data = sourceMemory && sourceMemory[pro.stationName]
             && _.values(sourceMemory[pro.stationName]).find((e: any) => e && e.id);
         const keeperRoom = pro.isKeeperRoom(harRoom, targetName);
+        if (keeperRoom && !harRoom) global.OuterInvaderDefense?.settleAbsent?.(targetName);
         if (keeperRoom && data) {
             const squadCfg = pro.keeperInvaderSquadPlan(harRoom, spawnRoom, data, targetName);
             if (squadCfg) {
                 const tasks = pro.generatorOuterHarDefenseTask(data, { keeperInvaderRa: true });
                 tasks.push(StationLab.generatorBoostResTask(squadCfg.boostRes, spawnRoom).head());
                 const name = StationHive.trySpawn(spawnRoom, spawnRoom.name, squadCfg.body, "outerHarvestDefenser", tasks);
+                if (name) (Game as any)._keeperRaRooms?.add(targetName);
                 if (name && Game.creeps[name]) {
                     Game.creeps[name].memory.keeperInvaderRa = true;
                     Game.creeps[name].memory.directRecycle = true;
@@ -287,14 +289,27 @@ export const sourceMethods7: any = {
             }
         }
         const retreat = pro.outerRetreatState(targetName);
-        if (global.OuterInvaderDefense) {
+        if (!keeperRoom && global.OuterInvaderDefense) {
             const result = OuterInvaderDefense.dispatch(targetName, spawnRoom, harRoom, pro.generatorOuterHarDefenseTask);
             if (result.handled) return result.name;
         }
         // Legacy dispatch cannot re-open a failed NPC pair or bypass visible
         // group intel. A new single is eligible as soon as vision confirms it.
-        if (harRoom ? pro.outerInvaderCount(harRoom) > 0 : retreat?.npc || retreat?.count >= 2) return null;
         if (!data) return;
+        const hasRaid = harRoom ? pro.outerInvaderCount(harRoom) > 0 : retreat?.npc || retreat?.count >= 2;
+        // A missing SK patrol used to be impossible to replace during a light raid:
+        // ordinary dispatch excludes lairs and the specialist rejects small waves.
+        let restorePatrol = false;
+        if (hasRaid) {
+            if (!keeperRoom || !harRoom || pro.outerDefenseAssignments(targetName).length) return null;
+            const body = pro.outerKeeperMeleeDefenseBody();
+            const cost = body.reduce((n: number, type: BodyPartConstant) => n + BODYPART_COST[type], 0);
+            if (cost > (spawnRoom.getEnergyCapacityAvailable?.() ?? spawnRoom.energyCapacityAvailable)) return null;
+            const standIn = { hits: body.length * 100, hitsMax: body.length * 100,
+                body: body.map((type: string) => ({ type, hits: 100 })) };
+            if (!pro.keeperPatrolCanEngage(standIn, targetName)) return null;
+            restorePatrol = true;
+        }
 
         // 在役 + 在途的防守爬（见 outerDefenseAssignments：必须按任务栈全局数，
         // 只数「还站在出兵房里的」会永远差一只 → 每 6 tick 白派一只）。
@@ -338,7 +353,7 @@ export const sourceMethods7: any = {
         const defenseCapacity = spawnRoom.getEnergyCapacityAvailable?.() ?? spawnRoom.energyCapacityAvailable;
         // 中九房只有 Source Keeper：容量不足 4200 时只能凑出被削弱的守军，1v1 也打不过 5000 血 Keeper；
         // 不派兵、上层防守满员闸也不放矿工/搬运（RCL7 容量 5600 起才开）。
-        if (keeperRoom && Number.isFinite(defenseCapacity)
+        if (keeperRoom && !restorePatrol && Number.isFinite(defenseCapacity)
             && defenseCapacity < srcConst.OUTER_KEEPER_DEFENSE_CAPACITY) return null;
         let melee: any;
         const meleeTargets = harRoom && (() => {
@@ -351,7 +366,7 @@ export const sourceMethods7: any = {
         });
         const otherKeeperRoomThreat = keeperRoom && harRoom && pro.defenseHostiles(harRoom)
             .some((c: any) => c.owner?.username !== "Source Keeper" && pro.outerHostileIsThreat(c));
-        const keeperMelee = keeperRoom && !otherKeeperRoomThreat;
+        const keeperMelee = restorePatrol || keeperRoom && !otherKeeperRoomThreat;
         const cfg = keeperMelee
             ? { body: pro.outerKeeperMeleeDefenseBody(), boostRes: {} }
             : pro.fitOuterDefenseBody(pro.getOuterHarDefenseBodyConfig(isInvader, harRoom, targetName),

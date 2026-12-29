@@ -1,0 +1,163 @@
+const assert = require('node:assert/strict');
+const mock = require('./mock-sandbox.cjs');
+const {sandbox:s} = mock.loadTsBundle({otherShard:true, extraConstants:mock.loadOfficialConstants()});
+const S = s.StationSources;
+const R = s.RoomPosition;
+R.prototype.getRangeTo = function(obj) {
+    const p = obj.pos || obj;
+    return Math.max(Math.abs(this.x-p.x),Math.abs(this.y-p.y));
+};
+R.prototype.isNearTo = function(obj) {return this.getRangeTo(obj)<=1;};
+const home='E58S26', transit='E57S26', mine='E56S26';
+s.Game.time=1000;
+s.Memory.rooms = {[home]:{},[transit]:{},[mine]:{}};
+s.Game.rooms={};
+const path=[new R(49,12,mine),new R(0,12,transit),new R(48,12,transit),new R(49,12,transit),new R(0,12,home),new R(1,12,home)];
+const data={id:'src',roomName:mine,roadPathStr:S.serializeOuterRoadPath(path),pathTime:120};
+s.Memory.rooms[mine][S.stationName]={src:data};
+const c={room:{name:home},pos:path[5],memory:{roomName:home},getActiveBodyparts:()=>0};
+let routes=0,holds=0,blocked=true;
+s.Game.map.findRoute=()=>{routes++;return [{room:'E58S25'}];};
+s.Game.map.describeExits=()=>({7:transit});
+const threat=S.outerTransitThreat, wait=S.outerTransitWait;
+S.outerTransitThreat=rn=>blocked && rn===transit;
+S.outerTransitWait=(_,rn)=>{assert.equal(rn,transit);holds++;return true;};
+const task={roomName:mine,stationId:'src',mineRoom:mine,roadDir:-1};
+c.lastTask=()=>task;
+c.lastTaskObj=()=>({pos:path[0]});
+for(let i=0;i<100;i++){
+    s.Game.time++;
+    assert.equal(S.moveOuterCarrierOnRoad(c,task,data,-1),true);
+    s.Creep.prototype.harvestEnergyOuterCarryRoadBuilder.call(c);
+}
+assert.equal(holds,200);
+assert.equal(routes,0,'cached road must not query map for unrelated detour');
+blocked=false;
+assert.equal(S.outerTransitHold(c,mine,path,-1),false);
+let nextStep;
+c.moveTo=point=>{nextStep=point;return s.OK;};
+assert.equal(S.moveOuterCarrierOnRoad(c,task,data,-1),true);
+assert.equal(nextStep.x,0,'cleared route resumes through the correct exit');
+assert.equal(routes,0);
+s.Game.rooms[home]={find:()=>[{structureType:'road',pos:path[5]}]};
+assert.equal(S.outerRoadSiteCount(data),-1);
+assert.equal(S.outerRoadSiteCount(data,true),1);
+blocked=true;
+assert.equal(S.outerTransitHold({...c,getActiveBodyparts:()=>1},mine,path,-1),false);
+assert.equal(S.outerTransitHold({...c,room:{name:mine},pos:path[0]},home,path,1),true);
+S.outerTransitThreat=threat;
+S.outerTransitWait=wait;
+let destination;
+S.outerTransitExit({room:{name:mine,findExitTo:()=>7},pos:{findClosestByRange:()=>({x:0,y:12})},
+    moveTo:p=>{destination=p;return s.OK;}},home);
+assert.deepEqual([destination.roomName,destination.x],[transit,47]);
+let scans=0;
+const road={hits:1,hitsMax:5000,structureType:s.STRUCTURE_ROAD,pos:path[2]};
+s.Game.rooms[transit]={name:transit,lookForAt:(type)=>{scans++;return type===s.LOOK_STRUCTURES?[road]:[];}};
+assert.equal(S.nearestOuterRoadRepair(path,path[2]).road,road);
+const first=scans;
+for(let i=0;i<20;i++)assert.equal(S.nearestOuterRoadRepair(path,path[2]).road,road);
+assert.equal(scans,first);
+s.Game.rooms[transit]={name:transit,lookForAt:()=>[]};
+assert.equal(S.nearestOuterRoadRepair(path,path[2]),undefined);
+console.log('PASS cached transit in both directions, builder hold/resume, multi-room exit, shared road scan');
+
+const p=(x,y)=>new R(x,y,mine);
+const lairs=[{id:'a',pos:p(10,10),ticksToSpawn:60},{id:'b',pos:p(16,10),ticksToSpawn:60}];
+const sources=[{id:'src',pos:p(9,10)},{id:'other',pos:p(17,10)}];
+const loot={creep:{owner:{username:'Source Keeper'},name:'Keepera'},pos:p(13,10),store:{energy:300},ticksToDecay:25};
+const drop={pos:p(13,10),resourceType:'energy',amount:500};
+const car=(name,id,x)=>({name,pos:p(x,10),memory:{tasks:[{taskName:'harvestEnergyOuterCarry',roomName:mine,id}]},
+    ticksToLive:900,store:{getFreeCapacity:()=>500},getActiveBodyparts:()=>1});
+const cars=[car('wrong','other',12),car('right','src',9),car('spare','src',7)];
+const room={name:mine,find:t=>t===s.FIND_TOMBSTONES?[loot]:t===s.FIND_DROPPED_RESOURCES?[drop]:t===s.FIND_SOURCES?sources:[]};
+S.defenseLairs=()=>lairs;
+S.defenseHostiles=()=>[];
+S.defenseAllies=()=>cars;
+const jobs=()=>S.keeperLootAssignments({...room});
+assert.equal(jobs().get('right'),loot);
+assert.equal(jobs().size,1);
+lairs[1].ticksToSpawn=7;
+assert.equal(jobs().size,0,'second lair will spawn before exit');
+lairs[1].ticksToSpawn=60;
+cars[1].fatigue=120;
+assert.equal(jobs().get('spare'),loot);
+cars[2].ticksToLive=90;
+assert.equal(jobs().size,0);
+console.log('PASS lair ownership, tomb/drop dedupe, nearby spawn risk, fatigue and TTL');
+
+const mem=s.Memory.rooms[mine];
+const light={id:'a',until:s.Game.time+1400,hp:1000,attack:0,ranged:30,heal:0};
+mem.outerInvaderIntel={units:[light,{...light,id:'b'}]};
+mem.outerLairCount=2;
+const patrol={hits:5000,hitsMax:5000,body:S.outerKeeperMeleeDefenseBody().map(type=>({type,hits:100}))};
+assert.equal(S.keeperPatrolCanEngage(patrol,mine),true);
+const donor={name:home,energyCapacityAvailable:12900};
+s.StationLab.boostAble=()=>true;
+const plan=()=>S.keeperInvaderSquadPlan(null,donor,data,mine);
+assert.equal(plan(),null);
+light.ranged=190;
+assert.equal(S.keeperPatrolCanEngage(patrol,mine),false);
+assert.ok(plan());
+mem.outerInvaderIntel.mixed=true;
+assert.equal(plan(),null);
+mem.outerInvaderIntel.mixed=false;
+mem.outerInvaderIntel.units=[light,{...light,id:'h',ranged:0,heal:240}];
+assert.ok(plan());
+s.Game.time+=900;
+assert.equal(plan(),null);
+console.log('PASS patrol vs specialist, mixed core hold, attacker/healer wave, expiry');
+
+// A weak NPC wave used to block both patrol respawn and the specialist.
+s.Game.time+=1;
+const contacts = [0,1].map(i=>({id:'npc'+i,owner:{username:'Invader'},pos:p(20+i,20),
+    ticksToLive:1300,hits:1000,body:[...Array(2).fill('tough'),...Array(5).fill('move'),...Array(3).fill('ranged_attack')]
+        .map(type=>({type,hits:100}))}));
+const skRoom = s.Game.rooms[mine]={name:mine,memory:mem,find:t=>t===s.FIND_HOSTILE_CREEPS?contacts:[],
+    getHostileCreeps:()=>contacts,getHostileStructures:()=>[]};
+S.defenseHostiles=()=>contacts;
+S.outerDefenseAssignmentForSpawn=()=>({station:data});
+S.generatorOuterHarDefenseTask=()=>[{taskName:'outerDefense',roomName:mine}];
+S.outerDefenseQuota=()=>1;
+
+s.Game._outerInvaderDefenseIntel={};
+s.Game._outerInvaderCnt={};
+const spawned=[];
+s.StationHive.trySpawn=(_room,_home,body,role,tasks)=>{spawned.push({body,role,tasks});return 'patrol';};
+S.outerRetreatCheck(skRoom);
+S.trySpawnOuterDefenser(mine,donor,true);
+assert.equal(spawned.length,1);
+assert.equal(spawned[0].role,'outerHarvestDefenser');
+assert.equal(spawned[0].tasks.length,1);
+assert.deepEqual(spawned[0].body,S.outerKeeperMeleeDefenseBody());
+s.Game.creeps.patrol={memory:{role:"outerHarvestDefenser"},headTask:()=>spawned[0].tasks[0]};
+s.Game.time++;
+S.trySpawnOuterDefenser(mine,donor,true);
+assert.equal(spawned.length,1);
+console.log('PASS missing SK patrol restored once during light wave');
+
+// Inventory and both live and remembered high-core waves must never
+// cause an ordinary single defender to be launched.
+const defense=s.OuterInvaderDefense;
+const heavy=Object.keys(defense.simDict()).find(sig=>sig.includes('0:44:') && !defense.orderVerifiedDict()[sig]);
+assert.ok(heavy);
+const units=heavy.split('|').map((piece,i)=>{
+    const [a,r,h,m,workCount]=piece.split(':').slice(0,5).map(Number);
+    const boostProvenance=piece.split(':').slice(5).join(':').split('+').map(entry=>{
+        const [type,mineral]=entry.split(':');
+        return {type,mineral};
+    });
+    return {id:'core'+i,a,r,h,m,workCount,attack:a*120,ranged:r*40,heal:0,
+        boostProvenance,until:s.Game.time+1400};
+});
+const core='E15S15';
+const op={id:'heavy',names:[],roster:units.map(u=>u.id),until:units[0].until};
+s.Memory.rooms[core]={outerLairCount:4,outerInvaderIntel:{units,at:s.Game.time},outerInvaderOperation:op};
+assert.equal(defense.dispatch(core,donor,null,()=>[]).handled,true);
+assert.equal(op.result,'group-hold');
+assert.equal(S.keeperInvaderSquadPlan(null,donor,data,core),null);
+const expired={id:'expired',roster:[],names:[],until:null};
+s.Memory.rooms[core]={outerInvaderIntel:{mixed:true,raidUntil:s.Game.time-1},outerInvaderOperation:expired};
+defense.settleAbsent(core);
+assert.equal(expired.result,'expired-unconfirmed');
+console.log('PASS no solo launch for unverified core wave; stale mixed intel expires');
