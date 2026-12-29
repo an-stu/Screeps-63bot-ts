@@ -44,6 +44,17 @@ function terminalBudget(room: any): number {
     return Math.max(0, Math.min(GCL_TERMINAL_TARGET, cap - (used - energy) - GCL_TERMINAL_HEADROOM));
 }
 
+// Use actual storage capacity, including OPERATE_STORAGE and non-energy stock.
+function storageSpace(storage: any): number {
+    const store = storage?.store;
+    if (!store) return 0;
+    const free = store.getFreeCapacity?.(RESOURCE_ENERGY);
+    if (typeof free === "number") return Math.max(0, free);
+    const used = store.getUsedCapacity?.() ?? Object.values(store).reduce<number>((sum, v) =>
+        sum + (typeof v === "number" ? v : 0), 0);
+    return Math.max(0, (store.getCapacity?.() || STORAGE_CAPACITY) - used);
+}
+
 function localEnergy(room: any): number {
     return (room.storage?.store.energy || 0) + (room.terminal?.store.energy || 0);
 }
@@ -157,27 +168,24 @@ Creep.prototype.GCLCenterCarrier = function (this: any): void {
         }
     }
 
-    // Keep energy at both sets of upgrader positions. Avoid moving the
-    // same load twice when there is no room left in either structure.
+    // Fill storage first. Keep terminal-side upgraders supplied and let
+    // external imports build up the rest of the terminal reserve.
     if (this.room.level < 6 || terminal.isActive?.() === false) return;
-    const target = terminalBudget(this.room);
     const energy = terminal.store.energy || 0;
     const storageEnergy = storage.store.energy || 0;
-    const free = storage.store.getFreeCapacity(RESOURCE_ENERGY) || 0;
-    // Leave a refill window when storage still has room for bulk imports.
-    const floor = storageEnergy < 100000 ? 50000 : free > 50000 ? Math.max(50000, target - 25000) : target;
-    const excess = energy - floor;
-    if (free >= 2000 && excess >= 2000) {
-        const ops = { resType: RESOURCE_ENERGY, resCount: Math.min(free, excess, 2000) };
+    const free = storageSpace(storage);
+    const floor = Math.min(terminalBudget(this.room), storageEnergy < 100000 ? 50000 : 100000);
+    const amount = Math.min(free, energy - floor, 2000);
+    if (amount >= 500) {
+        const ops = { resType: RESOURCE_ENERGY, resCount: amount };
         return this.addTaskAndExec([UtilsTask.task(storage, "fillRes", "registerUsed", ops),
             UtilsTask.task(terminal, "carryRes", "registerUsed", ops)]);
     }
-    // Preserve the next cycle's storage stock. Let imports cover a larger
-    // deficit, except when terminal-side upgraders are running dry.
-    const available = energy < 50000 ? storageEnergy - 300000
-        : free <= 50000 ? storageEnergy - (ENERGY_HOLD_DEFAULT + 50000) : 0;
-    if (available >= 2000 && energy < target - 4000 && !this.room._gclInbound) {
-        const ops = { resType: RESOURCE_ENERGY, resCount: Math.min(available, target - energy, 2000) };
+    // Only reverse the flow in a shortage. Never drain a full storage
+    // simply because the terminal has spare capacity.
+    const emergency = Math.min(storageEnergy - 300000, floor - energy, 2000);
+    if (energy < 50000 && emergency >= 500 && !this.room._gclInbound) {
+        const ops = { resType: RESOURCE_ENERGY, resCount: emergency };
         return this.addTaskAndExec([UtilsTask.task(terminal, "fillRes", "registerUsed", ops),
             UtilsTask.task(storage, "carryRes", "registerUsed", ops)]);
     }
@@ -444,7 +452,8 @@ const pro: any = {
             // At the end of a cycle keep filling the Terminal before sending
             // the claimer. A disconnected room must still be able to cycle.
             const ready = !room?.my || !room.terminal?.isActive?.()
-                || (room.terminal.store.energy || 0) >= terminalBudget(room) - 20000;
+                || (storageSpace(room.storage) <= 10000
+                    && (room.terminal.store.energy || 0) >= terminalBudget(room) - 20000);
             if (!ready) flag.memory.reserveWaitSince ??= Game.time;
             else delete flag.memory.reserveWaitSince;
             if (!claimer && (ready || Game.time - flag.memory.reserveWaitSince >= 300)
@@ -620,16 +629,7 @@ const pro: any = {
 
         const avg = StrategyMarketPrice.getResTypeHistory(RESOURCE_ENERGY) || 1;
         const storage = room.storage;
-        // 部分官服 terminal 后端 storeCapacity 为 null（原生 getCapacity/getFreeCapacity 返回 null），
-        // 用固定容量上限减 getUsedCapacity() 计算剩余空间。
-        const freeCap = (st: any, fallbackCap: number): number => {
-            const rawCap = st.getCapacity ? st.getCapacity() : 0;
-            const cap = typeof rawCap === "number" && rawCap > 0 ? rawCap : fallbackCap;
-            const used = st.getUsedCapacity ? st.getUsedCapacity() : undefined;
-            if (typeof used === "number" && Number.isFinite(used)) return Math.max(0, cap - used);
-            return Math.max(0, cap - (st.energy || 0));
-        };
-        const storageFree = freeCap(storage.store, 1000000);
+        const storageFree = storageSpace(storage);
         const termFree = Math.max(0, Math.min(room._gclImportSpace ?? Infinity, terminalBudget(room) - (room.terminal.store.energy || 0)));
         const myBuys = allOrders.filter((e: any) => e && e.remainingAmount > 0 && e.resourceType === RESOURCE_ENERGY
             && e.type === ORDER_BUY && e.roomName === room.name);
@@ -656,7 +656,7 @@ const pro: any = {
         const target = Math.max(avg * 1.15, maxBuyPrice > 0 ? maxBuyPrice * 1.03 : 0, minSellPrice > 0 ? minSellPrice * 1.01 : 0);
         const price = Math.round(Math.min(priceCap, Math.max(target, avg * 1.05)) * 1000) / 1000;
 
-        const demand = Math.max(0, storageFree - 50000) + termFree;
+        const demand = storageFree + termFree;
         if (termFree > 10000 && demand >= 100000) {
             const totalAmount = Math.min(300000, demand);
             if (!myOrder) {

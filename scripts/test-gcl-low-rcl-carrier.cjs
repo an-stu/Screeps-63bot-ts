@@ -187,3 +187,36 @@ runCarrierPass(isolated,1);
 s.Game.time+=301;
 runCarrierPass(isolated,1);
 assert.equal(countTasks("GCLClaim"),1,"lack of imports must not lock a mature GCL room");
+
+// Center carrier always tops off real free space first, even above 950k.
+function balance(storageEnergy, terminalEnergy, free, inbound=false) {
+    const {room,flag}=setup({level:7,termActive:true,storageE:storageEnergy});
+    room.storage.id='storage';
+    room.storage.store.getFreeCapacity=()=>free;
+    room.terminal.id='terminal';
+    room.terminal.pos={x:13,y:9,roomName:room.name};
+    room.terminal.store.energy=terminalEnergy;
+    room._gclInbound=inbound;
+    room.tower.head=room.lab.head=()=>undefined;
+    let tasks;
+    const c={room,headTask:()=>({id:flag.name}),ticksToLive:1400,memory:{},
+        store:{isEmpty:()=>true},pos:{isEqualTo:()=>true,findInRange:()=>({head:()=>undefined})},
+        addTaskAndExec:t=>{tasks=t;}};
+    s.Creep.prototype.GCLCenterCarrier.call(c);
+    return tasks;
+}
+assert.equal(balance(960000,175000,40000)[0].id,'storage');
+assert.equal(balance(999200,220000,800)[0].resCount,800);
+assert.equal(balance(1600000,190000,900000)[0].id,'storage');
+assert.equal(balance(1000000,125000,0),undefined);
+assert.equal(balance(987000,99000,13000),undefined);
+assert.equal(balance(1000000,35000,0)[0].id,'terminal');
+assert.equal(balance(1000000,35000,0,true),undefined);
+const waitStorage=setup({level:8,termActive:true,storageE:920000});
+waitStorage.room.terminal.store.energy=250000;
+runCarrierPass(waitStorage,1);
+assert.equal(countTasks("GCLClaim"),0,"near reset a rich terminal alone does not replace filling storage");
+waitStorage.room.storage.store.energy=999000;
+runCarrierPass(waitStorage,1);
+assert.equal(countTasks("GCLClaim"),1);
+console.log('PASS storage first, partial load, expanded capacity, emergency and reset');
