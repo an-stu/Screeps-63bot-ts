@@ -622,6 +622,11 @@ function trySwap(creep: any, pos: any, bypassHostileCreeps: any, ignoreCreeps: a
                     // 本 tick 已经被推过一次：保持原让位方向，不再二次改写；本爬仍可跟进对方腾出的格子。
                     continue;
                 }
+                // A swap from an exit onto an interior tile would send the
+                // blocker through the exit before its own task can run.
+                if ((creep.pos.x === 0 || creep.pos.x === 49 || creep.pos.y === 0 || creep.pos.y === 49)
+                    && pos.x > 0 && pos.x < 49 && pos.y > 0 && pos.y < 49
+                    && creepMoveCache[c.name] !== Game.time) return ERR_INVALID_TARGET;
                 if (creepMoveCache[c.name] !== Game.time) {
                     // PowerCreep（无 body 数组）、正在孵化、无活性 MOVE 或疲劳的爬推不动：
                     // 返回 ERR_INVALID_TARGET 让上层走 findTemporalPath 绕开，绝不空推后报 OK 把推者一起钉死。

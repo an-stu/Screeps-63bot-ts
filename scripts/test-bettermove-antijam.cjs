@@ -199,4 +199,11 @@ for (const mode of ["fatigue", "noMoveParts", "dontPullMe"]) {
     assert.equal(linkCost, 255, "uncached visible neighbor room callback cost matrix marks link unwalkable (255), not 0");
 }
 
+{
+    const {s,rawMoves,roomA}=createBetterMoveWorld();
+    const arriving=makeCreep(s,"arriving",0,30,roomA);
+    const inside=makeCreep(s,"inside",1,29,roomA);
+    arriving.moveTo(inside.pos,{range:0});
+    assert.ok(!rawMoves.some(([name])=>name==="inside"),"arrival cannot push an interior civilian onto an exit");
+}
 console.log("test-bettermove-antijam ok");
