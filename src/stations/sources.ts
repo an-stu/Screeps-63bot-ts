@@ -1,3 +1,4 @@
+import { mineralRepairFuel, mineralTrip } from "./outerMineralCycle";
 import { sourcesPro as pro, srcConst } from "./sources_shared";
 import { sourceMethods1 } from "./sources_pro1";
 import { sourceMethods2 } from "./sources_pro2";
@@ -578,19 +579,41 @@ Creep.prototype.harvestMineralOuterKeeper = function (this: any): void {
         if (!pro.outerTransitHold(this, task.roomName)) this.goTo(task);
         return;
     }
-    // 原来卸 K 只写在下面 17 tick 的「有尸体/掉落」分支里：和平采矿时没有尸体掉落，
-    // 挖出来的矿全留在身上直到塞满 200 容量触发 harvest ERR_FULL。容器旁每 tick 先把
-    // 目标矿卸进容器，容器有空位才 harvest（把本 tick 即将卸出的量算进可用空间，避免误停采）。
-    const mineralType = (mineral && mineral.mineralType) || (station && station.resType);
-    const cFree = container && container.store && typeof container.store.getFreeCapacity === "function"
-        ? container.store.getFreeCapacity() : 0;
+    const mineralType = mineral?.mineralType || station?.resType;
+    const cFree = container?.store?.getFreeCapacity?.() || 0;
+    if (!container || !mineral || mineral.mineralAmount === 0) {
+        // Deliver the last batch even when the container expired mid-trip.
+        if (this.store[mineralType] > 0) {
+            const dest = container && cFree > 0 ? container : this.mainRoom()?.storage;
+            if (dest) {
+                if (this.transfer(dest, mineralType) === ERR_NOT_IN_RANGE) this.moveTo(dest);
+                return;
+            }
+        }
+        return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
+    }
+    const home = this.mainRoom?.();
+    const work = this.getActiveBodyparts?.(WORK) || 30;
+    const repairFuel = container.hits && home && mineralRepairFuel(mineral, container,
+        mineralTrip(task.roomName, home.name), work);
+    if (repairFuel && this.pos.isNearTo(container)) {
+        if (this.store.energy > 0 && (this.room.extractor?.cooldown || !cFree || container.hits <= CONTAINER_DECAY * 2)) {
+            this.repair(container);
+            return;
+        }
+        const take = Math.min(repairFuel, work, container.store.energy || 0, this.store.getFreeCapacity());
+        if (!this.store.energy && take > 0 && (this.room.extractor?.cooldown || !cFree)) {
+            this.withdraw(container, RESOURCE_ENERGY, take);
+            return;
+        }
+    }
     let plannedUnload = 0;
     if (container && this.pos.isNearTo(container) && cFree > 0 && this.store) {
         const carryM = mineralType ? (this.store[mineralType] || 0) : 0;
         if (carryM > 0) {
             this.transfer(container, mineralType);
             plannedUnload = Math.min(carryM, cFree);
-        } else if ((this.store[RESOURCE_ENERGY] || 0) > 0) {
+        } else if (!repairFuel && (this.store[RESOURCE_ENERGY] || 0) > 0) {
             this.transfer(container, RESOURCE_ENERGY);
         }
     }
@@ -602,20 +625,14 @@ Creep.prototype.harvestMineralOuterKeeper = function (this: any): void {
     if (mineral && mineral.mineralAmount > 0) {
         // 出兵主房能量储备过少 → 暂停采集（用户 2026-11-29）。外矿房没有 storage，
         // 真正出能量的是主房；挖出来的矿还要占 spawn 预算去换矿爬/搬运。
-        const home = this.mainRoom ? this.mainRoom() : undefined;
         if (home && global.StationMineral && global.StationMineral.energyTooLowToMine
             && global.StationMineral.energyTooLowToMine(home)) return;
         const freeCap = mineralType && this.store.getFreeCapacity
             ? this.store.getFreeCapacity(mineralType) : 0;
         if (freeCap + plannedUnload <= 0) return;
-        const res = this.harvest(mineral);
-        // 容器可能被 keeper 打掉（container 为 null）：harvest 照旧跑，
-        // 但不能拿 null 去 repair —— 那会另外抛 TypeError。
-        if (res !== OK && container && this.store.getUsedCapacity(RESOURCE_ENERGY) > 0) {
-            this.repair(container);
-        }
+        this.harvest(mineral);
     }
-    if (this.ticksToLive % 17 === 0 && this.ticksToLive > 40 && container
+    if (!repairFuel && this.ticksToLive % 17 === 0 && this.ticksToLive > 40 && container
         && container.store.getFreeCapacity() > 50) {
         // 容器没空位就不捡（捡了卸不下，200 容量的爬会被自己拿的东西塞死，
         // harvest ERR_FULL + repair 空操作 = 卡到老死）。搬运爬会来清出空间。
@@ -656,37 +673,60 @@ Creep.prototype.harvestMineralOuterCarry = function (this: any): void {
     if (task && (global.StrategyOuterHarvest?.hasStopRemoteFlag?.(task.roomName) || pro.isKeeperRoom?.(Game.rooms?.[task.roomName], task.roomName))) {
         return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
     }
-    // 撤退政策要覆盖**所有**外矿爬（用户 2026-11-21）：矿物搬运以前没有这一行，
-    // ≥2 invader 时它照样进房送死。
-    if (task && pro.outerRetreatCheck(task.roomName)) return pro.outerRetreatMove(this, false);
-    if (pro.outerTransitHold(this, this.store.getUsedCapacity() > 0
-        ? task.homeRoom || this.memory.roomName : task.roomName)) return;
-    const rm = Memory.rooms[task.roomName];
-    const data = rm && rm[StationMineral.stationName];
-    const resType = data && data.resType;
-    const container: any = data && Game.getObjectById(data.container);
-    // 记录被清 / 容器没了 → 回主房回收，不留闲爬
-    if (!data || !resType || !container) {
-        return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
-    }
-    // 身上有**任何**货就回家卸干净。
-    //
-    // 原来回家条件是 store[resType] > 0（只认目标矿）：「清能量」分支取到身上的能量
-    // 永远不算货 → 爬扛着能量站在容器边 withdraw→ERR_FULL 死循环，能量清了但一克
-    // 都运不回家，容器照样被堵死（实测 2000/2000 里能量 1840、目标矿 160）。
-    if (this.store.getUsedCapacity() > 0) {
-        const home = Game.rooms[task.homeRoom] || this.mainRoom();
-        const storage = home && home.storage;
-        if (!storage) return;
-        if (!this.pos.isNearTo(storage)) {
-            this.moveTo(storage, { reusePath: 20, visualizePathStyle: { stroke: "#fffa00" } });
-            return;
-        }
-        // 每种资源都卸（目标矿 + 顺手清的能量/伴生矿）
+    const home = Game.rooms[task.homeRoom] || this.mainRoom();
+    const storage = home?.storage;
+    const data = Memory.rooms[task.roomName]?.[StationMineral.stationName];
+    const resType = data?.resType;
+    const container: any = data?.container && Game.getObjectById(data.container);
+    const mineral: any = data?.id && Game.getObjectById(data.id);
+    const loaded = this.store.getUsedCapacity() > 0;
+    const fuelTrip = loaded && task.repairDelivery && this.store.energy > 0;
+    if (loaded && (!fuelTrip || !mineral?.mineralAmount || !container)) {
+        delete task.repairDelivery;
+        if (this.room.name === task.roomName && pro.outerRetreatCheck(task.roomName))
+            return pro.outerRetreatMove(this, false);
+        if (!storage || pro.outerTransitHold(this, home.name)) return;
+        if (!this.pos.isNearTo(storage)) return this.moveTo(storage, {reusePath:20});
         for (const res in this.store) {
             if (this.store[res as ResourceConstant] > 0) this.transfer(storage, res as ResourceConstant);
         }
         return;
+    }
+    if (pro.outerRetreatCheck(task.roomName)) return pro.outerRetreatMove(this, false);
+    if (pro.outerTransitHold(this, task.roomName)) return;
+    if (!container || !resType || (mineral?.mineralAmount === 0 && !container.store[resType])) {
+        return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
+    }
+    if (fuelTrip && this.pos.isNearTo(container)) {
+        if (task.deliveryStarted === undefined) task.deliveryStarted = Game.time;
+        if (Game.time - task.deliveryStarted > 5) {
+            delete task.repairDelivery;
+            delete task.deliveryStarted;
+            return;
+        }
+        // Make space by collecting minerals first if the box is full.
+        if ((container.store.getFreeCapacity() || 0) >= this.store.energy) {
+            if (this.transfer(container, RESOURCE_ENERGY) === OK) {
+                delete task.repairDelivery;
+                delete task.deliveryStarted;
+            }
+        } else if (container.store[resType] && this.store.getFreeCapacity() > 0) {
+            this.withdraw(container, resType);
+        } else delete task.repairDelivery;
+        return;
+    }
+    if (!loaded && storage && this.room.name === home.name && this.pos.isNearTo(storage)
+        && mineral?.mineralAmount && container.hits && !StationMineral.energyTooLowToMine(home)) {
+        const trip = mineralTrip(task.roomName, home.name);
+        const needed = mineralRepairFuel(mineral, container, trip, 30);
+        const amount = Math.min(needed - (container.store.energy || 0), 500, Math.floor(this.store.getCapacity() / 2));
+        if (amount > 0 && this.ticksToLive > trip * 2 + 50 && !(data.fuelUntil > Game.time)
+            && this.withdraw(storage, RESOURCE_ENERGY, amount) === OK) {
+            delete task.deliveryStarted;
+            task.repairDelivery = true;
+            data.fuelUntil = Game.time + trip + 30;
+            return;
+        }
     }
     if (!this.pos.isNearTo(container)) {
         this.moveTo(container, { reusePath: 20, visualizePathStyle: { stroke: "#fffa00" } });
@@ -694,7 +734,6 @@ Creep.prototype.harvestMineralOuterCarry = function (this: any): void {
     }
     const cap = this.store.getCapacity(resType) || this.store.getCapacity();
     const storedH = container.store[resType] || 0;
-    const mineral: any = Game.getObjectById(data.id);
     const mining = mineral && mineral.mineralAmount > 0;
     // 拉矿批次线封顶 500（约半车）：旧线 0.8*cap（1250 车 = 1000）高于清能量线（2000/2 = 1000），
     // 结果容器里能量先到 1000、矿在 1000 以下徘徊时车一直搬能量不搬矿。先把 K 拉回合理阈值。
@@ -708,7 +747,8 @@ Creep.prototype.harvestMineralOuterCarry = function (this: any): void {
     const containerCap = container.store.getCapacity();
     const containerFree = typeof container.store.getFreeCapacity === "function"
         ? container.store.getFreeCapacity() : containerCap - container.store.getUsedCapacity();
-    if (energyStored > 0 && (energyStored > containerCap * 0.35 || containerFree < 200)) {
+    if (energyStored > 0 && !(mining && container.hits && mineralRepairFuel(mineral, container, mineralTrip(task.roomName, home.name), 30))
+        && (energyStored > containerCap * 0.35 || containerFree < 200)) {
         this.withdraw(container, RESOURCE_ENERGY);
         return;
     }
@@ -748,6 +788,7 @@ Creep.prototype.buildOuterMineralContainer = function (this: any): void {
         return this.execLastTask();
     }
     if (!this.pos.inRangeTo(site, 3)) {
+        if (pro.outerTransitHold(this, task.roomName)) return;
         this.moveTo(site, { range: 3, visualizePathStyle: { stroke: "#fffa00" } });
         return;
     }

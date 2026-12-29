@@ -3,6 +3,7 @@
  * 含 keeper 清理与补员、外矿矿物链、外矿搬运补员/配额/改绑、占矿爬补员方法。
  */
 import { sourcesPro as pro, srcConst } from "./sources_shared";
+import { mineralTrip, rebuildLead } from "./outerMineralCycle";
 
 export const sourceMethods5: any = {
     /**
@@ -238,27 +239,30 @@ export const sourceMethods5: any = {
         // 容器工地/建造爬/矿爬/矿物搬运全都不派。
         if (global.StationMineral && global.StationMineral.energyTooLowToMine
             && global.StationMineral.energyTooLowToMine(spawnRoom)) return null;
-        const harRoom = Game.rooms[roomName.name || roomName];
+        const harRoom = Game.rooms[targetRoom];
         if (!harRoom) return;
-        const data = Memory.rooms[roomName] && Memory.rooms[roomName][StationMineral.stationName];
+        const data = Memory.rooms[targetRoom]?.[StationMineral.stationName];
         if (!data || !data.id) return;
         const mineral: any = Game.getObjectById(data.id);
         if (!mineral) return;
-        const container: any = Game.getObjectById(data.container);
-        // 容器被拆/过期时把记录清掉，下次重新走建容器流程
-        data.container = container ? container.id : undefined;
+        const container: any = data.container && Game.getObjectById(data.container);
+        const mining = mineral.mineralAmount > 0;
         if (!container) {
-            // 矿物链停用时不立工地，并顺手清掉遗留工地（用户 10-10 指示）：
-            // 没人修的工地会一直占该房配额，而矿爬的生出条件正是「container 存在」。
-            if (pro.outerMineralOff(harRoom.name)) {
-                pro.removeOuterMineralContainerSites(harRoom, mineral, data);
-                return;
+            delete data.container;
+            const pending: any = data.containerSite && Game.getObjectById(data.containerSite);
+            if (!mining) {
+                if (!Number.isFinite(mineral.ticksToRegeneration)) return;
+                const lead = rebuildLead(mineralTrip(targetRoom, spawnRoom.name),
+                    pro.outerMineralBuilderBody(spawnRoom),
+                    pending ? pending.progressTotal - pending.progress : CONSTRUCTION_COST[STRUCTURE_CONTAINER]);
+                if (mineral.ticksToRegeneration > lead) return;
             }
             const site = pro.ensureOuterMineralContainerSite(harRoom, mineral, data);
-            if (site && mineral.mineralAmount > 0) pro.trySpawnOuterMineralContainerBuilder(roomName, spawnRoom, site);
+            if (site) pro.trySpawnOuterMineralContainerBuilder(targetRoom, spawnRoom, site);
             return;
         }
-        if (mineral.mineralAmount > 0) {
+        delete data.containerSite;
+        if (mining) {
             // 原写法 e.headTask().roomName 在爬还在出生时 headTask() 可能为 undefined
             const harCreeps = spawnRoom.creeps("harvestMineralOuterKeeper", false).filter((e: any) => {
                 const t = e.headTask && e.headTask();
@@ -272,7 +276,9 @@ export const sourceMethods5: any = {
                 StationHive.trySpawn(spawnRoom, spawnRoom.name, harBody, "harvestMineralOuterKeeper", tasks);
             }
             // 采集爬之外还得有搬运，否则 H 只是从矿物搬进了外矿的容器
-            pro.trySpawnOuterMineralCarrier(roomName, spawnRoom, data);
+            pro.trySpawnOuterMineralCarrier(targetRoom, spawnRoom, data);
+        } else if (container.store?.[data.resType] > 0) {
+            pro.trySpawnOuterMineralCarrier(targetRoom, spawnRoom, data, true);
         }
         return undefined;
     },
@@ -280,7 +286,7 @@ export const sourceMethods5: any = {
      * 外矿矿物搬运爬。体型纯 CARRY/MOVE：一趟 1250，来回约 160 tick，约 7.8 H/tick ——
      * 35000 的矿点 28 趟搬完，比让 {CARRY:4} 的采集爬自己往返（200/趟，1.25 H/tick）快 6 倍。
      */
-    trySpawnOuterMineralCarrier(roomName: any, spawnRoom: any, data: any) {
+    trySpawnOuterMineralCarrier(roomName: any, spawnRoom: any, data: any, draining = false) {
         const role = "outerMineralCarrier";
         const targetName = roomName.name || roomName;
         if (pro.outerMineralOff(targetName)) return;
@@ -288,15 +294,29 @@ export const sourceMethods5: any = {
             const t = e.headTask && e.headTask();
             return t && t.roomName === targetName;
         });
-        if (carriers.length) return;
+        const trip = mineralTrip(targetName, spawnRoom.name);
+        const cap = spawnRoom.getEnergyCapacityAvailable() >= 2500 ? 1250 : 750;
+        const box: any = Game.getObjectById(data.container);
+        const stock = box?.store?.[data.resType] || 0;
+        if (draining && (!stock || carriers.length)) return;
+        // A second vehicle is justified only when the route cannot keep up
+        // with a 30-WORK extractor and a full load is already waiting.
+        if (carriers.length && (carriers.length >= 2 || stock < cap
+            || 2 * trip * 30 * HARVEST_MINERAL_POWER <= cap * (EXTRACTOR_COOLDOWN + 1))) return;
         if (!spawnRoom.storage) return;    // 没有 storage 就没有卸货点
-        if (spawnRoom.creeps("harvestMineralOuterKeeper", false).filter((e: any) => {
+        if (!draining && spawnRoom.creeps("harvestMineralOuterKeeper", false).filter((e: any) => {
             const t = e.headTask && e.headTask();
             return t && t.roomName === targetName;
         }).length === 0) return;            // 采集爬不在就先别派搬运，免得空转
         let body = ManagerCreeps.calcBodyPart({ [CARRY]: 25, [MOVE]: 25 });
         if (Utils.getBodyEnergyNeed(body) > spawnRoom.getEnergyCapacityAvailable()) {
             body = ManagerCreeps.calcBodyPart({ [CARRY]: 15, [MOVE]: 15 });
+        }
+        if (draining) {
+            const pairs = Math.min(cap / CARRY_CAPACITY, Math.ceil(stock / CARRY_CAPACITY));
+            if (Number.isFinite(box.hits) && (Math.ceil(box.hits / CONTAINER_DECAY) - 1) * CONTAINER_DECAY_TIME
+                + (box.ticksToDecay ?? CONTAINER_DECAY_TIME) <= pairs * 2 * CREEP_SPAWN_TIME + trip) return;
+            body = ManagerCreeps.calcBodyPart({ [CARRY]: pairs, [MOVE]: pairs });
         }
         const tasks = [UtilsTask.taskOutView(data.id, targetName, data.x, data.y,
             "harvestMineralOuterCarry", undefined, { homeRoom: spawnRoom.name })];
@@ -385,6 +405,11 @@ export const sourceMethods5: any = {
      * 任务是一条自循环（见 Creep.prototype.buildOuterMineralContainer）：能量空了回主房 storage
      * 取 → 回工地修 → 空了再取 …；容器建成后走 recycleCreep 回收。体型 WORK/CARRY 各半、MOVE 补齐。
      */
+    outerMineralBuilderBody(spawnRoom: any) {
+        const body = ManagerCreeps.calcBodyPart({ [WORK]: 16, [CARRY]: 17, [MOVE]: 17 });
+        return Utils.getBodyEnergyNeed(body) > spawnRoom.getEnergyCapacityAvailable()
+            ? StationWork.getMiddleLevelWorkerBodyConfig(spawnRoom) : body;
+    },
     trySpawnOuterMineralContainerBuilder(roomName: any, spawnRoom: any, site: any) {
         const role = "outerMineralContainerBuilder";
         const targetName = roomName.name || roomName;
@@ -395,12 +420,7 @@ export const sourceMethods5: any = {
         });
         if (builders.length) return;
         if (!spawnRoom.storage) return;   // 没有 storage 就没有取能量的地方
-        let body = pro.isKeeperRoom(undefined, targetName)
-            ? ManagerCreeps.calcBodyPart([[WORK, 12], [CARRY, 13], [MOVE, 25]])
-            : ManagerCreeps.calcBodyPart({ [WORK]: 16, [CARRY]: 17, [MOVE]: 17 });
-        if (Utils.getBodyEnergyNeed(body) > spawnRoom.getEnergyCapacityAvailable()) {
-            body = StationWork.getMiddleLevelWorkerBodyConfig(spawnRoom);
-        }
+        const body = pro.outerMineralBuilderBody(spawnRoom);
         const tasks = [UtilsTask.taskOutView(site.id, site.pos.roomName, site.pos.x, site.pos.y,
             "buildOuterMineralContainer", undefined, { homeRoom: spawnRoom.name })];
         StationHive.trySpawn(spawnRoom, spawnRoom.name, body, role, tasks);
