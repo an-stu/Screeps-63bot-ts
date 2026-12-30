@@ -914,12 +914,14 @@ Object.assign(pro, {
     },
 
     demoteExcessUpgraders(room: any): number {
-        if (!room || room.level >= 8 || typeof room.creeps !== "function") return 0;
+        if (!room || typeof room.creeps !== "function") return 0;
+        // RCL8 有 15 e/t 升级上限，常驻 1 只 15W 已饱和；多出的转 worker，避免旧 spawnTime 判据留下双 upgrader。
+        const limit = (room.level as number) >= 8 ? 1 : MAX_UPGRADERS_LOW_RCL;
         const list = room.creeps("upgrader", false).filter((c: any) => c && !c.spawning && c.memory);
-        if (list.length <= MAX_UPGRADERS_LOW_RCL) return 0;
+        if (list.length <= limit) return 0;
         list.sort((a: any, b: any) => (b.ticksToLive || 0) - (a.ticksToLive || 0));
         let demoted = 0;
-        for (const creep of list.slice(MAX_UPGRADERS_LOW_RCL)) {
+        for (const creep of list.slice(limit)) {
             if (creep.memory.role !== "upgrader") continue;
             creep.memory.role = "worker";
             creep.memory.tasks = [];
@@ -947,7 +949,9 @@ Object.assign(pro, {
         if (!sm) return; // 等 stationUpgrade.update 建好站点，再派升级爬。
         if (!sm.creeps) sm.creeps = [];
         pro.demoteExcessUpgraders(room);
-        if (room.level < 8 && room.creeps("upgrader", false).length >= MAX_UPGRADERS_LOW_RCL) return;
+        const upgraderCount = room.creeps("upgrader", false).length;
+        // 用户 2026-12-31：RCL8 升级上限 15 e/t，一只 15W 已饱和，任何时刻最多 1 只。
+        if ((room.level as number) >= 8 ? upgraderCount >= 1 : upgraderCount >= MAX_UPGRADERS_LOW_RCL) return;
         // 容器被拆/退化时，只要升级 link 还在，upgradeKeeper 仍能取能量升级；
         // 只有 container 和 link 都没了才放弃本 tick，等 stationUpgrade.update 重建。
         if (!Game.getObjectById(sm.container) && !Game.getObjectById(sm.link)) return;
@@ -958,11 +962,6 @@ Object.assign(pro, {
         if (pro.isSpawnBlockedByEnergyStock(room)) return;
 
         sm.creeps = sm.creeps.filter((e: string) => Game.getObjectById(e));
-        let unboostTime = 0;
-        if ((room.level as number) === 8) { // 有 boost 要算上 unboost 的时间
-            const head: any = Game.getObjectById(sm.creeps.head());
-            if (head && head.memory.needUnboost) unboostTime = sm.pathTime * 0.8;
-        }
 
         const spawn = (): void => pro.trySpawnUpgrader(room);
         const upgradeFlag = room.flags("upgrade").head();
@@ -1004,14 +1003,13 @@ Object.assign(pro, {
                 || room.controller.ticksToDowngrade < 500
                 || (room.storage.store[RESOURCE_ENERGY] > 10000 && minUpgraderCnt > liveUpgraderCnt)) spawn();
         }
-        // RCL8 只在降级计时器 < 80000 时补 1 只 —— 既不闲置在职者，也不为
-        // 还很久才降级的控制器持续供养新爬（E41S23/E41S32 降到 51k 的教训）。
-        // 用户 2026-12-20：shard2 的 RCL8 房常驻 1 只 15W（贴合 RCL8 15 e/t 上限）持续升级刷 GCL；
-        // shard3 仍只在降级计时器 < 80000 时补 1 只。
+        // RCL8 只在完全没有 upgrader 且降级计时器/GCL 条件满足时补 1 只：
+        // 严格保持同时最多 1 只（15 e/t 升级上限，第二只纯属浪费），不再用
+        // spawnTime 提前补员；shard2 常驻 1 只 15W 持续刷 GCL，shard3 仅降级计时器 < 80000 时补。
         else if (checkGCL()
             && room.energyAvailable >= (room.controller.ticksToDowngrade < 5000 ? 2000 : 2500)
             && (Game.shard?.name === "shard2" || room.controller.ticksToDowngrade < 80000)
-            && (room.creeps("upgrader", false).length === 0 || Game.time - sm.spawnTime + unboostTime > 1500)) {
+            && room.creeps("upgrader", false).length === 0) {
             spawn();
             if (upgradeFlag) upgradeFlag.remove();
         }
