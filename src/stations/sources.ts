@@ -758,8 +758,8 @@ Creep.prototype.harvestMineralOuterCarry = function (this: any): void {
  * 修外矿矿物容器（自循环，不写死任务栈）。
  *
  * 容器 5000 进度，build 是 1 能量换 1 进度，而爬身上只有几百容量，所以必须来回运。
- * 每 tick 看状态自己补一步：能量空了就插一条回主房 storage 取能量的 carryRes，
- * 那条任务取完自己 pop 掉，下一 tick 又回到本任务继续修。
+ * 每 tick 看状态自己补一步：先到工地，能量空了只从**本房最近的矿点容器**取能量
+ * （不返回主房 storage，外矿往返太远），装满/取完回来继续修。
  * 容器建成后（data["container"] 由 StationMineral.update 写上）回收，不留闲爬。
  */
 Creep.prototype.buildOuterMineralContainer = function (this: any): void {
@@ -779,17 +779,32 @@ Creep.prototype.buildOuterMineralContainer = function (this: any): void {
     if (!site) {
         return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
     }
-    if (this.store[RESOURCE_ENERGY] === 0) {
-        const home = Game.rooms[task.homeRoom];
-        const storage = home && home.storage;
-        // 主房也没能量就原地等，别空跑去取
-        if (!storage || storage.store[RESOURCE_ENERGY] === 0) return;
-        this.addTask(UtilsTask.task(storage, "carryRes", undefined, { resType: RESOURCE_ENERGY }));
-        return this.execLastTask();
-    }
     if (!this.pos.inRangeTo(site, 3)) {
         if (pro.outerTransitHold(this, task.roomName)) return;
         this.moveTo(site, { range: 3, visualizePathStyle: { stroke: "#fffa00" } });
+        return;
+    }
+    if (this.store[RESOURCE_ENERGY] === 0) {
+        const containers = (this.room.find(FIND_STRUCTURES) || [])
+            .filter((e: any) => e && e.structureType === STRUCTURE_CONTAINER && e.store);
+        let target: any = null;
+        let targetRange = Infinity;
+        let nearest: any = null;
+        let nearestRange = Infinity;
+        for (const box of containers) {
+            const d = this.pos.getRangeTo(box.pos);
+            if (d < nearestRange) { nearestRange = d; nearest = box; }
+            if (!(box.store[RESOURCE_ENERGY] > 0)) continue;
+            if (d < targetRange) { targetRange = d; target = box; }
+        }
+        // 优先最近的有能量容器；都没有能量就靠到最近的容器旁等 keeper 产能量
+        const box = target || nearest;
+        if (!box) return;
+        if (this.pos.isNearTo(box)) {
+            if (target) this.withdraw(box, RESOURCE_ENERGY);
+            return;
+        }
+        this.moveTo(box, { range: 1, reusePath: 15 });
         return;
     }
     this.build(site);

@@ -74,4 +74,54 @@ assert.equal(sites,1,'no site during dormancy');
 mineral.mineralAmount=1000;
 tick();
 assert.equal(sites,2,'rebuild immediately if ore remains');
+{
+    // 外矿矿物容器建造爬：只取本房最近的矿点容器能量，绝不回主房 storage
+    const bSite={id:'bsite',structureType:'container',pos:{x:20,y:21,roomName:name}};
+    const nearBox={id:'nearBox',structureType:'container',pos:{x:17,y:21,roomName:name},store:{energy:300}};
+    const farBox={id:'farBox',structureType:'container',pos:{x:10,y:10,roomName:name},store:{energy:500}};
+    objects.bsite=bSite; objects.nearBox=nearBox; objects.farBox=farBox;
+    data.containerSite='bsite'; delete data.container;
+    const bRoom={name,find:(type)=>(type===s.FIND_STRUCTURES?[farBox,nearBox]:[])};
+    const mkPos=(x,y)=>({x,y,roomName:name,
+        getRangeTo:function(o){const p=o&&o.pos?o.pos:o;return Math.max(Math.abs(this.x-p.x),Math.abs(this.y-p.y));},
+        isNearTo:function(o){return this.getRangeTo(o)<=1;},
+        inRangeTo:function(o,r){return this.getRangeTo(o&&o.pos?o.pos:o)<=r;}});
+    const task={taskName:'buildOuterMineralContainer',roomName:name,id:'min',homeRoom:home.name,x:20,y:21};
+    let moves=[],withdrawals=[],builds=[],tasksAdded=0;
+    const b=Object.create(s.Creep.prototype);
+    b.headTask=()=>task; b.room=bRoom; b.pos=mkPos(20,23);
+    b.store={energy:0,getFreeCapacity:()=>850};
+    b.moveTo=(target,opts)=>{moves.push([target.id||target,opts]);return 0;};
+    b.withdraw=(target,res)=>{withdrawals.push([target.id,res]);return 0;};
+    b.build=(target)=>{builds.push(target.id);return 0;};
+    b.addTask=(t)=>{tasksAdded++;return b;};
+    b.execLastTask=()=>b; b.popTask=()=>b;
+    s.Creep.prototype.buildOuterMineralContainer.call(b);
+    assert.equal(moves.length,1,'empty builder moves to nearest energy container');
+    assert.equal(moves[0][0],'nearBox','nearest mine container with energy chosen');
+    assert.equal(withdrawals.length,0);
+    assert.equal(tasksAdded,0,'builder never queues home storage carryRes');
+    assert.equal(builds.length,0);
+    moves=[]; withdrawals=[]; tasksAdded=0;
+    b.pos=mkPos(18,21);
+    s.Creep.prototype.buildOuterMineralContainer.call(b);
+    assert.deepEqual(withdrawals,[['nearBox','energy']],'withdraws energy from nearest mining container');
+    assert.equal(moves.length,0);
+    assert.equal(tasksAdded,0);
+    withdrawals=[]; builds=[]; b.store.energy=300; b.pos=mkPos(20,23);
+    s.Creep.prototype.buildOuterMineralContainer.call(b);
+    assert.deepEqual(builds,['bsite'],'energized builder builds mineral container');
+    assert.equal(withdrawals.length,0);
+    nearBox.store.energy=0; farBox.store.energy=0; moves=[]; withdrawals=[]; builds=[]; tasksAdded=0;
+    b.store.energy=0; b.pos=mkPos(20,25);
+    s.Creep.prototype.buildOuterMineralContainer.call(b);
+    assert.equal(moves[0][0],'bsite','far empty builder heads to site first (no home storage)');
+    moves=[];
+    b.pos=mkPos(20,23);
+    s.Creep.prototype.buildOuterMineralContainer.call(b);
+    assert.equal(moves[0][0],'nearBox','no energy containers: waits by nearest mining container');
+    assert.equal(withdrawals.length,0);
+    assert.equal(builds.length,0);
+    assert.equal(tasksAdded,0,'never returns home even when room containers are empty');
+}
 console.log('PASS remote mineral prebuild, drain, hauling capacity and repair fuel');

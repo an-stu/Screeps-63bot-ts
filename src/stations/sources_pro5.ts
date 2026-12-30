@@ -402,8 +402,9 @@ export const sourceMethods5: any = {
     /**
      * 派一只带 WORK 的爬去修外矿矿物容器。
      *
-     * 任务是一条自循环（见 Creep.prototype.buildOuterMineralContainer）：能量空了回主房 storage
-     * 取 → 回工地修 → 空了再取 …；容器建成后走 recycleCreep 回收。体型 WORK/CARRY 各半、MOVE 补齐。
+     * 任务是一条自循环（见 Creep.prototype.buildOuterMineralContainer）：先到工地，能量空了只从
+     * 本房最近的矿点容器取 → 回工地修 → 空了再取 …（不回主房 storage）；容器建成后走 recycleCreep 回收。
+     * 体型 WORK/CARRY 各半、MOVE 补齐。
      */
     outerMineralBuilderBody(spawnRoom: any) {
         const body = ManagerCreeps.calcBodyPart({ [WORK]: 16, [CARRY]: 17, [MOVE]: 17 });
