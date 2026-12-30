@@ -8,6 +8,8 @@
  * path/delivered/inFlight/enabled，supply 任务另有 lifetime/reserve/done）。
  * 用户 2026-12-04：只要目标还有缺口就按满编 1250 装载；首次到达时用 1500 - ticksToLive
  * 记录单程耗时，剩余 TTL 够 2×单程 + 100 就空车回 origin 重装，否则在目标房回收。
+ * 用户 2026-12-30：一趟一定搬满、只取 reserve 以上富余（溢出搬），跨 terminal/storage 凑满整批才出发；
+ * 富余不足整批原地备货等待，超时空车退役不带零头过洞；默认并发上限一次一只。
  */
 
 /** 派单周期（tick）；taskDispatchThrottle 打开时按此取模。 */
@@ -248,7 +250,41 @@ function trySwitchSupply(creep: any, task: any, job: any, record: any): boolean 
     return true;
 }
 
-/** supply 任务装货：按 loadLimit 判断还能不能再拉一趟，装不到就换资源或退役。 */
+/** 把零头货卸回本房 terminal/storage（改派/退役前调用，绝不带零头上路）。 */
+function unloadPartialHome(creep: any, room: any, resType: string): void {
+    if (!room) return;
+    const terminal: any = room.terminal;
+    const storage: any = room.storage;
+    const target = [terminal, storage].find((s: any) => s && s.store.getFreeCapacity(resType) > 0);
+    if (!target) return;
+    if (!creep.pos.isNearTo(target)) { creep.moveTo(target, {reusePath:15}); return; }
+    creep.transfer(target, resType);
+}
+
+/**
+ * 凑满整批才返回 "full"：可跨 terminal/storage 多 tick 连续补装，绝不因单容器不够而减量出发。
+ * 房间总库存扣掉 minKeep（supply 为 reserve）不足剩余所需时返回 "wait"，不装任何零头。
+ * 返回 "working" 表示正在走位或本 tick 已发 withdraw（等 Store 真涨后再判）。
+ */
+function fillCreepBatch(creep: any, room: any, resource: string, batch: number, minKeep: number, task: any): "full" | "wait" | "working" {
+    const loaded = creep.store[resource] || 0;
+    const free = creep.store.getFreeCapacity(resource);
+    if (loaded >= batch || (loaded > 0 && free === 0)) return "full";
+    const need = batch - loaded;
+    if (roomStock(room, resource) - minKeep < need) return "wait";
+    const source = pickSource(room, resource, need);
+    if (!source) return "wait";
+    if (!creep.pos.isNearTo(source)) {
+        creep.moveTo(source, {reusePath:15});
+        return "working";
+    }
+    if (task._lastLoadTick === Game.time) return "working";
+    task._lastLoadTick = Game.time;
+    creep.withdraw(source, resource, Math.min(need, source.store[resource] || 0, free));
+    return "working";
+}
+
+/** supply 任务装货：按 loadLimit 判断还能不能再拉一趟，装满整批才出发；富余不足整批等待，超时空车退役。 */
 function restockSupply(creep: any, task: any, job: any): void {
     migrateSupply(job);
     const loaded = creep.store[task.resType] || 0;
@@ -261,11 +297,13 @@ function restockSupply(creep: any, task: any, job: any): void {
             lifetime:creep.memory.haulSupplyDelivered, phase:"return", at:creep.memory.haulSupplyLastDeliveredAt,
             ...assignmentField(task)});
     }
+    const batch = Math.min(DEFAULT_BATCH, job.batch || DEFAULT_BATCH, creep.store.getCapacity(task.resType) || DEFAULT_BATCH);
     const hasTime = creep.ticksToLive > (creep.memory.haulTripTicks || 100) + 70;
     const limit = global.StrategyCrossShardSupply?.loadLimit(job) || 0;
-    const canContinue = record && !creep.memory.haulRetire && hasTime && limit >= SUPPLY_MIN_BATCH;
+    const canContinue = record && !creep.memory.haulRetire && hasTime && limit >= batch;
     if (!room?.my || !room.terminal?.my || !room.terminal.isActive()) {
         if (!loaded && !canContinue) return retire(creep, job, !hasTime ? "ttl" : "demand-or-route");
+        if (loaded && !canContinue) unloadPartialHome(creep, room, task.resType);
         return;
     }
     if (creep.room.name !== room.name) {
@@ -277,42 +315,34 @@ function restockSupply(creep: any, task: any, job: any): void {
             if (record && !creep.memory.haulRetire && hasTime && trySwitchSupply(creep, task, job, record)) return;
             return retire(creep, job, !hasTime ? "ttl" : "demand-or-route");
         }
-        // 改派或回收前先把货卸回本房。
-        const terminal: any = room.terminal;
-        const storage: any = room.storage;
-        const target = [terminal, storage].find((s: any) => s && s.store.getFreeCapacity(task.resType) > 0);
-        if (!target) return;
-        if (!creep.pos.isNearTo(target)) return creep.moveTo(target, {reusePath:15});
-        creep.transfer(target, task.resType);
+        unloadPartialHome(creep, room, task.resType);
         return;
     }
-    if (loaded) {
-        record.amount = loaded;
-        record.tick = Game.time;
-        creep.memory.haulSupplyTrip = (creep.memory.haulSupplyTrip || 0) + 1;
-        record.currentShipment = creep.memory.haulSupplyTrip;
-        record.activityAt = Date.now();
-        creep.popTask();
-        creep.addTask([deliverTaskFrom(task, job.targetRoom), travelTask(task.path, task.targetShard, task.returnRoom)]);
+    const st = fillCreepBatch(creep, room, task.resType, batch, job.reserve || 0, task);
+    if (st === "working") {
+        delete task.stockWaitSince;
         return;
     }
-    let desired = Math.min(DEFAULT_BATCH, limit, availableStock(room, job),
-        creep.store.getFreeCapacity(task.resType));
-    const source = desired >= SUPPLY_MIN_BATCH && pickSource(room, task.resType, desired);
-    desired = source ? Math.min(desired, source.store[task.resType] || 0) : 0;
-    if (desired < SUPPLY_MIN_BATCH) {
-        if (trySwitchSupply(creep, task, job, record)) return;
+    if (st === "wait") {
         task.stockWaitSince = task.stockWaitSince ?? Game.time;
-        if (Game.time - task.stockWaitSince >= 240 || creep.ticksToLive < 300) return retire(creep, job, "source-stock");
+        if (Game.time - task.stockWaitSince >= 240 || creep.ticksToLive < 300) {
+            if (loaded > 0) { unloadPartialHome(creep, room, task.resType); return; }
+            return retire(creep, job, "source-stock");
+        }
         return;
     }
     delete task.stockWaitSince;
-    if (!creep.pos.isNearTo(source)) return creep.moveTo(source, {reusePath:15});
-    // 等 Store 真的涨了再切去程，避免空手出发。
-    creep.withdraw(source, task.resType, desired);
+    const fullLoad = creep.store[task.resType] || 0;
+    record.amount = fullLoad;
+    record.tick = Game.time;
+    creep.memory.haulSupplyTrip = (creep.memory.haulSupplyTrip || 0) + 1;
+    record.currentShipment = creep.memory.haulSupplyTrip;
+    record.activityAt = Date.now();
+    creep.popTask();
+    creep.addTask([deliverTaskFrom(task, job.targetRoom), travelTask(task.path, task.targetShard, task.returnRoom)]);
 }
 
-/** 回 origin shard 装货；没有库存就原地等，任务完成/配置删除则回收。 */
+/** 回 origin shard 装货：装满整批才切交付去程；全源房都不够整批就原地等，不拿零头发车。 */
 (Creep.prototype as any).crossShardHaulRestock = function (this: any): void {
     const task = this.lastTask();
     if (!task || !task.jobKey) return this.popTask().execLastTask();
@@ -321,54 +351,25 @@ function restockSupply(creep: any, task: any, job: any): void {
     if (!job || job.enabled === false || this.memory.haulRetire
         || (job.delivered || 0) >= (job.amount || 0)) return retire(this, job);
 
-    const desired = Math.min(job.batch || DEFAULT_BATCH, DEFAULT_BATCH);
-    let room: any; let fallback: any;
-    let stock = 0; let fallbackStock = 0;
+    const desired = Math.min(DEFAULT_BATCH, job.batch || DEFAULT_BATCH, this.store.getCapacity(task.resType) || DEFAULT_BATCH);
+    const alreadyLoaded = this.store[task.resType] || 0;
+    const remainingNeed = Math.max(0, desired - alreadyLoaded);
+    let room: any;
     for (const name of sourceRoomsOf(job)) {
         const candidate: any = Game.rooms[name];
         if (!candidate || !candidate.my) continue;
-        const candidateStock = roomStock(candidate, task.resType);
-        if (candidateStock >= desired) {
-            room = candidate;
-            stock = candidateStock;
-            break;
-        }
-        if (candidateStock > fallbackStock) {
-            fallback = candidate;
-            fallbackStock = candidateStock;
-        }
+        // 已装在爬身上的部分不能再向房间要一遍：只需房间还能补足剩余差额。
+        if (roomStock(candidate, task.resType) >= remainingNeed) { room = candidate; break; }
     }
-    if (!room) {
-        room = fallback;
-        stock = fallbackStock;
-    }
-    if (!room || stock < 50) return;
+    if (!room) return;
     if (this.room.name !== room.name) {
         this.goTo(new RoomPosition(25, 25, room.name));
         return;
     }
-    const source = pickSource(room, task.resType, Math.min(desired, stock));
-    if (!source) return;
-    if (!this.pos.isNearTo(source)) {
-        this.moveTo(source, {visualizePathStyle:{stroke:'#67ffed'}});
-        return;
-    }
-    const free = this.store.getFreeCapacity(task.resType);
-    if (free <= 0) {
-        this.popTask();
-        this.addTask([deliverTaskFrom(task, job.targetRoom), {taskName:"moveCrossShardByPath", path:routeCopy(task.path), index:0}]);
-        return this.execLastTask();
-    }
-    const code = this.withdraw(source, task.resType, Math.min(desired, stock, free));
-    if (code === OK) {
-        this.popTask();
-        this.addTask([deliverTaskFrom(task, job.targetRoom), {taskName:"moveCrossShardByPath", path:routeCopy(task.path), index:0}]);
-        this.execLastTask();
-    } else if (code === ERR_NOT_ENOUGH_RESOURCES) {
-        // 库存被别的任务抽走：下一 tick 重新选房，不弹出周期任务。
-        this.popTask();
-        this.addTask([restockTaskFrom(task)]);
-    }
+    if (fillCreepBatch(this, room, task.resType, desired, 0, task) !== "full") return;
+    this.popTask();
+    this.addTask([deliverTaskFrom(task, job.targetRoom), {taskName:"moveCrossShardByPath", path:routeCopy(task.path), index:0}]);
+    return this.execLastTask();
 };
 
 /** 发 supply 回执：带上本次 shipment 序号、生命期累计量与阶段。 */
@@ -549,18 +550,17 @@ const pro: any = {
             const outstanding = job.supply ? supply?.loadLimit(job) || 0 : job.amount - job.delivered - inFlightAmount(job);
             const minBatch = job.supply ? SUPPLY_MIN_BATCH : 50;
             if (outstanding < minBatch) continue;
-            const maxInFlight = Math.max(1, Math.floor(job.maxInFlight || 2));
+            // 默认每个 job 同时在途 1 只（用户 2026-12-30：一次派一只爬搬运，修改默认上限）。
+            const maxInFlight = Math.max(1, Math.floor(job.maxInFlight || 1));
             if (Object.keys(job.inFlight).length >= maxInFlight) continue;
             if (totalInFlight >= maxTotalInFlight) continue;
             if (supply && activeResources.has(job.resource)) continue;
 
             const route = routeOf(job);
             if (!route) continue;
-            // 单源房往往不够 3 万 GH：按 sourceRoom → sourceRooms 顺序找第一个够一整趟的房；
-            // 都不够就退回库存最多的那个，按剩余量发车。
-            const desired = Math.min(job.batch || DEFAULT_BATCH, DEFAULT_BATCH, outstanding);
-            let room: any; let fallbackRoom: any;
-            let stock = 0; let fallbackStock = 0;
+            // 用户 2026-12-30：源房富余够一整批才派爬；富余不够只由 stage 备货，不先孵一只空等或装零头的爬。
+            const desired = Math.min(job.batch || DEFAULT_BATCH, DEFAULT_BATCH);
+            let room: any;
             for (const name of sourceRoomsOf(job)) {
                 const candidate: any = Game.rooms[name];
                 if (!candidate || !candidate.my || !candidate.terminal
@@ -568,22 +568,11 @@ const pro: any = {
                 const candidateStock = availableStock(candidate, job);
                 if (candidateStock >= desired) {
                     room = candidate;
-                    stock = candidateStock;
                     break;
                 }
-                if (candidateStock > fallbackStock) {
-                    fallbackRoom = candidate;
-                    fallbackStock = candidateStock;
-                }
             }
-            if (!room) {
-                room = fallbackRoom;
-                stock = fallbackStock;
-            }
-            if (!room || stock < minBatch) continue;
-            let batch = Math.min(desired, stock);
-            batch = Math.floor(batch / 50) * 50;
-            if (batch < minBatch) continue;
+            if (!room) continue;
+            const batch = desired;
             const body: any[] = [];
             for (let index = 0; index < MAX_HAUL_CARRY; index++) body.push(MOVE, CARRY);
             const tasks: any[] = job.supply ? [restockTask(key, job, route)] : [

@@ -26,8 +26,10 @@ const SNAPSHOT_MAX_AGE = 30 * 60 * 1000;
 /** 单趟跨片批量；低于 MIN_BATCH 的量不发。 */
 const BATCH = 1250;
 const MIN_BATCH = 250;
-/** 同时在途的补给搬运爬上限（提高 T3 补货吞吐）。 */
+/** 同时在途的补给搬运爬硬上限（TERMINAL_HEADROOM 与显式覆盖的夹紧上限）。 */
 const MAX_COURIERS = 6;
+/** 默认同时在途的补给搬运爬数量（用户 2026-12-30：不缺资源一次派一只，避免多只并发白耗 shard3 CPU 与孵化）。 */
+const DEFAULT_COURIER_CAP = 1;
 /** 给目标 terminal 后续批次预留的空间。 */
 const TERMINAL_HEADROOM = BATCH * MAX_COURIERS;
 /** 每房「最近到货」回执的保留条数（只用于扣减快照之后的收货）。 */
@@ -330,15 +332,16 @@ function nextAssignment(current: any): any {
         const key = SUPPLY_JOB_PREFIX + resource; const queued = shipments[key];
         if (queued && (!queued.supply || queued.enabled === false || !samePair(queued, pair))) continue;
         const job = queued && !queued.done ? queued : supplyJob(pair, rule);
-        const oneStore = Math.max(source.terminal.store[resource] || 0, source.storage?.store[resource] || 0);
-        if (Math.min(want, stock(source, resource) - rule[2], oneStore) >= MIN_BATCH) return { key, job };
-        staged.push({ rule, want, key, job });
+        // 用户 2026-12-30：一趟一定搬满。源房 reserve 以上的富余够一整批才直接派爬；
+        // 缺口再小也不按缺口或零散富余减量发车。
+        if (stock(source, resource) - rule[2] >= BATCH) return { key, job };
+        staged.push({ rule, key, job });
     }
-    // 能立刻装货就优先装货，而不是先去调运同一片的其它库存。
+    // 没有现成整批富余时先往 hub 备满一整批富余；terminal.send 本 tick 末才到账，触发调货后先等。
     if (staged.length) {
         const terminals = rooms();
-        for (const { rule, want, key, job } of staged) {
-            if (stage(source, terminals, rule, want) >= MIN_BATCH) return { key, job };
+        for (const { rule } of staged) {
+            if (stage(source, terminals, rule, BATCH) >= MIN_BATCH) return { wait: true };
         }
         if (staged.some(({ rule: [resource, , reserve] }: any) => terminals.some((room: any) => room !== source
             && Math.min(stock(room, resource) - reserve, room.terminal.store[resource] || 0) >= MIN_BATCH)))
@@ -373,7 +376,7 @@ function reconcile(local: any, terminals: any[], intel: any): void {
         if (!job.supply || job.enabled === false) continue;
         const rule = POLICY[job.resource];
         if (rule && !staged) {
-            staged = stage(source, terminals, rule, Math.min(BATCH, netShortage(local, intel, job.resource))) > 0;
+            staged = stage(source, terminals, rule, BATCH) > 0;
         }
     }
     if (pair.to.free < TERMINAL_HEADROOM || !source.spawn?.length) return;
@@ -386,10 +389,10 @@ function reconcile(local: any, terminals: any[], intel: any): void {
         const shortage = netShortage(local, intel, resource);
         if (!rule || busyResources.has(resource) || intel.at <= (local.recheckAfter?.[resource] || 0)
             || !(shortage >= MIN_BATCH)) continue;
-        const batch = Math.floor(Math.min(BATCH, shortage) / 50) * 50;
-        if (stock(source, resource) - rule[2] < batch) {
-            if (!staged) staged = stage(source, terminals, rule, batch) > 0;
-            continue; // 只有 terminal 真的把货发出去了，才在下一轮派爬。
+        // 按整批富余备货：hub 富余不足 1250 时先从片内其它房富余调货，绝不为小缺口凑零散爬。
+        if (stock(source, resource) - rule[2] < BATCH) {
+            if (!staged) staged = stage(source, terminals, rule, BATCH) > 0;
+            continue;
         }
         const key = SUPPLY_JOB_PREFIX + resource;
         shipments[key] = supplyJob(pair, rule);
@@ -465,11 +468,11 @@ function balanceLocalSupply(terminals: any[], incoming: any): void {
     }
 }
 
-/** 在途搬运爬上限（Memory.crossShardHaulMaxInFlight 可调低，最多 MAX_COURIERS）。 */
+/** 在途搬运爬上限（默认 1 只一次派一只；Memory.crossShardHaulMaxInFlight 可显式调高，最多 MAX_COURIERS）。 */
 function courierCap(): number {
     const configured = Number(Memory.crossShardHaulMaxInFlight);
     return Number.isFinite(configured) && configured >= 1
-        ? Math.min(MAX_COURIERS, Math.floor(configured)) : MAX_COURIERS;
+        ? Math.min(MAX_COURIERS, Math.floor(configured)) : DEFAULT_COURIER_CAP;
 }
 
 const pro: any = {
@@ -516,9 +519,8 @@ const pro: any = {
         if (job.enabled === false || job.done || local?.enabled === false || local?.route?.portal !== job.returnRoom
             || local.route.from !== job.sourceRoom || local.route.to !== job.targetRoom
             || end?.room !== job.targetRoom || end.free < TERMINAL_HEADROOM) return 0;
-        // 用户 2026-12-04：一定要搬满。只要目标还有缺口，每趟就按满编 1250 装载，不按缺口裁剪
-        // （「只缺 500 就搬 500」会让管道永远贴着缺口跑、一直缺）；出发房存量不够时由下游
-        // availableStock / withdraw 的 min() 自然减量。
+        // 用户 2026-12-04 / 2026-12-30：只要目标还有缺口，每趟就按满编 1250 装载，不按缺口裁剪；
+        // 出发房 reserve 以上富余不足整批时只备货等待，不减量、不装零头。
         return netShortage(local, intel, job.resource) > 0 ? BATCH : 0;
     },
 
