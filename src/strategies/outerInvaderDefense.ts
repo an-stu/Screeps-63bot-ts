@@ -565,11 +565,12 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
             seenKeys.add(c.key);
             pool.push(c);
         }
-        // 用户 2026-12-28：尽可能减少体型和强化 —— 部件数升序 → 同体型优先无强化/低档强化 → 造价 → key。
-        // 先用 sim-defenser-body-order.cjs 验证过「套用 orderDefenseBody 后胜率达标」的候选，全部过小体型优先；
+        // 用户 2026-12-30：外矿防守优先加体型而不是加强化 —— 强化档位升序（无强化 > 非 T3 > T3）
+        // → 同档位部件数升序 → 同体型优先可持续回血 → 造价 → key。
+        // 先用 sim-defenser-body-order.cjs 验证过「套用 orderDefenseBody 后胜率达标」的候选；
         // 若验证候选全被库存/窗口/次数闸门挡住，再退回完整池兜底（保证不躺平）。
-        pool.sort((a: any, b: any) => a.bodies[0].length - b.bodies[0].length
-            || boostTier(a) - boostTier(b)
+        pool.sort((a: any, b: any) => boostTier(a) - boostTier(b)
+            || a.bodies[0].length - b.bodies[0].length
             || sustainPenalty(a) - sustainPenalty(b)
             || OuterInvaderPlan.cost(a.bodies[0]) - OuterInvaderPlan.cost(b.bodies[0])
             || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));

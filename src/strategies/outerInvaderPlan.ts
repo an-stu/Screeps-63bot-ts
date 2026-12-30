@@ -369,6 +369,43 @@ function oipSingleCandidate(profile: any): any {
     ], "attack", true);
 }
 
+/**
+ * 纯治疗 Invader 波（无 ATTACK/RA）：优先用更大的无强化近战体型，而不是强化。
+ * 逐个集火治疗单位（先杀治疗低的，剩余治疗递减）估算，按 extraTough=2 留血量余量；
+ * 满速 MOVE=ATTACK，最小的无强化攻击数扛过 ≤60 回合即可；实在打不过返回 null 回落强化方案。
+ */
+function oipHealerMeleeCandidate(profiles: any): any {
+    if (!Array.isArray(profiles) || !profiles.length
+        || profiles.some((p: any) => !p || (p.attack || 0) > 0 || (p.ranged || 0) > 0 || !(p.h > 0))) return null;
+    const targets = profiles.slice().sort((a: any, b: any) =>
+        (a.heal || 0) - (b.heal || 0) || (a.hp || 0) - (b.hp || 0));
+    const totalHeal = targets.reduce((n: any, p: any) => n + (p.heal || 0), 0);
+    if (!(totalHeal > 0)) return null;
+    for (let attack = 1; attack <= 25; attack++) {
+        const dps = attack * 30;
+        if (!(dps > totalHeal)) continue;
+        let healLeft = totalHeal;
+        let rounds = 0;
+        let ok = true;
+        for (const target of targets) {
+            const net = dps - healLeft;
+            if (!(net > 0)) { ok = false; break; }
+            rounds += Math.ceil(((target.hp || 0) + 200) / net);
+            if (rounds > 60) { ok = false; break; }
+            healLeft = Math.max(0, healLeft - (target.heal || 0));
+        }
+        if (!ok) continue;
+        const plan = oipPlan("unboosted-healer-melee", "melee", [
+            [OIP_PART.MOVE, attack], [OIP_PART.ATTACK, attack],
+        ], "attack", true);
+        plan.noFallback = true;
+        plan.verifiedCounter = true;
+        plan.estimatedRounds = Math.max(1, rounds);
+        return plan;
+    }
+    return null;
+}
+
 /** 单体纯治疗 Invader：只用 RA kiter，保持 30 净 DPS 以上且不进身。 */
 function oipHealerCandidate(profile: any): any {
     if (!oipPureHealer(profile) || profile.hp > 1000
@@ -940,7 +977,9 @@ function oipLegacyChoose(units: any, capacity: any): any {
     const profiles = normalized;
 
     let candidate: any;
-    if (profiles.length > 2) {
+    if (profiles.every((profile: any) => profile.attack <= 0 && profile.ranged <= 0)) {
+        candidate = oipHealerMeleeCandidate(profiles);
+    } else if (profiles.length > 2) {
         const key = oipLightWave(profiles);
         if (key) {
             candidate = key === "light-wave-ranged"
@@ -1130,6 +1169,19 @@ function oipCounterCandidates(units: any, capacity: any): any[] {
         };
         if (t.boostRes) plan.boostRes = { ...t.boostRes };
         out.push(plan);
+    }
+    // 用户 2026-12-30：外矿防守优先加体型而不是加强化 —— 无论精确/分桶候选是否命中，
+    // 补一个该类型的最大无强化候选（ru_22 / mu_22）进池；能否采用由模拟验证表/容量窗口决定。
+    const fallbackKind = pureRanger ? "ranged" : hasMeleeEnemy ? "melee" : null;
+    if (fallbackKind) {
+        const t = templates.find((it: any) => it && it.kind === fallbackKind && !it.boostRes);
+        if (t && !out.some((p: any) => p.key === t.key)
+            && !(Number.isFinite(capacity) && t.cost > capacity)) {
+            out.push({
+                key: t.key, kind: t.kind, bodies: [t.body.slice()], rounds: t.rounds,
+                allowContact: true, verifiedCounter: true,
+            });
+        }
     }
     return out;
 }

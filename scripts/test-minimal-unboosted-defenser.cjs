@@ -6,7 +6,8 @@
  * 断言：
  *  1. E51S25 10 部件无强化 hybrid：无论 UH 缺货还是全强化可用，都派最小能过闸门的单只近战体型（≤15 部件，而非 50 部件 mu_22）。
  *  2. 单只无强化纯 RA：仍派最小远程 kiter（纯 RA 硬规则 kind=ranged 不破，且远小于 50 部件 ru_22）。
- *  3. 多怪小队（2 只无强化 hybrid）同样只派「一种体型的一只 defenser」（bodies.length === 1），且选能打过里最小（≤20 部件而非 50 部件 mu_22）。
+ *  3. 多怪小队（2 只无强化 hybrid）同样只派「一种体型的一只 defenser」（bodies.length === 1）；
+ *     用户 2026-12-30 起优先加体型而不是强化：允许选更大的无强化体型，不再为小而强化。
  *  4. 出兵失败重试/兜底始终有界（绝不无限刷防）。
  */
 const fs = require("node:fs");
@@ -145,7 +146,7 @@ test("2. 单只无强化纯 RA：仍派最小无强化远程 kiter（kind=ranged
     assert.ok(!allSpawned[0].tasks.includes("boostCreepBodyPart"), "no boost task");
 });
 
-test("3. 多怪小队（2只无强化 hybrid）：仍只派一种体型的一只（bodies.length=1），且体型最小（≤20部件而非50部件 mu_22）", () => {
+test("3. 多怪小队（2只无强化 hybrid）：仍只派一种体型的一只；优先加体型而非强化（选30部件无强化而非20部件强化）", () => {
     s.Game.time = 702000;
     const target = "E57S25_min_t3", homeName = "E58S26";
     const w = makeWorld([e51Body, e51Body], target, homeName);
@@ -156,7 +157,9 @@ test("3. 多怪小队（2只无强化 hybrid）：仍只派一种体型的一只
     assert.ok(plan, "multi-invader wave plan chosen");
     assert.equal(plan.kind, "melee", "non-pure-RA group kind melee");
     assert.equal(plan.bodies.length, 1, "wave corresponds to ONE body type (not 1-per-enemy multi-body plan)");
-    assert.ok(plan.bodies[0].length <= 20, "smallest winning body <=20 parts (not 50-part mu_22), got " + plan.bodies[0].length + " (" + plan.key + ")");
+    assert.ok(!plan.boostRes || !Object.keys(plan.boostRes).length, "prefer larger unboosted body over 20-part boosted plan, got " + plan.key);
+    assert.ok(plan.bodies[0].length <= 35, "unboosted body reasonable size, got " + plan.bodies[0].length + " (" + plan.key + ")");
+    assert.ok(!allSpawned[0].tasks.includes("boostCreepBodyPart"), "no boost task when unboosted body can win");
 });
 
 test("4. 出兵失败后的重试/兜底始终有界，绝不无限刷防", () => {
@@ -257,6 +260,24 @@ test("7. E51S27 完整强化小队 dispatch：同部件数优先可持续无强�
     const heal = body.filter((x) => x === "heal").length;
     assert.ok(heal >= 7, "HEAL*12 >= 80 enemy ranged dps, got " + heal);
     assert.equal(allSpawned.length, 1, "one defenser spawned");
+    assert.ok(!allSpawned[0].tasks.includes("boostCreepBodyPart"), "no boost task queued");
+});
+
+
+test("8. 纯治疗 Invader 波：优先派更大的无强化近战而非 T1/T3 强化（≤60 回合且无 boost 任务）", () => {
+    s.Game.time = 706000;
+    const target = "E59S26_min_t8", homeName = "E58S26";
+    const healer = [...Array(5).fill("move"), ...Array(5).fill("heal")];
+    const w = makeWorld([healer, healer], target, homeName);
+    s.StationLab.boostAble = () => true;
+    const mem = runOnce(target, w.home, w.roomObj, true);
+    const plan = mem.outerInvaderOperation.choice.plan;
+    assert.ok(plan, "healer wave plan chosen");
+    assert.equal(plan.kind, "melee");
+    assert.equal(plan.key, "unboosted-healer-melee");
+    assert.ok(!plan.boostRes || !Object.keys(plan.boostRes).length, "no boost on healer counter");
+    assert.ok(plan.bodies[0].length >= 10 && plan.bodies[0].length <= 35, "body size reasonable, got " + plan.bodies[0].length);
+    assert.ok(plan.rounds <= 60, "rounds <=60");
     assert.ok(!allSpawned[0].tasks.includes("boostCreepBodyPart"), "no boost task queued");
 });
 
