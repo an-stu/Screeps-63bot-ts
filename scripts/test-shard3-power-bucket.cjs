@@ -116,7 +116,7 @@ try {
         assert.notEqual(pcProto.needOpPowerSpawn.call(pc), false, "shard3 other room PC opens OP_POWER at bucket 6500");
     }
 
-    // ── shard2 unaffected ──
+    // ── non-shard3 ignores CPU bucket ──
     s.Game.shard = { name: "shard2" };
     ST.hasOpPowerPc = (r) => r.name === "W32N56";
     assert.equal(ST.isShard3MainBurnRoom(makeBurnRoom("W32N56", false, { n: 0 })), false, "isShard3MainBurnRoom false on shard2");
@@ -125,7 +125,11 @@ try {
         s.Game.time = 200001;
         s.Game.cpu.bucket = 2500;
         ST.tryProcessPower(makeBurnRoom("W32N56", true, pMain2));
-        assert.equal(pMain2.n, 1, "shard2 burn room sustain still allowed at bucket 2500 (>2000 unchanged)");
+        assert.equal(pMain2.n, 1, "shard2 burns at bucket 2500");
+        s.Game.time = 200002;
+        s.Game.cpu.bucket = 500;
+        ST.tryProcessPower(makeBurnRoom("W32N56", true, pMain2));
+        assert.equal(pMain2.n, 2, "shard2 still burns at bucket 500 (CPU bucket gate removed off shard3)");
     }
 } finally {
     ST.hasOpPowerPc = origHasOp;

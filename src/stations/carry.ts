@@ -368,21 +368,59 @@ const pro = {
     },
 
     /**
-     * 集中烧任务（以 OP_POWER 周期为单位）：
-     * - 派新任务：集中烧房（有 OpPower PC）在 bucket > 6000 且 power/能量够本周期时建立 burnTask；
-     * - 周期内烧制：OP_POWER 窗口存在期间，哪怕 bucket < 6000 只要 bucket > 2000 且 power/能量够
-     *   就每 tick 连续 processPower，不因低桶停任务；bucket <= 2000 只暂停当 tick 保留任务；
-     * - 窗口外不慢烧，周期结束清理 burnTask。其余房由 supplyBurnRooms 按缺口转运 power/能量。
+     * 非 shard3 本地直烧的 power/能量富余滞回闸（烧制与灌料必须同源，防止「授权烧但不给补」死区）：
+     * - 启动：storage 能量 >= openE（默认 powerSpawnOpenEnergy 或 150000）且 storage+terminal power >= 5000
+     *   （即扣掉 3000 底仓后至少 2000 富余 power）；
+     * - 停烧：storage 能量 < closeE（默认 powerSpawnEnergy 或 100000）或 power 总量 <= 3000 底仓；
+     * - 滞回区间内维持原状态，避免贴着阈值每 tick 反复开关；不看 CPU bucket，可 `Memory.marketSettings` 覆盖阈值。
+     */
+    localPowerBurnEnabled(room: any): boolean {
+        if (!room || !room.powerSpawn) return false;
+        const ms: any = Memory.marketSettings || {};
+        const closeE = Number(ms.powerSpawnEnergy) > 0 ? Number(ms.powerSpawnEnergy) : 100000;
+        const openE = Number(ms.powerSpawnOpenEnergy) > 0 ? Number(ms.powerSpawnOpenEnergy) : Math.max(closeE + 50000, 150000);
+        const storageE = room.storage ? (room.storage.store[RESOURCE_ENERGY] || 0) : 0;
+        const powerCnt = pro.roomMassStoreCnt(room, RESOURCE_POWER);
+        const rm: any = room.memory || (room.memory = {});
+        if (rm.localPowerBurn) {
+            if (storageE < closeE || powerCnt <= BURN_POWER_KEEP) rm.localPowerBurn = false;
+        } else if (storageE >= openE && powerCnt >= BURN_POWER_KEEP + 2000) {
+            rm.localPowerBurn = true;
+        }
+        return !!rm.localPowerBurn;
+    },
+
+    /**
+     * 烧 power 调度：
+     * - 非 shard3（shard2 等，用户 2026-12-30）：不集中烧、不看 CPU bucket，各房 powerSpawn 在 power/能量富余
+     *   （localPowerBurnEnabled 滞回闸）时本地直接 processPower（引擎按当前 OP_POWER 效果结算单次数量并校验库存），
+     *   其余房间不跨房给烧 power 集中调货；
+     * - shard3（省 CPU 集中烧，以 OP_POWER 周期为单位）：
+     *   主烧房（有 OpPower PC）在 bucket > 3000 且 power/能量够本周期时建立 burnTask；
+     *   OP_POWER 窗口存在期间 bucket > 3000 且 power/能量够就每 tick 连续 processPower，bucket <= 3000 暂停当 tick；
+     *   窗口外不散烧，其余房由 supplyBurnRooms 按缺口转运 power/能量。
      */
     tryProcessPower(room: any): void {
         if (global.StationDefense?.conserving?.(room)) return;
         const s: any = room.powerSpawn;
         if (!s || !s.store) return;
-        const cycle = pro.opPowerCycle(room);
-        pro.supplyBurnRooms(room, cycle);
 
         const ms: any = Memory.marketSettings || (Memory.marketSettings = {});
         const rm: any = room.memory || (room.memory = {});
+
+        if (Game.shard?.name !== "shard3") {
+            if (rm.burnTask) delete rm.burnTask;
+            ms.powerBurnCredit = 0;
+            const allowed = pro.localPowerBurnEnabled(room);
+            ms.powerBurning = allowed;
+            if (!allowed || room.my === false || (room as any)._powerProcessedTick === Game.time) return;
+            (room as any)._powerProcessedTick = Game.time;
+            s.processPower();
+            return;
+        }
+
+        const cycle = pro.opPowerCycle(room);
+        pro.supplyBurnRooms(room, cycle);
         const floor = Number(ms.powerSpawnEnergy) > 0 ? Number(ms.powerSpawnEnergy) : 100000;
         const powerId = typeof PWR_OPERATE_POWER !== "undefined" ? PWR_OPERATE_POWER : 16;
         const fx = s.effects ? s.effects.find((e: any) => e.power === powerId) : undefined;
@@ -435,11 +473,13 @@ const pro = {
         const msC = Memory.marketSettings || {};
         const hasFx = !!(room.powerSpawn && room.powerSpawn.effects
             && room.powerSpawn.effects.some((e: any) => e.power === PWR_OPERATE_POWER));
+        const localBurn = Game.shard?.name !== "shard3";
+        const localBurnOk = localBurn && pro.localPowerBurnEnabled(room);
         const burnRoom = pro.hasOpPowerPc(room) || hasFx;
         const highC = Number(msC.powerSpawnHigh) > 0 ? Number(msC.powerSpawnHigh) : 500;
         const floorC = Number(msC.powerSpawnEnergy) > 0 ? Number(msC.powerSpawnEnergy) : 100000;
         const inBurnTask = hasFx || !!(room.memory?.burnTask && Game.time <= room.memory.burnTask.end);
-        const wantBurn = burnRoom && (inBurnTask || !!msC.powerBurning || (powerCnt >= highC && energyCnt >= floorC));
+        const wantBurn = localBurn ? localBurnOk : (burnRoom && (inBurnTask || !!msC.powerBurning || (powerCnt >= highC && energyCnt >= floorC)));
         // **灌料闸门必须与烧制闸门同源**（2026-11-10，0.78.229）：两道闸之间留着
         // 15~17 万的死区时，房间会「被授权烧制、却不给补料」——powerSpawn 缓冲烧完
         // 就归零，processPower 恒错，storage 卡在闸门下方再也翻不过去。修法只统一口径，
@@ -449,13 +489,14 @@ const pro = {
         // 只统一能量口径时，power 口径仍留着「灌料要 > 1000、烧制只要 > 100」的叉子，
         // 于是 storage ≥ 15 万、全房 power 落在 1~1000 的房会「被烧、不给补」。
         // 改法只把 clause1 的 power 下限降到 0（有 power 就灌），能量闸一个没动。
-        const fillGate = wantBurn
+        let fillGate = wantBurn
             ? (energyCnt > 30000 && powerCnt > 0)
             : (energyCnt >= openC && powerCnt > 0 || energyCnt > 100000 && powerCnt > 6000
                 // fillGate 在下面 powerSpawn 存在性检查**之前**求值：RCL<8 或
                 // powerSpawn 被拆时 room.powerSpawn 为 undefined，裸取 .effects
                 // 会抛 TypeError 打断整个派发 pass。
                 || (energyCnt > 100000 && powerCnt > 100 && !!room.powerSpawn && !!room.powerSpawn.effects && room.powerSpawn.effects.length > 0));
+        if (localBurn) fillGate = localBurnOk;
         if ((room.level as number) >= 8 && room.storage && room.terminal && room.powerSpawn
             && (!room.used[room.powerSpawn.id] || continuous) && fillGate) {
             const powerNeed = room.powerSpawn.store.getFreeCapacity(RESOURCE_POWER);

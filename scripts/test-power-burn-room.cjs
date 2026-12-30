@@ -1,10 +1,11 @@
-// OP_POWER cycle task: dispatch at bucket>6000, keep burning at bucket>2000 inside cycle;
-// other rooms send power/energy only by cycle shortage gap.
+// shard3 centralized OP_POWER cycle burn spec (non-shard3 local surplus burn is in test-local-power-burn.cjs).
+// Main burn rooms on shard3 use bucket>3000 to open/sustain and pause at bucket<=3000; no slow burn outside OP_POWER window;
+// other shard3 rooms supply power/energy by cycle shortage gap only.
 const assert = require("node:assert/strict");
 const mock = require("./mock-sandbox.cjs");
 
-// shard2 keeps 6000/2000 bucket gates; shard3 main burn room 3000 gates tested in test-shard3-power-bucket.cjs
 const { sandbox: s } = mock.loadTsBundle({ otherShard: true, extraConstants: mock.loadOfficialConstants() });
+s.Game.shard = { name: "shard3", ptr: false };
 const PWR_OP = s.PWR_OPERATE_POWER || 16;
 
 function makeRoom(name, storageEnergy, storagePower, termPower = 3000, termEnergy = 50000) {
@@ -62,19 +63,19 @@ assert.equal(cyc.duration, 1000);
 assert.equal(cyc.powerNeed, 2000, "L1 OP_POWER cycle burns 2,000 power");
 assert.equal(cyc.energyNeed, 100000, "L1 OP_POWER cycle needs 100,000 energy");
 
-// 2. New task dispatch requires bucket > 6000 and enough cycle power+energy; no slow burn without window.
+// 2. New task dispatch on shard3 main burn room requires bucket > 3000 and enough cycle power+energy; no slow burn without window.
 s.Game.time = 20000;
-s.Game.cpu.bucket = 6000;
+s.Game.cpu.bucket = 3000;
 s.StationCarry.tryProcessPower(rOp);
-assert.equal(rOp.memory.burnTask, undefined, "bucket == 6000 does NOT start new task");
+assert.equal(rOp.memory.burnTask, undefined, "shard3 bucket == 3000 does NOT start new task");
 assert.equal(rOp._calls.length, 0);
 
-s.Game.cpu.bucket = 6500;
+s.Game.cpu.bucket = 3500;
 s.StationCarry.tryProcessPower(rOp);
-assert.ok(rOp.memory.burnTask && rOp.memory.burnTask.powerNeed === 2000, "bucket > 6000 starts cycle task with powerNeed 2000");
+assert.ok(rOp.memory.burnTask && rOp.memory.burnTask.powerNeed === 2000, "shard3 bucket > 3000 starts cycle task with powerNeed 2000");
 assert.equal(rOp._calls.length, 0, "no fx window yet -> do not slow-burn before OP_POWER starts");
 
-// 3. Inside window cycle: burns continuously at bucket between 2000 and 6000 (and MIN_CPU), pauses only <=2000 without dropping task.
+// 3. Inside window cycle: burns continuously above shard3 mainBurn bucket gate even with MIN_CPU, pauses at bucket <= 3000 without dropping task.
 rOp.powerSpawn.effects = [{ power: PWR_OP, level: 1, ticksRemaining: 800 }];
 s.Game.cpu.bucket = 4000;
 s.MIN_CPU = true;
@@ -84,27 +85,28 @@ for (let i = 0; i < 3; i++) {
 }
 assert.equal(rOp._calls.length, 3, "inside cycle keeps burning every tick at bucket 4000 even with MIN_CPU=true");
 
-s.Game.cpu.bucket = 2000;
+s.Game.cpu.bucket = 3000;
 s.Game.time = 20020;
 s.StationCarry.tryProcessPower(rOp);
-assert.equal(rOp._calls.length, 3, "bucket <= 2000 pauses this tick");
-assert.ok(rOp.memory.burnTask, "task retained at bucket <= 2000");
+assert.equal(rOp._calls.length, 3, "shard3 main burn room pauses at bucket <= 3000");
+assert.ok(rOp.memory.burnTask, "task retained at bucket <= 3000");
 
-s.Game.cpu.bucket = 2100;
+s.Game.cpu.bucket = 3100;
 s.Game.time = 20030;
 s.StationCarry.tryProcessPower(rOp);
-assert.equal(rOp._calls.length, 4, "resumes at bucket 2100 inside same cycle");
+assert.equal(rOp._calls.length, 4, "resumes at bucket 3100 inside same cycle");
 
 // 4. Window ends -> task cleared and no non-window slow burn.
 s.Game.time = rOp.memory.burnTask.end + 5;
 rOp.powerSpawn.effects = [];
 s.MIN_CPU = false;
-s.Game.cpu.bucket = 5000; // <6000 -> expired task cleaned and no new task dispatched
+s.Game.cpu.bucket = 2500; // <3000 -> expired task cleaned and no new task dispatched
 s.StationCarry.tryProcessPower(rOp);
-assert.equal(rOp.memory.burnTask, undefined, "expired cycle task cleaned up and no new task below 6000");
+assert.equal(rOp.memory.burnTask, undefined, "expired cycle task cleaned up and no new task at bucket 2500");
 s.Game.cpu.bucket = 9000;
 s.StationCarry.tryProcessPower(rOp);
-assert.equal(rOp._calls.length, 4, "no slow burn outside OP_POWER window");
+assert.ok(rOp.memory.burnTask, "new burnTask may open above bucket 3000");
+assert.equal(rOp._calls.length, 4, "no processPower outside OP_POWER fx window on shard3");
 
 // 5. Supply from other rooms: no power transfer when target power > cycle need; gap-only transfer when below.
 function runSupplyOnce(t) {
@@ -141,16 +143,16 @@ const eSends = rOther._sent.filter(x => x[0] === s.RESOURCE_ENERGY);
 assert.equal(eSends.length, 1, "energy transferred when target below cycle energy need");
 assert.ok(eSends[0][1] > 0 && eSends[0][1] <= 30000);
 
-// 6. needOpPowerSpawn bucket gate: only starts window at bucket > 6000.
+// 6. needOpPowerSpawn bucket gate on shard3 main burn room: only starts window at bucket > 3000.
 rOp.storage.store.energy = 300000;
 rOp.storage.store.power = 50000;
 const pc = Object.create(s.PowerCreep.prototype);
 pc.powers = { [PWR_OP]: { level: 1, cooldown: 0 } };
 pc.store = { ops: 220 };
 pc.mainRoom = () => rOp;
-s.Game.cpu.bucket = 6000;
-assert.equal(pc.needOpPowerSpawn(), false, "needOpPowerSpawn does not open new window at bucket == 6000");
-s.Game.cpu.bucket = 7000;
-assert.equal(pc.needOpPowerSpawn(), rOp.powerSpawn, "needOpPowerSpawn opens window at bucket > 6000");
+s.Game.cpu.bucket = 3000;
+assert.equal(pc.needOpPowerSpawn(), false, "shard3 needOpPowerSpawn does not open new window at bucket == 3000");
+s.Game.cpu.bucket = 3500;
+assert.equal(pc.needOpPowerSpawn(), rOp.powerSpawn, "shard3 needOpPowerSpawn opens window at bucket > 3000");
 
 console.log("test-power-burn-room ok");
