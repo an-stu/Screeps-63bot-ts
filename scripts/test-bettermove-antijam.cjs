@@ -171,6 +171,26 @@ for (const mode of ["fatigue", "noMoveParts", "dontPullMe"]) {
     assert.equal(c.memory.lastPos.time, 0, "lastPos.time resets to 0 on movement");
 }
 
+// Stuck outbound traffic in the home room must not hard-lock the entire queue.
+for (const [taskName, target, load, locked] of [
+    ["harvestEnergyOuterKeeper", "E59S24", 0, false],
+    ["harvestEnergyOuterCarry", "E57S26", 0, false],
+    ["harvestEnergyOuterCarry", "E57S26", 850, true],
+    ["harvestEnergyOuterKeeper", "E58S26", 0, true],
+    ["buildConst", "E59S24", 0, true],
+]) {
+    const {s, roomA} = createBetterMoveWorld();
+    const c = makeCreep(s, "waiting", 23, 15, roomA);
+    c.memory.tasks = [{taskName, roomName:target}];
+    c.memory.dontPullMe = true;
+    c.store.getUsedCapacity = () => load;
+    c.memory.lastPos = {x:23,y:15,roomName:roomA.name,time:8};
+    c.$moveTo = () => s.OK;
+    c.moveTo(new s.RoomPosition(34, 3, roomA.name));
+    assert.equal(c.memory.dontPullMe, locked, taskName + " " + target + " load=" + load);
+    assert.equal(c.memory.lastPos.t, s.Game.time, "still invalidates stuck path");
+}
+
 // ── 4: cross-room roomCallback generates real cost matrix for uncached visible room ──
 {
     const { s } = createBetterMoveWorld();

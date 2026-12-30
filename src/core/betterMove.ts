@@ -1912,7 +1912,14 @@ if (!creepProto.$moveTo) {
             // 连续 ≥7 次调 moveTo 原地未动：标 dontPullMe（让别的爬绕开而不是无限推它）并定期作废缓存路重寻。
             lastPos.time += 1;
             if (lastPos.time >= 7) {
-                if (memory.dontPullMe !== true) memory.dontPullMe = true;
+                // 主房窄路上的外矿出发队列不能同时锁位。保留重寻路，允许空车和
+                // 外出矿工对穿；采矿现场、回程卸货及其他工作任务仍按原规则锁位。
+                const task = memory.tasks?.[memory.tasks.length - 1];
+                const transit = memory.roomName === pos.roomName && task?.roomName && task.roomName !== pos.roomName
+                    && (task.taskName === "harvestEnergyOuterKeeper"
+                        || (task.taskName === "harvestEnergyOuterCarry" && this.store?.getUsedCapacity?.() === 0));
+                const lock = !transit;
+                if (memory.dontPullMe !== lock) memory.dontPullMe = lock;
                 if (!lastPos.t || Game.time - lastPos.t >= 6) {
                     lastPos.t = Game.time;
                     const stuckCache = creepPathCache[this.name];
