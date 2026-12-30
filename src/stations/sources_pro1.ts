@@ -608,6 +608,22 @@ export const sourceMethods1: any = {
         const homeName = pro.outerHomeRoom(room.name);
         const a = parse(room.name); const b = homeName && parse(homeName);
         const homeVec = a && b ? {x:b.x - a.x, y:b.y - a.y} : null;
+        // 不能把容器放在兄弟矿点缓存路线的路点上：否则该格不铺路，路线首点/中段会
+        // 压着容器留下断口（E49S28 (13,23) container 被 (14,24) 挡住）。
+        const routeTiles = new Set<string>();
+        const stations = room.memory && room.memory[pro.stationName];
+        if (stations) {
+            for (const sid in stations) {
+                if (sid === source.id) continue;
+                const other = stations[sid];
+                if (!other || !other.roadPathStr) continue;
+                const otherPath = pro.getOuterRoadPath(other);
+                if (!otherPath) continue;
+                for (const q of otherPath) {
+                    if (q.roomName === room.name) routeTiles.add(q.x + ":" + q.y);
+                }
+            }
+        }
         const candidates: any[] = [];
         for (let dx = -1; dx <= 1; dx++) {
             for (let dy = -1; dy <= 1; dy++) {
@@ -621,6 +637,7 @@ export const sourceMethods1: any = {
                 const sites = (typeof LOOK_CONSTRUCTION_SITES != "undefined" && room.lookForAt)
                     ? room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y) || [] : [];
                 if (sites.length) continue;                 // 已有工地（含 road）先不抢格
+                if (routeTiles.has(x + ":" + y)) continue;  // 不占兄弟矿点的缓存路点
                 const hasRoad = structures.some((st: any) => st.structureType === STRUCTURE_ROAD);
                 let roadNear = 0; let roadTwo = 0;
                 for (let ox = -1; ox <= 1; ox++) for (let oy = -1; oy <= 1; oy++) {

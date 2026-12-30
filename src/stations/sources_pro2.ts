@@ -256,9 +256,10 @@ export const sourceMethods2: any = {
         }
     },
 
-    /** 两个未变的同房锚点之间只在冲突段周围 3 格内重算局部绕行；新路比被换掉的段长 5 格以上就放弃。 */
-    outerRoadLocalDetour(path: any, first: any, last: any) {
-        const before = path[first-1]; const after = path[last+1]; const conflict = path[first];
+    /** 两个未变的同房锚点之间只在冲突段周围 3 格内重算局部绕行；新路比被换掉的段长 5 格以上就放弃。
+     *  beforeOverride 用于 first=0：路线首点之前没有 path 点，锚点取本矿自己的 container 位置。 */
+    outerRoadLocalDetour(path: any, first: any, last: any, beforeOverride?: any) {
+        const before = beforeOverride || path[first-1]; const after = path[last+1]; const conflict = path[first];
         const name = conflict.roomName; const room = Game.rooms[name];
         if (!room || before?.roomName !== name || after?.roomName !== name) return;
         const tile = (p: any) => p.x+50*p.y;
@@ -318,21 +319,37 @@ export const sourceMethods2: any = {
         return undefined;
     },
 
-    /** 把路线里连续的 container 穿越段逐段换成局部绕行，返回新路线与剩余穿越签名。 */
-    spliceOuterRoadWorkTiles(path: any, crossingSig: any) {
+    /** 路线首点之前没有 path 点：取本矿 container/预留位作为局部绕行的起点锚。 */
+    outerRoadStartAnchor(path: any, data: any): any {
+        if (!path || !path.length || !data) return undefined;
+        const roomName = path[0].roomName;
+        const id = data.container;
+        const obj = id && typeof id === "string" && typeof Game.getObjectById === "function"
+            ? Game.getObjectById(id) : (id && id.pos ? id : null);
+        const anchor = obj && obj.pos ? obj.pos
+            : (data.containerPos && data.containerPos.roomName ? data.containerPos
+                : (data.containerPos ? {x:data.containerPos.x, y:data.containerPos.y, roomName:data.roomName} : null));
+        return anchor && anchor.roomName === roomName && Number.isFinite(anchor.x) && Number.isFinite(anchor.y)
+            ? anchor : undefined;
+    },
+    /** 把路线里连续的 container 穿越段逐段换成局部绕行，返回新路线与剩余穿越签名。
+     *  从 first=0 开始：路线首点压在别的矿点 container 上时（E49S28 (14,24)）也要修。 */
+    spliceOuterRoadWorkTiles(path: any, crossingSig: any, data?: any) {
         const remaining = new Set(crossingSig.split("|"));
         const key = (p: any) => p.roomName+":"+p.x+":"+p.y;
         let replacement: any;
-        for (let first=1; first<path.length-1; first++) {
+        for (let first=0; first<path.length-1; first++) {
             if (!remaining.has(key(path[first]))) continue;
             let last=first;
             while (last+1<path.length-1 && path[last+1].roomName===path[first].roomName
                 && remaining.has(key(path[last+1]))) last++;
-            const detour = pro.outerRoadLocalDetour(path,first,last);
+            const before = first === 0 ? pro.outerRoadStartAnchor(path, data) : undefined;
+            if (first === 0 && !before) { first=last; continue; }
+            const detour = pro.outerRoadLocalDetour(path,first,last,before);
             if (!detour) { first=last; continue; }
             for (let i=first;i<=last;i++) remaining.delete(key(path[i]));
             replacement = path = path.slice(0,first).concat(detour,path.slice(last+1));
-            first += detour.length-1;
+            if (detour.length) first += detour.length-1;
         }
         if (replacement) return {path:replacement,crossingSig:[...remaining].sort().join("|")};
         return undefined;
@@ -396,12 +413,13 @@ export const sourceMethods2: any = {
                         pro.outerRoadSourceContainerPassThroughs(approach.path, data).join("|"));
                 }
                 const crossingSig = data.roadSourceContainerCrossingSig || "";
-                if (crossingSig && data.roadSourceContainerAttemptSig !== crossingSig) {
+                const attemptKey = crossingSig ? crossingSig + "|detour-v2" : "";
+                if (crossingSig && data.roadSourceContainerAttemptSig !== attemptKey) {
                     // 软工位冲突只值得一个局部小补丁：保住出口与其他房已铺好的路。
-                    data.roadSourceContainerAttemptSig = crossingSig;
-                    const repaired = pro.spliceOuterRoadWorkTiles(cached,crossingSig);
+                    data.roadSourceContainerAttemptSig = attemptKey;
+                    const repaired = pro.spliceOuterRoadWorkTiles(cached,crossingSig,data);
                     if (repaired) {
-                        if (repaired.crossingSig) data.roadSourceContainerAttemptSig = repaired.crossingSig;
+                        if (repaired.crossingSig) data.roadSourceContainerAttemptSig = repaired.crossingSig + "|detour-v2";
                         else delete data.roadSourceContainerAttemptSig;
                         return pro.saveOuterRoadPath(data,repaired.path,repaired.crossingSig);
                     }
