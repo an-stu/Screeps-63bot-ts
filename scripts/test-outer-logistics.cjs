@@ -210,7 +210,38 @@ console.log('PASS no solo launch for unverified core wave; stale mixed intel exp
     const second=S.outerRoadLanding(actor,new R(48,37,transit));
     assert.deepEqual([second.x,second.y],[48,35]);
     assert.equal(S.outerRoadLanding(actor,new R(0,36,home)),undefined);
+    s.Game.time++;
+    const third=S.outerRoadLanding(actor,new R(48,37,transit));
+    assert.deepEqual([third.x,third.y],[48,36],'landing used-set resets on next tick');
     console.log('PASS occupied border landing selects distinct interior alternatives');
+}
+
+// Border path bookkeeping: an off-path interior landing with a stale border
+// waypoint must advance to the next interior point instead of walking back
+// onto the exit tile; a real exit pair crossing into the next room must not
+// be skipped (keeps the crossing column aligned with the cached route).
+{
+    const p2=[new R(25,2,mine),new R(26,2,mine),new R(26,1,mine),new R(26,0,mine)];
+    const data2={roomName:mine,id:'border-skip',roadPathStr:S.serializeOuterRoadPath(p2)};
+    const task2={roomName:mine,returnPathIndex:3};
+    let target2;
+    const c2={name:'border-skip-creep',pos:new R(25,1,mine),room:{name:mine,lookForAt:()=>[]},
+        memory:{roomName:home},moveTo:p=>{target2=p;return s.OK;}};
+    c2.pos.isBorder=()=>false;
+    assert.equal(S.moveOuterCarrierOnRoad(c2,task2,data2,-1,true),true);
+    assert.equal(task2.returnPathIndex,2,'stale same-room border waypoint advances to interior path point');
+    assert.deepEqual([target2.x,target2.y],[26,1],'targets interior path point, not border tile');
+    const p3=[new R(26,2,mine),new R(26,1,mine),new R(26,0,mine),new R(26,49,home)];
+    const data3={roomName:mine,id:'border-exit',roadPathStr:S.serializeOuterRoadPath(p3)};
+    const task3={roomName:home,returnPathIndex:2};
+    let target3;
+    const c3={name:'border-exit-creep',pos:new R(25,1,mine),room:{name:mine,lookForAt:()=>[]},
+        memory:{roomName:home},moveTo:p=>{target3=p;return s.OK;}};
+    c3.pos.isBorder=()=>false;
+    assert.equal(S.moveOuterCarrierOnRoad(c3,task3,data3,1,true),true);
+    assert.equal(task3.returnPathIndex,2,'exit waypoint paired with next-room border is kept');
+    assert.deepEqual([target3.roomName,target3.x,target3.y],[mine,26,0],'crossing targets the same-room exit tile');
+    console.log('PASS border waypoint skip keeps interior/crossing direction correct');
 }
 
 // A defender passing through a congested exit can push a waiting miner

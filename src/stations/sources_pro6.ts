@@ -362,7 +362,11 @@ export const sourceMethods6: any = {
                     && pro.outerPaverPlan(spawnRoom, NeedCarryPartCnt, siteCount);
                 const mineCarCap = Math.max(plan?.slots || 1, Math.ceil(NeedCarryPartCnt / carrierCarryParts));
                 const waiting = gap > 0 && assigned.size ? pro.outerMineWaitingByMine(spawnRoom, targetName, data) : 0;
-                const backlog = waiting >= Math.max(1800, Math.round(pro.outerCarrierTripCapacity(spawnRoom) * 1.2));
+                // 半车以上积压就允许补小缺口（例如老车 26CARRY < carryNeed 28）：旧阈值
+                // 要等到 1800~1980 几乎满溢才补，期间容器会长期压满/溢出；补齐缺口后
+                // 运力回正，容器能及时清空。仅在已有车在岗且确有 CARRY 缺口时触发。
+                const backlogThreshold = Math.max(1000, Math.round(pro.outerCarrierTripCapacity(spawnRoom) * 0.5));
+                const backlog = waiting >= backlogThreshold;
                 const margin = Math.min(4, Math.ceil(carrierCarryParts / 8));
                 // 只留一次重叠：用于换代或替换偏小的运力；小缺口等真有积压再说。
                 const CarryPartCnt = physical.length < mineCarCap + 1 && (assigned.size < mineCarCap || backlog)

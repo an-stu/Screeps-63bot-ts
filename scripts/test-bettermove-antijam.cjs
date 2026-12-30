@@ -226,4 +226,27 @@ for (const [taskName, target, load, locked] of [
     arriving.moveTo(inside.pos,{range:0});
     assert.ok(!rawMoves.some(([name])=>name==="inside"),"arrival cannot push an interior civilian onto an exit");
 }
+
+// Border-safe interior step: a creep starting on an edge tile must step to a
+// free interior tile in the same tick (otherwise the engine auto-crosses it
+// back), avoiding occupied/adjacent simultaneously-moving tiles.
+{
+    const {s,rawMoves,roomA}=createBetterMoveWorld();
+    const border=makeCreep(s,"borderFree",0,30,roomA);
+    border.pos.isBorder=()=>true;
+    border.moveTo(new s.RoomPosition(5,30,"E58S26"));
+    const last=rawMoves.filter(([name])=>name==="borderFree").pop();
+    assert.equal(last && last[1],s.RIGHT,"border creep walks directly inward toward target");
+}
+{
+    const {s,rawMoves,roomA}=createBetterMoveWorld();
+    const arriving=makeCreep(s,"borderBlocked",0,30,roomA);
+    const inside=makeCreep(s,"borderBlocker",1,29,roomA);
+    arriving.pos.isBorder=()=>true;
+    inside.pos.isBorder=()=>false;
+    arriving.moveTo(inside.pos,{range:0});
+    const last=rawMoves.filter(([name])=>name==="borderBlocked").pop();
+    assert.equal(last && last[1],s.BOTTOM_RIGHT,"border creep sidesteps occupied tile to a free interior tile");
+    assert.ok(!rawMoves.some(([name])=>name==="borderBlocker"),"interior blocker is not pushed onto the border");
+}
 console.log("test-bettermove-antijam ok");

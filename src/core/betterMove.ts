@@ -186,6 +186,160 @@ function inRange(pos1: any, pos2: any, range?: number): any {
     }
 }
 
+/** 本 tick 边界落点占用登记：防止多个边界 creep 同时选到同一块内侧落点。 */
+let borderClaimTick = -1;
+let moveIntentTick = -1;
+const borderTileClaims: { [key: string]: string } = {};
+const moveIntentTargets: { [key: string]: string } = {};
+function resetBorderTileClaims(): void {
+    if (borderClaimTick === Game.time) return;
+    borderClaimTick = Game.time;
+    for (const k in borderTileClaims) delete borderTileClaims[k];
+}
+/** 记录本 tick 已经发出的移动意图（用于边界落点避开其他爬即将踏上的格）。 */
+function recordMoveIntent(creep: any, dir: any): void {
+    if (!creep || !creep.pos || !creep.name || typeof dir !== 'number' || dir < 1 || dir > 8) return;
+    if (moveIntentTick !== Game.time) {
+        moveIntentTick = Game.time;
+        for (const k in moveIntentTargets) delete moveIntentTargets[k];
+    }
+    const dx = [0, 0, 1, 1, 1, 0, -1, -1, -1][dir];
+    const dy = [0, -1, -1, 0, 1, 1, 1, 0, -1][dir];
+    const x = creep.pos.x + dx;
+    const y = creep.pos.y + dy;
+    if (x < 0 || x > 49 || y < 0 || y > 49) return;
+    moveIntentTargets[creep.name] = creep.pos.roomName + ':' + x + ':' + y;
+}
+function issueOriginMove(creep: any, dir: any): any {
+    const code = originMove.call(creep, dir);
+    if (code === OK) recordMoveIntent(creep, dir);
+    return code;
+}
+
+/** 边界点对应方向的相邻房间名；不是边界或地图边缘返回 undefined。 */
+function borderNeighborRoom(pos: any): string | undefined {
+    if (!pos || !pos.roomName) return undefined;
+    const room = Game.rooms[pos.roomName];
+    if (!room) return undefined;
+    let dir: any;
+    if (pos.y === 0) dir = TOP;
+    else if (pos.y === 49) dir = BOTTOM;
+    else if (pos.x === 0) dir = LEFT;
+    else if (pos.x === 49) dir = RIGHT;
+    else return undefined;
+    const exits: any = Game.map.describeExits(pos.roomName);
+    return exits && exits[dir];
+}
+
+function borderNextRoomName(fromRoom: string, toRoom: string): string | undefined {
+    if (fromRoom === toRoom) return undefined;
+    try {
+        const route: any = Game.map.findRoute(fromRoom, toRoom, { routeCallback });
+        if (Array.isArray(route) && route.length) return route[0].room;
+    } catch (e) { /* ignore */ }
+    return undefined;
+}
+
+/**
+ * creep 站在房间边界时，若要往本房内侧走（或绕到非当前边界方向的出口），
+ * 直接按目标方位找一块不会与同 tick 其他 creep 抢位的内侧落点并迈出边界。
+ * 返回落点坐标；若应让原逻辑处理（例如正常跨房）则返回 undefined。
+ */
+function borderSafeInteriorStep(creep: any, toPos: any): any {
+    const pos = creep.pos;
+    if (!pos || !pos.isBorder || !pos.isBorder()) return undefined;
+    // 跨到当前边界方向的相邻房：交给原跨房寻路逻辑（引擎会按出口方向弹出）。
+    if (toPos.roomName !== pos.roomName) {
+        const neighbor = borderNeighborRoom(pos);
+        const nextRoom = borderNextRoomName(pos.roomName, toPos.roomName);
+        if (neighbor && (!nextRoom || nextRoom === neighbor)) return undefined;
+    }
+    const room = creep.room || Game.rooms[pos.roomName];
+    if (!room) return undefined;
+    const candidates: any[] = [];
+    if (pos.y === 0 || pos.y === 49) {
+        const ny = pos.y === 0 ? 1 : 48;
+        for (const nx of [pos.x - 1, pos.x, pos.x + 1]) {
+            if (nx < 1 || nx > 48) continue;
+            candidates.push({ x: nx, y: ny, roomName: pos.roomName });
+        }
+    } else if (pos.x === 0 || pos.x === 49) {
+        const nx = pos.x === 0 ? 1 : 48;
+        for (const ny of [pos.y - 1, pos.y, pos.y + 1]) {
+            if (ny < 1 || ny > 48) continue;
+            candidates.push({ x: nx, y: ny, roomName: pos.roomName });
+        }
+    } else return undefined;
+    if (!candidates.length) return undefined;
+    resetBorderTileClaims();
+    const desired = formalize(toPos);
+    let best: any;
+    let bestScore = Infinity;
+    for (const c of candidates) {
+        const terrain = room.getTerrain().get(c.x, c.y);
+        if (terrain === TERRAIN_MASK_WALL) continue;
+        // 目标格上的其他 creep / 阻挡建筑 / 资源点都不落。
+        if (!room.lookForAt) continue;
+        if ((room.lookForAt(LOOK_SOURCES, c.x, c.y) || []).length
+            || (room.lookForAt(LOOK_MINERALS, c.x, c.y) || []).length
+            || (typeof LOOK_DEPOSITS !== 'undefined' && (room.lookForAt(LOOK_DEPOSITS, c.x, c.y) || []).length)
+            || (typeof LOOK_POWER_CREEPS !== 'undefined' && (room.lookForAt(LOOK_POWER_CREEPS, c.x, c.y) || []).length)) continue;
+        const sites: any = room.lookForAt(LOOK_CONSTRUCTION_SITES, c.x, c.y) || [];
+        let blocked = false;
+        for (const site of sites) {
+            if (site.my && obstacles.has(site.structureType)) { blocked = true; break; }
+        }
+        if (blocked) continue;
+        for (const st of room.lookForAt(LOOK_STRUCTURES, c.x, c.y) || []) {
+            if ((!st.hits || st.ticksToDeploy) || obstacles.has(st.structureType) || isClosedRampart(st)) {
+                blocked = true;
+                break;
+            }
+        }
+        if (blocked) continue;
+        const tileCreeps: any = room.lookForAt(LOOK_CREEPS, c.x, c.y) || [];
+        let occupied = false;
+        for (const oc of tileCreeps) {
+            if (oc.id !== creep.id) { occupied = true; break; }
+        }
+        if (occupied) continue;
+        if (borderTileClaims[c.roomName + ':' + c.x + ':' + c.y]) continue;
+        // 同 tick 可能一步走进该格的 creep 都必须与它相邻；避开有邻居 creep 的落点，
+        // 从源头消除落点碰撞（例如相邻两路同时汇入同一格）。
+        let adjacent = 0;
+        const ckey = c.roomName + ':' + c.x + ':' + c.y;
+        const nearCreeps: any[] = [];
+        if (typeof room.lookForAtArea === 'function') {
+            for (const item of (room.lookForAtArea(LOOK_CREEPS, c.y - 1, c.x - 1, c.y + 1, c.x + 1, true) || [])) {
+                if (item && item.creep) nearCreeps.push(item.creep);
+            }
+        } else if (typeof room.lookForAt === 'function') {
+            for (let dy = -1; dy <= 1; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    for (const oc of (room.lookForAt(LOOK_CREEPS, c.x + dx, c.y + dy) || [])) nearCreeps.push(oc);
+                }
+            }
+        }
+        for (const oc of nearCreeps) {
+            if (!oc || oc.id === creep.id) continue;
+            // 本 tick 已下发移动且明确不是走向该格的其他爬不会撞上落点，不必为它绕开。
+            const dest = moveIntentTick === Game.time ? moveIntentTargets[oc.name] : undefined;
+            if (dest === ckey) adjacent += 100;
+            else if (!dest) adjacent++;
+        }
+        const cf = formalize(c);
+        const dist = desired.x ? Math.abs(cf.x - desired.x) + Math.abs(cf.y - desired.y) : 0;
+        const score = adjacent * 1000 + dist * 10 + (c.x === toPos.x && c.y === toPos.y ? 0 : 1);
+        if (score < bestScore) {
+            bestScore = score;
+            best = c;
+        }
+    }
+    if (!best) return undefined;
+    borderTileClaims[best.roomName + ':' + best.x + ':' + best.y] = creep.name;
+    return best;
+}
+
 /**
  * fromPos 与 toPos 是 PathFinder 路径上的两步：要么同房相邻，要么跨房边界点。
  * 跨房只按出口方向返回上/下/左/右（引擎会自动把人弹到隔壁房间）。
@@ -635,10 +789,10 @@ function trySwap(creep: any, pos: any, bypassHostileCreeps: any, ignoreCreeps: a
                     }
                     const pc = isPowerCreepLike(c) && typeof c.move === "function"
                         ? c.move(getDirection(pos, creep.pos))
-                        : originMove.call(c, getDirection(pos, creep.pos));
+                        : issueOriginMove(c, getDirection(pos, creep.pos));
                     if (pc === ERR_NO_BODYPART && creep.pull) {
                         creep.pull(c);
-                        originMove.call(c, creep);
+                        issueOriginMove(c, creep);
                     } else if (pc !== OK) {
                         return ERR_INVALID_TARGET;
                     }
@@ -1181,7 +1335,7 @@ function moveOneStep(creep: any, visualStyle: any, toPos: any): any {
             normalLogicalCost += t;
         }
     }
-    return originMove.call(creep, creepCache.path.directionArray[creepCache.idx]);
+    return issueOriginMove(creep, creepCache.path.directionArray[creepCache.idx]);
 }
 
 /**
@@ -1211,7 +1365,7 @@ function startRoute(creep: any, pathCache: any, visualStyle: any, toPos: any, ig
     if (ignoreCreeps) {
         trySwap(creep, posArray[idx], false, true);
     }
-    return originMove.call(creep, getDirection(creep.pos, posArray[idx]));
+    return issueOriginMove(creep, getDirection(creep.pos, posArray[idx]));
 }
 
 /**
@@ -1315,6 +1469,20 @@ function betterMoveTo(this: any, firstArg: any, secondArg?: any, opts?: any): an
     }
     ops.bypassHostileCreeps = ops.bypassHostileCreeps === undefined || ops.bypassHostileCreeps;    // 默认值 true
     ops.ignoreCreeps = ops.ignoreCreeps === undefined || ops.ignoreCreeps;
+    if (this.pos && this.pos.isBorder && this.pos.isBorder()) {
+        const safeStep = borderSafeInteriorStep(this, toPos);
+        if (safeStep) {
+            // 边界落点可能与缓存路径的下一格不同，作废本 creep 的路径缓存避免下 tick 走回边界。
+            delete creepPathCache[this.name];
+            creepMoveCache[this.name] = Game.time;
+            if (enableCpuStats) {
+                testNormal++;
+                const t = Game.cpu.getUsed() - startTime;
+                normalLogicalCost += t > 0.2 ? t - 0.2 : t;
+            }
+            return issueOriginMove(this, getDirection(this.pos, { x: safeStep.x, y: safeStep.y, roomName: safeStep.roomName }));
+        }
+    }
 
     if (typeof toPos.x != "number" || typeof toPos.y != "number") {   // 房名无效或目的坐标不是数字，不合法
         return ERR_INVALID_TARGET;
@@ -1331,7 +1499,7 @@ function betterMoveTo(this: any, firstArg: any, secondArg?: any, opts?: any): an
             const t = Game.cpu.getUsed() - startTime;
             normalLogicalCost += t > 0.2 ? t - 0.2 : t;
         }
-        return originMove.call(this, getDirection(this.pos, toPos));
+        return issueOriginMove(this, getDirection(this.pos, toPos));
     }
     ops.range = ops.range || 1;
 
@@ -1399,7 +1567,7 @@ function betterMoveTo(this: any, firstArg: any, secondArg?: any, opts?: any): an
                         showVisual(this, toPos, posArray, idx, 1, visualStyle);
                     }
                     creepMoveCache[this.name] = Game.time;
-                    return originMove.call(this, getDirection(this.pos, posArray[idx]));  // 有可能第一步就没走上路，直接 call 兼容
+                    return issueOriginMove(this, getDirection(this.pos, posArray[idx]));  // 有可能第一步就没走上路，直接 call 兼容
                 } else if (idx - 1 >= 0 && isNear(this.pos, posArray[idx - 1])) {  // 因为堵路而被自动传送反向跨房了
                     if (isEqual(this.pos, posArray[idx - 1])) {
                         // 自己就站在「上一格」且 posArray[idx] 已不相邻：对自身取方向恒 undefined，
@@ -1413,7 +1581,7 @@ function betterMoveTo(this: any, firstArg: any, secondArg?: any, opts?: any): an
                             showVisual(this, toPos, posArray, idx, 1, visualStyle);
                         }
                         creepMoveCache[this.name] = Game.time;
-                        return originMove.call(this, getDirection(this.pos, posArray[idx - 1]));    // 同理兼容略过 moveTo 的 move
+                        return issueOriginMove(this, getDirection(this.pos, posArray[idx - 1]));    // 同理兼容略过 moveTo 的 move
                     }
                 } // else 彻底偏离，重新寻路
             } // else 目的地变了
@@ -1648,7 +1816,7 @@ const betterMoveApi: any = {
     },
     /** 原生引擎 move（绕过 push-guard 包装），供 hatch 腾位救援在任务执行后强制覆盖移动意图。 */
     moveNative(creep: any, dir: any) {
-        return originMove.call(creep, dir);
+        return issueOriginMove(creep, dir);
     },
     /** 删除某房的 costMatrix（修路/拆墙后手动调用）。 */
     deleteCostMatrix(roomName: any) {
@@ -1947,7 +2115,7 @@ if (!(creepProto as any).$pushGuardMove) {
     (creepProto as any).$pushGuardMove = true;
     creepProto.move = function (this: any, dir: any): any {
         if (pushedMoveCache[this.name] === Game.time) return OK;
-        return originMove.call(this, dir);
+        return issueOriginMove(this, dir);
     };
 }
 

@@ -598,6 +598,24 @@ export const sourceMethods4: any = {
             range = point.roomName === creep.pos.roomName
                 ? Math.max(Math.abs(point.x - creep.pos.x), Math.abs(point.y - creep.pos.y)) : 999;
         }
+        // 站在边界内侧落点（例如被 outerRoadLanding / BetterMove 让到旁边一格）时，
+        // 身后入口的边界路点不能再走回去，否则一踩上边界就被引擎自动弹回上一房。
+        // 仅当下一路点仍在本房时才跳过；下一路点在相邻房时当前边界点正是出口格。
+        const isBorderPoint = (p: any) => !!(p && (p.x === 0 || p.x === 49 || p.y === 0 || p.y === 49));
+        let borderSkipGuard = 0;
+        while (range > 0 && point.roomName === creep.pos.roomName && isBorderPoint(point)
+            && borderSkipGuard++ < 4) {
+            const nextIdx = index + (direction === 1 ? 1 : -1);
+            if (nextIdx < 0 || nextIdx >= path.length) break;
+            const nextPoint = path[nextIdx];
+            // 下一路点就在相邻房：当前边界点正是该方向的出口格，必须瞄准它
+            // 才能按路书列跨房；跳过它会让寻路从旁边列过界，落到无内侧出口的边界格。
+            if (nextPoint.roomName !== point.roomName) break;
+            index = nextIdx;
+            point = path[index];
+            range = point.roomName === creep.pos.roomName
+                ? Math.max(Math.abs(point.x - creep.pos.x), Math.abs(point.y - creep.pos.y)) : 999;
+        }
         if (range === 0) {
             // 走到路线尽头：必须交回调用方的 goTo 兜底（0.78.319）。
             // 缓存路两端工作格是故意裁掉的（留给 keeper 站桩），端点没有下一格
@@ -608,6 +626,7 @@ export const sourceMethods4: any = {
             if (next < 0 || next >= path.length) return false;
             index = next;
         }
+        task.returnPathIndex = index;
         // 路点被别的爬占住：沿路线跳过这一格（0.78.325）。
         // 车停在容器旁边（range 1）而路点就是容器格时，旧代码每 tick 往那格 moveTo：
         // 引擎静默取消 ⇒ 报 OK 但一格没走。2026-11-25 shard2 E57S29 实测 4 只满载车
@@ -625,6 +644,7 @@ export const sourceMethods4: any = {
             const skip = pro.skipOccupiedRoadPoint(path, index, direction, creep, 1);
             if (skip < 0) return false;
             index = skip;
+            task.returnPathIndex = index;
         }
         index = Math.max(0, Math.min(index, path.length - 1));
         task.returnPathIndex = index;
@@ -730,7 +750,9 @@ export const sourceMethods4: any = {
         const vertical = pos.x === 0 || pos.x === 49;
         const terrain = Game.map.getRoomTerrain(pos.roomName);
         const room = creep.room;
-        const used = room._outerLandingTiles ||= new Set();
+        const landingCache = room._outerLandingTiles && room._outerLandingTiles.tick === Game.time
+            ? room._outerLandingTiles : (room._outerLandingTiles = { tick: Game.time, used: new Set() });
+        const used = landingCache.used;
         for (const offset of [0,-1,1]) {
             const x = vertical ? (pos.x === 0 ? 1 : 48) : pos.x + offset;
             const y = vertical ? pos.y + offset : (pos.y === 0 ? 1 : 48);
@@ -1177,7 +1199,9 @@ export const sourceMethods4: any = {
         const mem = creep.memory.holdPos;
         // A tile reserved by an approaching carrier is still physically empty.
         // Claim cached and new destinations alike, including during handoffs.
-        const holds = creep.room._outerHoldClaims ||= new Map();
+        const holdCache = creep.room._outerHoldClaims && creep.room._outerHoldClaims.tick === Game.time
+            ? creep.room._outerHoldClaims : (creep.room._outerHoldClaims = { tick: Game.time, claims: new Map() });
+        const holds = holdCache.claims;
         const key = mem && mem.x * 50 + mem.y;
         if (mem && mem.room === here.roomName && Game.time - mem.t < 60
             && Math.max(Math.abs(container.pos.x - mem.x), Math.abs(container.pos.y - mem.y)) <= 4

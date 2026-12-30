@@ -1911,6 +1911,24 @@ Creep.prototype.harvestEnergyOuterCarryRoadBuilder = function (this: any): void 
         pathIndex = Math.max(0, Math.min(pathIndex, roadPath.length - 1));
         task.pathIndex = pathIndex;
         wp = roadPath[pathIndex];
+        // 同房边界路点若下一路点仍在本房（说明它是身后的入口边界），从内侧再走过去
+        // 一踩上边界就会被引擎弹到相邻房，形成反复横跳，沿行进方向跳过去。
+        // 若下一路点在相邻房，当前边界点就是本方向的出口格，必须保留以按路书列跨房。
+        let borderSkip = 0;
+        const isBorderWp = (q: any) => !!(q && (q.x === 0 || q.x === 49 || q.y === 0 || q.y === 49));
+        while (wp && wp.roomName === this.room.name && isBorderWp(wp)
+            && !(wp.x === this.pos.x && wp.y === this.pos.y) && borderSkip++ < 4) {
+            const nextIdx = pathIndex + roadDir;
+            if (nextIdx < 0 || nextIdx >= roadPath.length) break;
+            const nextWp = roadPath[nextIdx];
+            // 下一路点在相邻房：这个边界点就是正确出口格（按路书列跨房），不能跳过；
+            // 跳过会改瞄准对面房边界点，BetterMove 跨房寻路可能从旁边列过去，落到
+            // 没有对应内侧通路的边界格而被引擎弹回。
+            if (nextWp.roomName !== wp.roomName) break;
+            pathIndex = nextIdx;
+            task.pathIndex = pathIndex;
+            wp = roadPath[pathIndex];
+        }
         // 走路的爬不许被派到「自己脚下」当路点：moveToOuterRoadPoint 见到 range 0
         // 会直接 return OK（那是给终点用的），一旦落在行进中段，这一 tick 一次
         // moveTo 都不发 ⇒ 从交通系统消失，单格宽的路直接死锁（E57S29 实测 13+ tick）。
