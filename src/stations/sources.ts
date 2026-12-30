@@ -2014,6 +2014,13 @@ Creep.prototype.harvestEnergyOuterCarry = function (this: any): void {
         if (cargo) task.sharedRoadDone = true;
     }
     if (!cargo) delete task.sharedRoadDone;
+    // 空背包且寿命已不够回程（lowForReturn）时：下面的装货/捡漏/载货回程分支全部跳过，
+    // 旧实现会让空车站在容器旁原地空转到老死（shard2 E55S25 shard2_79094602_3 实测 pathTime 194+50=244t
+    // 窗口内空转到 TTL=0，钩子追踪确认每 tick 进函数后直接 return、无任何 move/withdraw/goTo）。
+    // 直接弹出搬运任务挂原生回收，腾出容器边车位并尽早回收残值，让满寿命新车接替矿站编制。
+    if (!cargo && lowForReturn) {
+        return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
+    }
     if (keeperMine && !returning && !task.sharedRoadDone && !lowForReturn && pro.outerCarryKeeperLoot(this)) return;
     let sm: any;
     if (boundStation && !returning && !task.sharedRoadDone) {

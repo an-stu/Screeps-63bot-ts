@@ -310,7 +310,7 @@ export const sourceMethods4: any = {
                 });
                 if (queue.length) {
                     for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
-                        const x = pos.x + dx, y = pos.y + dy, key = x * 50 + y;
+                        const x = pos.x + dx; const y = pos.y + dy; const key = x * 50 + y;
                         if ((!dx && !dy) || Math.abs((westEast ? x : y) - edge) > 3
                             || claimed.has(key) || !tileOk(x, y)
                             || queue.some((c: any) => c.memory.outerRetreatPark.x === x && c.memory.outerRetreatPark.y === y)
