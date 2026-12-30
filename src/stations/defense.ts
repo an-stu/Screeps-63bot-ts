@@ -431,6 +431,21 @@ function setPullProtection(creep: any, protect: boolean): void {
     delete memory[SAFE_ZONE_PULL_MEMORY];
 }
 
+/**
+ * 房间本 tick 是否可能触发安全区（有活跃 siege 武装威胁，或属于 fortress 特殊防守配置房）。
+ * 按 room 实例缓存到当前 Game.time：只有房间处于战争/警戒状态才继续算安全区，和平房跨爬/跨 move 调用只算一次。
+ */
+function roomSafeZonePossible(room: any): boolean {
+    if (!room || typeof room !== "object") {
+        return !!(global.StationSiege?.get(room) || (shardHasSpecialDefense() && specialDefense(room)));
+    }
+    const cached = room._szPossibleCache;
+    if (cached && cached.tick === Game.time) return cached.ok;
+    const ok = !!(global.StationSiege?.get(room) || (shardHasSpecialDefense() && specialDefense(room.name)));
+    room._szPossibleCache = { tick: Game.time, ok };
+    return ok;
+}
+
 /** 平民在警戒期的行为钩子（execLastTask 每 tick 末尾调用）。 */
 function safeZoneForCreep(creep: any): any {
     // 核弹撤离的移动意图优先：放行围栏，否则撤离单位会被 fence 关在房里。
@@ -438,6 +453,23 @@ function safeZoneForCreep(creep: any): any {
     if (!isCivilian(creep)) {
         setPullProtection(creep, false);
         return null;
+    }
+    // 用户 2026-12-31：只有房间进入战争状态才计算安全区。本房与 home 房都无 siege/特殊配置可能时，
+    // 原逻辑必走 return null + setPullProtection(false)（恢复 _w31SafeZonePullState），此处短路等价保留。
+    const currentName0 = (creep.room && creep.room.name) || (creep.pos && creep.pos.roomName);
+    const currentRoom0 = currentName0 && ((Game.rooms as any)?.[currentName0]
+        || (creep.room && creep.room.name === currentName0 ? creep.room : undefined));
+    const curPossible = currentRoom0 ? roomSafeZonePossible(currentRoom0)
+        : !!(shardHasSpecialDefense() && specialDefense(currentName0));
+    if (!curPossible) {
+        const homeName0 = creep.memory.roomName;
+        const homeRoom0 = homeName0 && (Game.rooms as any)?.[homeName0];
+        const homePossible = homeRoom0 ? roomSafeZonePossible(homeRoom0)
+            : !!(homeName0 && shardHasSpecialDefense() && specialDefense(homeName0));
+        if (!homePossible) {
+            if (creep.memory[SAFE_ZONE_PULL_MEMORY]) setPullProtection(creep, false);
+            return null;
+        }
     }
     if (!shardHasSpecialDefense() && !global.StationSiege?.get(creep.room)) {
         if (creep.memory[SAFE_ZONE_PULL_MEMORY]) setPullProtection(creep, false);
@@ -467,6 +499,18 @@ function safeZoneForCreep(creep: any): any {
 /** 平民是否被限制移动（警戒期且房间有武装敌人）。 */
 function civilianMoveRestricted(creep: any): boolean {
     if (!isCivilian(creep)) return false;
+    // 快路径：本房与 home 房均无 siege/特殊防守房可能时，原逻辑必返回 false（无副作用）。betterMove 推/拉格检查共用此缓存。
+    const curRoom0 = creep.room || (creep.pos && (Game.rooms as any)?.[creep.pos.roomName]);
+    const curPossible = curRoom0 ? roomSafeZonePossible(curRoom0)
+        : !!(shardHasSpecialDefense() && specialDefense(creep.pos && creep.pos.roomName));
+    if (!curPossible) {
+        if (!shardHasSpecialDefense()) return false;
+        const homeName = creep.memory && creep.memory.roomName;
+        const homeRoom = homeName && (Game.rooms as any)?.[homeName];
+        const homePossible = homeRoom ? roomSafeZonePossible(homeRoom)
+            : !!(homeName && specialDefense(homeName));
+        if (!homePossible) return false;
+    }
     if (global.StationSiege?.get(creep.room)) return true;
     if (!shardHasSpecialDefense()) return false;
     const currentName = (creep.room && creep.room.name) || (creep.pos && creep.pos.roomName);
@@ -720,7 +764,7 @@ const pro: any = {
      */
     safeZoneTick(creep: any): boolean {
         if (!creep || !creep.room || creep.spawning) return false;
-        if (!shardHasSpecialDefense() && !global.StationSiege?.get(creep.room)) {
+        if (!shardHasSpecialDefense() && !roomSafeZonePossible(creep.room)) {
             if (creep.memory?.role === "crossShardBuilder" && global.StrategyBuildCrossShard?.holdRelief?.(creep)) return true;
             return false;
         }
