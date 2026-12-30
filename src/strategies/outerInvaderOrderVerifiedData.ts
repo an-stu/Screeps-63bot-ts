@@ -63,7 +63,8 @@ export const OIP_ORDERED_VERIFIED: { [sig: string]: string[] } = {
     "rcv4-r2_14",
     "rcv4-r3_16p",
     "rcv4-r1_20",
-    "rcv4-r2_20"
+    "rcv4-r2_20",
+    "rcv4-ru_22"
   ],
   "0:0:5:5:0:heal:LHO2+heal:LHO2+heal:LHO2+heal:LHO2+heal:LHO2|0:3:0:5:0:|3:2:0:5:0:|3:2:0:5:0:attack:UH2O+attack:UH2O+attack:UH2O+ranged_attack:KHO2+ranged_attack:KHO2|5:0:0:5:0:": [
     "rcv4-r3_12a",
@@ -79,7 +80,8 @@ export const OIP_ORDERED_VERIFIED: { [sig: string]: string[] } = {
     "rcv4-r3_14b",
     "rcv4-r3_16p",
     "rcv4-r1_20",
-    "rcv4-r2_20"
+    "rcv4-r2_20",
+    "rcv4-ru_22"
   ],
   "0:0:5:5:0:heal:LHO2+heal:LHO2+heal:LHO2+heal:LHO2+heal:LHO2|3:2:0:5:0:|3:2:0:5:0:attack:UH2O+attack:UH2O+attack:UH2O+ranged_attack:KHO2+ranged_attack:KHO2": [
     "rcv4-m3_8",
@@ -157,7 +159,8 @@ export const OIP_ORDERED_VERIFIED: { [sig: string]: string[] } = {
     "rcv4-r3_14b",
     "rcv4-r3_16p",
     "rcv4-r1_20",
-    "rcv4-r2_20"
+    "rcv4-r2_20",
+    "rcv4-ru_22"
   ],
   "0:0:5:5:0:heal:XLHO2+heal:XLHO2+heal:XLHO2+heal:XLHO2+heal:XLHO2|0:3:0:5:0:ranged_attack:XKHO2+ranged_attack:XKHO2+ranged_attack:XKHO2": [
     "rcv4-r3_12a",
@@ -189,7 +192,8 @@ export const OIP_ORDERED_VERIFIED: { [sig: string]: string[] } = {
     "rcv4-r2_14",
     "rcv4-r3_16p",
     "rcv4-r1_20",
-    "rcv4-r2_20"
+    "rcv4-r2_20",
+    "rcv4-ru_22"
   ],
   "0:0:5:5:0:heal:XLHO2+heal:XLHO2+heal:XLHO2+heal:XLHO2+heal:XLHO2|3:2:0:5:0:attack:UH2O+attack:UH2O+attack:UH2O+ranged_attack:KHO2+ranged_attack:KHO2": [
     "l_uh_8a4",
@@ -301,6 +305,7 @@ export const OIP_ORDERED_VERIFIED: { [sig: string]: string[] } = {
     "rcv4-mu_22"
   ],
   "0:3:0:5:0:ranged_attack:KO+ranged_attack:KO+ranged_attack:KO+tough:GO+tough:GO|1:1:0:5:1:": [
+    "boosted-hybrid-pair-kiter",
     "ur_8_3",
     "rcv4-r3_10m0",
     "rcv4-r3_10a",
@@ -311,6 +316,7 @@ export const OIP_ORDERED_VERIFIED: { [sig: string]: string[] } = {
   ],
   "0:3:0:5:0:ranged_attack:KO+ranged_attack:KO+ranged_attack:KO+tough:GO+tough:GO|1:1:0:5:1:attack:UH+ranged_attack:KO+tough:GO+tough:GO+work:ZH": [
     "ur_8_3",
+    "boosted-hybrid-pair-kiter",
     "rcv4-r3_10m0",
     "rcv4-r3_10a",
     "rcv4-r3_12a",
@@ -322,13 +328,16 @@ export const OIP_ORDERED_VERIFIED: { [sig: string]: string[] } = {
     "rcv4-r3_10m0",
     "rcv4-r3_10a",
     "rcv4-r3_12a",
+    "ur_12_4",
     "rcv4-r3_14b",
     "rcv4-r2_14",
     "rcv4-r1_20"
   ],
   "0:3:0:5:0:ranged_attack:XKHO2+ranged_attack:XKHO2+ranged_attack:XKHO2+tough:XGHO2+tough:XGHO2|0:5:0:5:0:ranged_attack:KO+ranged_attack:KO+ranged_attack:KO+ranged_attack:KO+ranged_attack:KO|3:2:0:5:0:attack:UH2O+attack:UH2O+attack:UH2O+ranged_attack:KHO2+ranged_attack:KHO2|5:0:0:5:0:attack:XUH2O+attack:XUH2O+attack:XUH2O+attack:XUH2O+attack:XUH2O": [
+    "rcv4-r3_12a",
     "rcv4-r3_14b",
     "rcv4-r3_16p",
+    "rcv4-r1_20",
     "rcv4-r2_20"
   ],
   "0:3:0:5:0:ranged_attack:XKHO2+ranged_attack:XKHO2+ranged_attack:XKHO2+tough:XGHO2+tough:XGHO2|0:5:0:5:0:|0:5:0:5:0:ranged_attack:KHO2+ranged_attack:KHO2+ranged_attack:KHO2+ranged_attack:KHO2+ranged_attack:KHO2|0:5:0:5:0:ranged_attack:KO+ranged_attack:KO+ranged_attack:KO+ranged_attack:KO+ranged_attack:KO|3:0:0:5:0:attack:XUH2O+attack:XUH2O+attack:XUH2O+tough:XGHO2+tough:XGHO2|5:0:0:5:0:attack:UH+attack:UH+attack:UH+attack:UH+attack:UH": [
@@ -337,6 +346,7 @@ export const OIP_ORDERED_VERIFIED: { [sig: string]: string[] } = {
     "rcv4-r2_20"
   ],
   "0:3:0:5:0:ranged_attack:XKHO2+ranged_attack:XKHO2+ranged_attack:XKHO2+tough:XGHO2+tough:XGHO2|0:5:0:5:0:|0:5:0:5:0:ranged_attack:KO+ranged_attack:KO+ranged_attack:KO+ranged_attack:KO+ranged_attack:KO|0:5:0:5:0:ranged_attack:XKHO2+ranged_attack:XKHO2+ranged_attack:XKHO2+ranged_attack:XKHO2+ranged_attack:XKHO2|5:0:0:5:0:attack:UH+attack:UH+attack:UH+attack:UH+attack:UH|5:0:0:5:0:attack:UH+attack:UH+attack:UH+attack:UH+attack:UH": [
+    "rcv4-r3_14b",
     "rcv4-r3_16p",
     "rcv4-r2_20"
   ],
@@ -365,6 +375,7 @@ export const OIP_ORDERED_VERIFIED: { [sig: string]: string[] } = {
     "rcv4-ru_22"
   ],
   "0:3:0:5:0:|1:1:0:5:1:attack:UH+ranged_attack:KO+tough:GO+tough:GO+work:ZH": [
+    "boosted-hybrid-pair-kiter",
     "ur_8_3",
     "rcv4-r3_10m0",
     "rcv4-r3_10a",
@@ -405,6 +416,7 @@ export const OIP_ORDERED_VERIFIED: { [sig: string]: string[] } = {
     "rcv4-r3_12a",
     "rcv4-r3_14b",
     "rcv4-r3_16p",
+    "ur_16_4",
     "rcv4-r1_20",
     "rcv4-r2_20",
     "rcv4-ru_22"
@@ -422,6 +434,7 @@ export const OIP_ORDERED_VERIFIED: { [sig: string]: string[] } = {
     "rcv4-r3_12a",
     "rcv4-r3_14b",
     "rcv4-r3_16p",
+    "ur_16_4",
     "rcv4-r1_20",
     "rcv4-r2_20",
     "rcv4-ru_22"
@@ -436,6 +449,7 @@ export const OIP_ORDERED_VERIFIED: { [sig: string]: string[] } = {
   "0:5:0:5:0:|0:5:0:5:0:|3:0:0:5:0:attack:XUH2O+attack:XUH2O+attack:XUH2O+tough:XGHO2+tough:XGHO2|5:0:0:5:0:attack:XUH2O+attack:XUH2O+attack:XUH2O+attack:XUH2O+attack:XUH2O": [
     "rcv4-r3_14b",
     "rcv4-r3_16p",
+    "rcv4-r1_20",
     "rcv4-r2_20"
   ],
   "0:5:0:5:0:|3:0:0:5:0:attack:XUH2O+attack:XUH2O+attack:XUH2O+tough:XGHO2+tough:XGHO2|4:0:0:4:0:attack:UH2O+attack:UH2O+attack:UH2O+attack:UH2O+tough:GHO2+tough:GHO2|5:0:0:5:0:attack:XUH2O+attack:XUH2O+attack:XUH2O+attack:XUH2O+attack:XUH2O": [

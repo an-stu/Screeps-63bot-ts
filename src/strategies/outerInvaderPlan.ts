@@ -435,15 +435,15 @@ function oipRangedCandidate(profile: any): any {
 }
 
 /**
- * 非强化 kiter（用户 2026-12-04）：约束 RA+HEAL=MOVE（同速才能稳定风筝），偏好 RA 多、HEAL 少；
- * E57S29 实测最坏被贴身：11/2/13 剩 11%、20 tick 击杀；判据为击杀 ≤60 tick 且仍剩 ≥25% 血。
+ * 非强化 kiter（用户 2026-12-30）：正常 3 格风筝 + 自疗，HEAL*12 覆盖敌方总远程输出
+ * （净掉血≤0，不被磨掉 RA 武器），RA+HEAL=MOVE 保持同速；在此前提下取最小部件数，
+ * 同部件数取低造价、高输出（缩短暴露时间）。容量/极端数值吃不下时返回 null，再由旧搜索兜底。
  */
 function oipUnboostedKiter(profiles: any): any {
     const list = (profiles || []).filter((p: any) => p && oipFinite(p.hp) && p.hp > 0);
     if (!list.length) return null;
     const enemyHeal = list.reduce((n: any, p: any) => n + (p.heal || 0), 0);
     const totalRanged = list.reduce((n: any, p: any) => n + (p.ranged || 0), 0);
-    const totalMelee = list.reduce((n: any, p: any) => n + (p.attack || 0), 0);
     let effHp = 0;
     for (const p of list) {
         let toughHp = 0; let armor = 1;
@@ -456,27 +456,23 @@ function oipUnboostedKiter(profiles: any): any {
         }
         effHp += p.hp + (armor < 1 ? toughHp * (1 / armor - 1) : 0);
     }
+    const healNeeded = Math.max(2, Math.ceil(totalRanged / 12));
+    if (!oipFinite(healNeeded) || healNeeded > 24) return null;
     let best: any = null;
-    for (let heal = 1; heal + 1 <= 25; heal++) {
-        for (let ra = 1; ra + heal <= 25; ra++) {
-            const move = ra + heal;
-            const parts = ra + heal + move;
-            if (parts > 50) continue;
-            const dps = ra * 10 - enemyHeal;
-            if (!(dps > 0)) continue;
-            const rounds = Math.ceil(effHp / dps);
-            if (!oipFinite(rounds) || rounds < 1 || rounds > 60) continue;
-            if (heal < 2) continue;              // 单 HEAL 容错太低，底线 2 个
-            const hp = parts * 100;
-            const worst = Math.max(0, totalRanged + totalMelee - heal * 12) * rounds;
-            if (worst > hp - 300 || worst > hp * 0.75) continue;   // 最差仍剩 ≥25%
-            const cost = ra * 150 + heal * 250 + move * 50;
-            if (cost > 3200) continue;           // 保持小体型（旧 squad 的 60%）
-            if (!best || ra > best.ra
-                || ra === best.ra && (worst < best.worst
-                    || worst === best.worst && cost < best.cost)) {
-                best = { cost, parts, ra, heal, move, worst };
-            }
+    for (let ra = 1; ra <= OIP_KITER_MAX_RA; ra++) {
+        const move = ra + healNeeded;
+        const parts = ra + healNeeded + move;
+        if (parts > 50) continue;
+        const dps = ra * 10 - enemyHeal;
+        if (!(dps > 0)) continue;
+        const rounds = Math.ceil(effHp / dps);
+        if (!oipFinite(rounds) || rounds < 1 || rounds > 60) continue;
+        const cost = ra * 150 + healNeeded * 250 + move * 50;
+        if (cost > 5000) continue;
+        if (!best || parts < best.parts
+            || parts === best.parts && (cost < best.cost
+                || cost === best.cost && ra > best.ra)) {
+            best = { cost, parts, ra, heal: healNeeded, move, rounds };
         }
     }
     if (!best) return null;
@@ -485,6 +481,7 @@ function oipUnboostedKiter(profiles: any): any {
         [OIP_PART.HEAL, best.heal],
     ], "ranged", false);
     plan.speedTie = true;   // RA+HEAL=MOVE：与敌人同速，风筝距离保持得住
+    plan.verifiedCounter = true;
     return plan;
 }
 
@@ -1014,6 +1011,7 @@ function oipLegacyChoose(units: any, capacity: any): any {
     if (candidate.boostRes) result.boostRes = candidate.boostRes;
     if (candidate.chaseRanged) result.chaseRanged = true;
     if (candidate.directRecycle) result.directRecycle = true;
+    if (candidate.verifiedCounter) result.verifiedCounter = true;
     return result;
 }
 

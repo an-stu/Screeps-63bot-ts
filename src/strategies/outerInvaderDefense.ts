@@ -18,7 +18,7 @@ const SCOUT_WAIT = 220;
 /** 出兵窗口的安全余量（tick），叠加在行军/作战耗时之后。 */
 const FIGHT_MARGIN = 35;
 /** body 策略版本串：参与选型 signature，改策略就换版本。 */
-const BODY_POLICY_VERSION = "size-boost-v4";
+const BODY_POLICY_VERSION = "kite-heal-v5";
 /** 一次「没接触到敌人就过期」的进攻只允许重试一次。 */
 const MAX_UNCONFIRMED_RETRIES = 1;
 /** 允许重试的结果集合（都属「没接战就结束」，不是打输了）。 */
@@ -530,6 +530,11 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
         let candidate: any = null;
         // 用户规则：敌方有纯 RA（a=0,r>0）只派远程风筝，没有纯 RA 只派近战。
         const expectedKind = needRanged ? "ranged" : "melee";
+        const enemyRanged = live.reduce((n: number, u: any) => n + (Number(u?.ranged) || 0), 0);
+        const healNeeded = enemyRanged > 0 ? Math.ceil(enemyRanged / 12) : 0;
+        const healCountOf = (cand: any): number => (cand?.bodies?.[0] || []).filter((p: any) => p === HEAL).length;
+        const sustainPenalty = (cand: any): number =>
+            expectedKind === "ranged" && healNeeded > 0 && healCountOf(cand) < healNeeded ? 1 : 0;
         const boostTier = (cand: any): number => {
             const br = cand.boostRes && Object.keys(cand.boostRes).length ? cand.boostRes : null;
             if (!br) return 0; // 无强化永远优先
@@ -565,6 +570,7 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
         // 若验证候选全被库存/窗口/次数闸门挡住，再退回完整池兜底（保证不躺平）。
         pool.sort((a: any, b: any) => a.bodies[0].length - b.bodies[0].length
             || boostTier(a) - boostTier(b)
+            || sustainPenalty(a) - sustainPenalty(b)
             || OuterInvaderPlan.cost(a.bodies[0]) - OuterInvaderPlan.cost(b.bodies[0])
             || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
         let anyBoostSkipped = false;
@@ -686,6 +692,18 @@ function dispatch(name: any, home: any, room: any, makeTasks: any): any {
 const range = (pos: any, other: any): number => Math.max(Math.abs(pos.x - other.x), Math.abs(pos.y - other.y));
 /** 活体 HEAL 部件数。 */
 const healParts = (creep: any): number => creep.getActiveBodyparts(HEAL);
+
+/** 活体 HEAL 每 tick 恢复量（含强化倍率）。 */
+function healPowerOf(creep: any): number {
+    let total = 0;
+    const table = (globalThis as any).BOOSTS?.heal || {};
+    for (const part of creep.body || []) {
+        if (!part || part.hits <= 0 || part.type !== HEAL) continue;
+        const mult = part.boost && table[part.boost] && table[part.boost].heal;
+        total += 12 * (Number.isFinite(mult) && mult > 0 ? mult : 1);
+    }
+    return total;
+}
 /** 是否同房。 */
 const sameRoom = (a: any, b: any): boolean => a.room.name === b.room.name;
 
@@ -1219,7 +1237,43 @@ function counterStalled(op: any, rounds: any): boolean {
     return Game.time - last > limit;
 }
 
-/** 验证反击远程单体：每 tick 自疗+3 格内输出，并在不吃重火力/不被近战突进的格间风筝。 */
+/** 掉血/断输出时的风筝后撤步：优先远离近战与敌方射程，边退边自疗。 */
+function retreatKiteStep(creep: any, enemies: any[]): any {
+    if (!creep || creep.fatigue) return null;
+    const terrain: any = Game.map?.getRoomTerrain?.(creep.room.name);
+    let best: any = null;
+    let bestScore = -Infinity;
+    for (const pos of nearbyTiles(creep)) {
+        let incoming = incomingAt(pos, enemies);
+        let minMelee = Infinity;
+        let minDist = Infinity;
+        let meleeRisk = 0;
+        for (const e of enemies) {
+            const gap = range(pos, e.creep.pos);
+            if (gap < minDist) minDist = gap;
+            if (e.unit.a > 0) {
+                const reach = e.unit.m ? 2 : 1;
+                if (gap <= reach) {
+                    incoming += e.unit.attack * 4;
+                    meleeRisk += e.unit.attack * 6;
+                }
+                if (gap < minMelee) minMelee = gap;
+            }
+        }
+        if (!Number.isFinite(minMelee)) minMelee = 8;
+        const edge = edgeDistance(pos);
+        const swamp = terrain && terrain.get ? terrain.get(pos.x, pos.y) === 2 : false;
+        let score = -incoming * 12 + Math.min(minDist, 7) * 35
+            + Math.min(minMelee, 7) * 55 + Math.min(edge, 4) * 8 - meleeRisk;
+        if (swamp) score -= 25;
+        if (pos.x === creep.pos.x && pos.y === creep.pos.y) score += 15;
+        if (score > bestScore) { bestScore = score; best = pos; }
+    }
+    if (!best || (best.x === creep.pos.x && best.y === creep.pos.y)) return null;
+    return best;
+}
+
+/** 验证反击远程单体：正常 3 格风筝（不主动贴身）；吃压/掉输出时先远离+自疗，恢复后再打。 */
 function fightCounterRanged(creep: any, task: any, op: any, plan: any, enemies: any): any {
     const dNow = Math.min(...enemies.map((e: any) => range(creep.pos, e.creep.pos)));
     if (!Number.isFinite(op.approachRange) || dNow < op.approachRange - 0.5) {
@@ -1227,8 +1281,19 @@ function fightCounterRanged(creep: any, task: any, op: any, plan: any, enemies: 
         op.approachAt = Game.time;
     }
     const activeRa = creep.getActiveBodyparts(RANGED_ATTACK);
-    op._noWeaponTicks = activeRa > 0 ? 0 : (op._noWeaponTicks || 0) + 1;
-    if (op.lowest < 0.35 || op._noWeaponTicks >= 8 || counterStalled(op, plan.rounds)) {
+    op._raMax = Math.max(op._raMax || 0, activeRa);
+    const hpRatio = creep.hitsMax > 0 ? creep.hits / creep.hitsMax : 0;
+    const healRate = healPowerOf(creep);
+    const incomingNow = incomingAt(creep.pos, enemies);
+    const lostRa = activeRa < op._raMax;
+    if (!op._kiteHeal && (hpRatio < 0.85 || lostRa || (hpRatio < 0.99 && incomingNow > healRate))) {
+        op._kiteHeal = true;
+    }
+    if (op._kiteHeal && hpRatio >= 0.95 && !lostRa && activeRa > 0
+        && (incomingNow <= healRate || hpRatio >= 0.99)) {
+        delete op._kiteHeal;
+    }
+    if (hpRatio < 0.45 || counterStalled(op, plan.rounds)) {
         finish(op, "retreated");
         return recycle(creep, task, true);
     }
@@ -1256,6 +1321,12 @@ function fightCounterRanged(creep: any, task: any, op: any, plan: any, enemies: 
     if (activeRa > 0 && range(creep.pos, target.pos) <= 3) {
         if (creep.rangedAttack(target) === OK) contact(op, target);
     }
+    // 掉血/断输出：先远离战场并自疗，恢复到安全状态再回去输出，而不是硬换到没武器。
+    if (op._kiteHeal) {
+        const step = retreatKiteStep(creep, enemies);
+        if (step) moveOne(creep, step);
+        return;
+    }
     // 超射程接近用 PathFinder 全局绕墙：E33S29 这类 800+ 墙格迷宫里 3×3 贪心 Chebyshev 步会卡进墙凹角，
     // approachRange 150t 不变导致满血 counterStalled 误判 retreated。
     if (range(creep.pos, target.pos) > 3) {
@@ -1264,20 +1335,25 @@ function fightCounterRanged(creep: any, task: any, op: any, plan: any, enemies: 
     }
     const options = nearbyTiles(creep);
     if (options.length <= 1) return;
-    let best = options[0];
+    let best = creep.pos;
     let bestScore = Infinity;
     for (const pos of options) {
-        let risk = incomingAt(pos, enemies) * 2;
+        let risk = incomingAt(pos, enemies) * 5;
         for (const e of enemies) {
-            if (e.unit.a > 0 && range(pos, e.creep.pos) <= (e.unit.m ? 2 : 1)) risk += e.unit.attack * 2;
+            if (e.unit.a > 0) {
+                const gap = range(pos, e.creep.pos);
+                const reach = e.unit.m ? 2 : 1;
+                if (gap <= reach) risk += e.unit.attack * 10;
+                else if (gap <= 2) risk += e.unit.attack * 2;
+            }
         }
         const dT = range(pos, target.pos);
-        // 第一优先级：进入/保持 3 格射程内能持续开火；超射程时按剩余距离收敛逼近，绝不僵在射程外第 4 格
-        if (dT > 3) risk += 100000 + dT * 100;
-        else risk += dT * 20;
+        // 正常风筝：保持 3 格射程，不主动贴身（旧逻辑更喜欢 dT 更小，会自己走进近战/集火）
+        risk += Math.abs(dT - 3) * 80;
+        if (dT > 3) risk += 500 + (dT - 3) * 80;
         const edge = edgeDistance(pos);
         if (edge < 5) risk += (5 - edge) * 40;
-        if (pos === creep.pos) risk -= 5;
+        if (pos === creep.pos) risk -= 10;
         if (risk < bestScore) { bestScore = risk; best = pos; }
     }
     if (best !== creep.pos) moveOne(creep, best);

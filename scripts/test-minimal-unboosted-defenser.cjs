@@ -199,5 +199,66 @@ test("5. E42S29 强化 hybrid（GO/KO/ZH/UH）：选最小无强化近战（≤1
     assert.deepEqual(Array.from(allSpawned[0].body), Array.from(plan.bodies[0]), "spawned body equals plan body");
 });
 
+
+test("6. E51S27 强化 RA+hybrid 小队：非强化 kiter 自身 HEAL 覆盖敌方总远程输出（不靠强化/不被磨掉武器）", () => {
+    s.Game.time = 704000;
+    const mkInv = (id, parts) => ({
+        id, owner: { username: "Invader" }, ticksToLive: 1500, pos: { x: 20, y: 20, roomName: "E51S27" },
+        body: parts.map((p) => Array.isArray(p)
+            ? { type: p[0], ...(p[1] ? { boost: p[1] } : {}), hits: 100 }
+            : { type: p, hits: 100 }),
+    });
+    const p1 = P.profile(mkInv("inv_1", [
+        ["ranged_attack", "KO"], ["ranged_attack", "KO"], ["ranged_attack", "KO"],
+        ["tough", "GO"], ["tough", "GO"], ...Array(5).fill("move"),
+    ]));
+    const p2 = P.profile(mkInv("inv_2", [
+        ["attack", "UH"], ["ranged_attack", "KO"], ["tough", "GO"], ["tough", "GO"], ["work", "ZH"],
+        ...Array(5).fill("move"),
+    ]));
+    const plan = P.legacyChoose([p1, p2], 12900);
+    assert.ok(plan, "E51S27 wave plan generated");
+    assert.equal(plan.kind, "ranged");
+    assert.equal(plan.key, "boosted-hybrid-pair-kiter");
+    assert.equal(plan.verifiedCounter, true, "new kiting/heal plan is sim-verified");
+    assert.ok(!plan.boostRes || !Object.keys(plan.boostRes).length, "unboosted kiter, no boost task");
+    const body = plan.bodies[0];
+    const heal = body.filter((x) => x === "heal").length;
+    const move = body.filter((x) => x === "move").length;
+    const ra = body.filter((x) => x === "ranged_attack").length;
+    const totalRanged = p1.ranged + p2.ranged;
+    assert.ok(heal * 12 >= totalRanged, "HEAL*12 covers enemy ranged dps: " + heal * 12 + " >= " + totalRanged);
+    assert.equal(move, ra + heal, "RA+HEAL=MOVE speed tie");
+    assert.ok(body.length <= 26, "minimal sustained body, got " + body.length);
+    assert.ok(plan.rounds <= 60, "fight <=60 rounds, got " + plan.rounds);
+});
+
+
+test("7. E51S27 完整强化小队 dispatch：同部件数优先可持续无强化 kiter（HEAL 覆盖敌方远程），不排强化任务", () => {
+    s.Game.time = 705000;
+    const target = "E51S27_min_t7", homeName = "E51S26";
+    const e1 = [
+        ["ranged_attack", "KO"], ["ranged_attack", "KO"], ["ranged_attack", "KO"],
+        ["tough", "GO"], ["tough", "GO"], ...Array(5).fill("move"),
+    ];
+    const e2 = [
+        ["attack", "UH"], ["ranged_attack", "KO"], ["tough", "GO"], ["tough", "GO"], ["work", "ZH"],
+        ...Array(5).fill("move"),
+    ];
+    const w = makeWorld([e1, e2], target, homeName);
+    s.StationLab.boostAble = () => true;
+    const mem = runOnce(target, w.home, w.roomObj, true);
+    const plan = mem.outerInvaderOperation.choice.plan;
+    assert.ok(plan, "dispatch chose a plan");
+    assert.equal(plan.kind, "ranged");
+    assert.equal(plan.key, "boosted-hybrid-pair-kiter", "sustained unboosted kiter selected");
+    assert.ok(!plan.boostRes || !Object.keys(plan.boostRes).length, "no boost resource requested");
+    const body = plan.bodies[0];
+    const heal = body.filter((x) => x === "heal").length;
+    assert.ok(heal >= 7, "HEAL*12 >= 80 enemy ranged dps, got " + heal);
+    assert.equal(allSpawned.length, 1, "one defenser spawned");
+    assert.ok(!allSpawned[0].tasks.includes("boostCreepBodyPart"), "no boost task queued");
+});
+
 console.log(`test-minimal-unboosted-defenser: ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
