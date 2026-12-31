@@ -216,6 +216,43 @@ function issueOriginMove(creep: any, dir: any): any {
     return code;
 }
 
+/** 每只 creep 最近一 tick 的 moveTo 目标（仅短期保留）：判断挡路者是否也在前进，
+ *  避免同向跟车被 trySwap 反向推着原地反复互换。 */
+let moveGoalTick = -1;
+let currentMoveGoals: { [key: string]: any } = {};
+let previousMoveGoals: { [key: string]: any } = {};
+function noteMoveGoal(creep: any, toPos: any): void {
+    if (!creep || !creep.name || !creep.pos || !toPos || typeof toPos.x !== "number" || typeof toPos.y !== "number") return;
+    if (moveGoalTick !== Game.time) {
+        moveGoalTick = Game.time;
+        previousMoveGoals = currentMoveGoals;
+        currentMoveGoals = {};
+    }
+    currentMoveGoals[creep.name] = { x: toPos.x, y: toPos.y, roomName: toPos.roomName };
+}
+function recentMoveGoal(creep: any): any {
+    if (!creep || !creep.name) return undefined;
+    if (moveGoalTick === Game.time) return currentMoveGoals[creep.name] || previousMoveGoals[creep.name];
+    return currentMoveGoals[creep.name];
+}
+/**
+ * 挡路者是否正朝推者所在方向前进。
+ * true=相向（应交换位置让双方继续）；false=同向/侧向（不要反向推它，让双方各自
+ * 前进一步形成车队）；undefined=无目标情报（保持旧的推开清障逻辑）。
+ */
+function blockerMovingToward(blocker: any, pusher: any): boolean | undefined {
+    const goal = recentMoveGoal(blocker);
+    if (!goal) return undefined;
+    const from = formalize(blocker.pos);
+    const to = formalize(goal);
+    const target = formalize(pusher.pos);
+    if (from.x === undefined || to.x === undefined || target.x === undefined) return undefined;
+    const gdx = to.x - from.x; const gdy = to.y - from.y;
+    const adx = target.x - from.x; const ady = target.y - from.y;
+    if ((!gdx && !gdy) || (!adx && !ady)) return undefined;
+    return Math.sign(gdx) === Math.sign(adx) && Math.sign(gdy) === Math.sign(ady);
+}
+
 /** 边界点对应方向的相邻房间名；不是边界或地图边缘返回 undefined。 */
 function borderNeighborRoom(pos: any): string | undefined {
     if (!pos || !pos.roomName) return undefined;
@@ -765,6 +802,7 @@ function trySwap(creep: any, pos: any, bypassHostileCreeps: any, ignoreCreeps: a
         if (!ignoreCreeps) {
             return ERR_INVALID_TARGET;
         }
+        let deferToBlockers = false;
         for (const c of obstacleCreeps) {
             if (c.my) {
                 // originMove 绕过了 Creep 的公共占位检查；不能把有任务的平民先推走。
@@ -787,6 +825,13 @@ function trySwap(creep: any, pos: any, bypassHostileCreeps: any, ignoreCreeps: a
                     if (unpushableForSwap(c)) {
                         return ERR_INVALID_TARGET;
                     }
+                    // 同向/侧向队列里的前车不能往推者旧格反向推——那会让两爬原地反复
+                    // 对穿（E58S26 实测）。只有相向（前车目标朝向推者）或无目标情报的
+                    // 闲爬才交换/推开；否则交给前车自己的 moveTo 前进，推者跟进形成车队。
+                    if (blockerMovingToward(c, creep) === false) {
+                        deferToBlockers = true;
+                        continue;
+                    }
                     const pc = isPowerCreepLike(c) && typeof c.move === "function"
                         ? c.move(getDirection(pos, creep.pos))
                         : issueOriginMove(c, getDirection(pos, creep.pos));
@@ -804,6 +849,7 @@ function trySwap(creep: any, pos: any, bypassHostileCreeps: any, ignoreCreeps: a
             }
         }
         testTrySwap++;
+        if (deferToBlockers) testTrySwap--;
         return OK;    // 或者全部操作成功
     }
     return ERR_NOT_FOUND; // 没有 creep
@@ -1460,6 +1506,7 @@ function betterMoveTo(this: any, firstArg: any, secondArg?: any, opts?: any): an
         toPos = { x: firstArg, y: secondArg, roomName: this.room.name };
         ops = opts || {};
     }
+    noteMoveGoal(this, toPos);
     // 旧调用方几乎都传 visualizePathStyle；画路只是调试输出，必须服从全局 visual 开关。
     // 原实现用 Object.assign 克隆 ops 再置 undefined，等于每 tick 上百次多余分配；
     // 这里只算一个本地变量、不克隆 ops，下面所有画路读取一律走 visualStyle。
@@ -2083,9 +2130,15 @@ if (!creepProto.$moveTo) {
                 // 主房窄路上的外矿出发队列不能同时锁位。保留重寻路，允许空车和
                 // 外出矿工对穿；采矿现场、回程卸货及其他工作任务仍按原规则锁位。
                 const task = memory.tasks?.[memory.tasks.length - 1];
-                const transit = memory.roomName === pos.roomName && task?.roomName && task.roomName !== pos.roomName
-                    && (task.taskName === "harvestEnergyOuterKeeper"
-                        || (task.taskName === "harvestEnergyOuterCarry" && this.store?.getUsedCapacity?.() === 0));
+                // 主房内所有外矿搬运车都处于进出/卸货 transit：满载回程车同样不能因为
+                // 堵几 tick 就被标成 dontPullMe —— 一排满载车互相锁死会让主房彻底网格锁。
+                // 主房外矿 keeper 仅在离开主房途中解锁；在矿房/主房干活的仍锁位。
+                const homeOuterCarrier = memory.roomName === pos.roomName && task && (
+                    task.taskName === "harvestEnergyOuterCarry"
+                    || task.taskName === "harvestEnergyOuterCarryRoadBuilder"
+                    || (memory.role === "outerHarvestEnergyCarrier" && task.taskName === "fillRes"));
+                const transit = homeOuterCarrier || (memory.roomName === pos.roomName && task?.roomName
+                    && task.roomName !== pos.roomName && task.taskName === "harvestEnergyOuterKeeper");
                 const lock = !transit;
                 if (memory.dontPullMe !== lock) memory.dontPullMe = lock;
                 if (!lastPos.t || Game.time - lastPos.t >= 6) {

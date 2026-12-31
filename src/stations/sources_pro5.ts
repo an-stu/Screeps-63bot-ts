@@ -444,6 +444,13 @@ export const sourceMethods5: any = {
             if (!stationsMem) continue;
             _.values(stationsMem).forEach((data: any) => {
                 if (!data || !data.id || !data.roadPathStr) return;
+                // 已废弃/失联矿点不应继续占编：E58S26 有 3 个 E56S26 旧矿点
+                // container=null 且 carryNeedAt 停在 8 万 tick 前，仍在 fleetCap 里
+                // 多算 9 个名额。保留容器或近期 containerSeen 的才算有效矿点。
+                if (!data.container) {
+                    const seen = Number(data.containerSeen);
+                    if (!Number.isFinite(seen) || Game.time - seen > 5000) return;
+                }
                 const sep = data.roadPathStr.indexOf(";");
                 if (sep < 0) return;
                 if (data.roadPathStr.slice(0, sep).split(",").indexOf(spawnRoom.name) < 0) return;

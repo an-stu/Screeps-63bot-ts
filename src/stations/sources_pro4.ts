@@ -579,9 +579,13 @@ export const sourceMethods4: any = {
         if (!path || !path.length) return false;
         let index = task.returnPathIndex;
         let relocated = false;
+        // 出发（direction=-1）永远不需要走到主房 storage 卸货端点；近处刷出的空车
+        // 若把最近路点选成 storage 邻格，会先逆着回程车流挤到卸货口再折返，额外制造
+        // 对向/同向堵点（E58S26 实测）。BFS 最近路点时排除终点格。
+        const excludeIdx = direction === -1 ? path.length - 1 : undefined;
         if (!Number.isInteger(index) || index < 0 || index >= path.length) {
             relocated = true;
-            const nearest = pro.nextRoadPathIndex(path, creep.pos);
+            const nearest = pro.nextRoadPathIndex(path, creep.pos, excludeIdx);
             if (nearest.dist >= 999) return false;
             index = nearest.index;
         }
@@ -589,11 +593,17 @@ export const sourceMethods4: any = {
         let range = point.roomName === creep.pos.roomName
             ? Math.max(Math.abs(point.x - creep.pos.x), Math.abs(point.y - creep.pos.y)) : 999;
         if (range > 1 && !relocated) {
-            const nearest = pro.nextRoadPathIndex(path, creep.pos);
+            const nearest = pro.nextRoadPathIndex(path, creep.pos, excludeIdx);
             if (nearest.dist >= 999) return false;
             index = nearest.index;
             // 重新定位后必须重算 range：正好落在路点上（如跨房后到达对面边界格）
             // 时要继续推进 index，否则会永远在边界两侧来回横跳。
+            point = path[index];
+            range = point.roomName === creep.pos.roomName
+                ? Math.max(Math.abs(point.x - creep.pos.x), Math.abs(point.y - creep.pos.y)) : 999;
+        }
+        if (direction === -1 && path.length > 1 && index === path.length - 1 && range > 0) {
+            index = path.length - 2;
             point = path[index];
             range = point.roomName === creep.pos.roomName
                 ? Math.max(Math.abs(point.x - creep.pos.x), Math.abs(point.y - creep.pos.y)) : 999;

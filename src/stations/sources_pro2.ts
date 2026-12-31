@@ -374,6 +374,55 @@ export const sourceMethods2: any = {
         return pro.getOuterRoadPath(data);
     },
 
+    /** 稳定的 FNV-1a 哈希：用于把不同矿点确定性地分散到 storage 周边多个卸货口。 */
+    outerDockHash(key: any) {
+        const text = String(key || "");
+        let h = 2166136261;
+        for (let i = 0; i < text.length; i++) {
+            h ^= text.charCodeAt(i);
+            h = Math.imul(h, 16777619);
+        }
+        return h >>> 0;
+    },
+    /**
+     * 主房 storage 周边可站立的卸货格（最多 8 个邻格）。所有外矿路线都收敛到
+     * 同一两个格会造成单格双向死锁，按矿点哈希分散到多个邻格可成倍增加进出通道。
+     */
+    outerStorageDocks(spawnRoom: any) {
+        const storage = spawnRoom && spawnRoom.storage;
+        const base = storage && storage.pos;
+        if (!base || !spawnRoom.name || typeof spawnRoom.getTerrain !== "function"
+            || typeof spawnRoom.lookForAt !== "function") return [];
+        const cached = spawnRoom._outerStorageDocks;
+        if (cached && cached.tick === Game.time) return cached.list;
+        const terrain = spawnRoom.getTerrain();
+        const list: any[] = [];
+        for (let dx = -1; dx <= 1; dx++) {
+            for (let dy = -1; dy <= 1; dy++) {
+                if (!dx && !dy) continue;
+                const x = base.x + dx; const y = base.y + dy;
+                if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+                if (terrain && terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+                const structures = spawnRoom.lookForAt(LOOK_STRUCTURES, x, y) || [];
+                if (!pro.outerRoadTileWalkable(structures)) continue;
+                const sites = spawnRoom.lookForAt(LOOK_CONSTRUCTION_SITES, x, y) || [];
+                if (sites.some((e: any) => e && e.structureType !== STRUCTURE_ROAD && e.structureType !== STRUCTURE_CONTAINER)) continue;
+                if ((spawnRoom.lookForAt(LOOK_SOURCES, x, y) || []).length
+                    || (spawnRoom.lookForAt(LOOK_MINERALS, x, y) || []).length) continue;
+                list.push({ x, y, roomName: base.roomName });
+            }
+        }
+        spawnRoom._outerStorageDocks = { tick: Game.time, list };
+        return list;
+    },
+    /** 该矿点确定性地选一个 storage 邻格作为专属卸货口；主房无视野/无可用邻格时返回 undefined。 */
+    outerPreferredDock(spawnRoom: any, data: any) {
+        if (!data) return undefined;
+        const docks = pro.outerStorageDocks(spawnRoom);
+        if (!docks.length) return undefined;
+        const h = pro.outerDockHash((data.roomName || "") + ":" + (data.id || ""));
+        return docks[h % docks.length];
+    },
     /**
      * 外矿修路路径主流程：从矿区容器到主房间 storage 一次寻路，主房间按蓝图路网走，
      * 结果紧凑序列化存储。缓存路线只要整条仍走得通就续期复用，绝不为了省几格换道
@@ -381,6 +430,8 @@ export const sourceMethods2: any = {
      */
     ensureOuterRoadPath(data: any, spawnRoom: any) {
         const to = spawnRoom.storage && spawnRoom.storage.pos;
+        const dock = to ? pro.outerPreferredDock(spawnRoom, data) : undefined;
+        const goal = dock || to;
         if (data.roadPathStr && data.roadPathStr.indexOf("undefined") < 0 && data.roadPathTick) {
             const cached = pro.getOuterRoadPath(data);
             const end = cached && cached.last();
@@ -424,10 +475,29 @@ export const sourceMethods2: any = {
                         return pro.saveOuterRoadPath(data,repaired.path,repaired.crossingSig);
                     }
                 }
-                // **一条路走到底（用户 10-31）**：只要路线仍走得通就续期；走不通（被新建筑
-                // 封死）才走下面的 delete + 重算。
-                if (Game.time - data.roadPathTick >= srcConst.OUTER_ROAD_PATH_TTL) data.roadPathTick = Game.time;
-                return cached;
+                // 多卸货口迁移：旧缓存终点若仍挤在默认门洞，按哈希分 4 拍逐步重算到
+                // 各自专属卸货口，避免 20+ 条路线同 tick 重搜 CPU 尖峰，也避免相邻格
+                // 重建失败时每 tick 反复寻路（失败后 500 tick 冷却）。
+                const endAtDock = !dock || (end && end.roomName === dock.roomName
+                    && end.x === dock.x && end.y === dock.y);
+                if (!endAtDock) {
+                    const slot = pro.outerDockHash((data.roomName || "") + ":" + (data.id || "")) % 4;
+                    const due = Game.time % 4 === slot
+                        && (!data.outerDockRetryAt || Game.time >= data.outerDockRetryAt);
+                    if (!due) {
+                        if (Game.time - data.roadPathTick >= srcConst.OUTER_ROAD_PATH_TTL) data.roadPathTick = Game.time;
+                        return cached;
+                    }
+                    delete data.roadPathStr;
+                    delete data.roadPathTick;
+                    delete data.roadSourceContainerCrossingSig;
+                    delete data.roadSourceContainerAttemptSig;
+                } else {
+                    // **一条路走到底（用户 10-31）**：只要路线仍走得通就续期；走不通（被新建筑
+                    // 封死）才走下面的 delete + 重算。
+                    if (Game.time - data.roadPathTick >= srcConst.OUTER_ROAD_PATH_TTL) data.roadPathTick = Game.time;
+                    return cached;
+                }
             } else {
                 delete data.roadPathStr;
                 delete data.roadPathTick;
@@ -456,7 +526,7 @@ export const sourceMethods2: any = {
             if (!mergePaths.length) mergePaths = undefined;
         }
         try {
-            ret = PathFinder.search(from, { pos: to, range: 1 }, {
+            ret = PathFinder.search(from, { pos: goal, range: dock ? 0 : 1 }, {
                 plainCost: 1,
                 swampCost: 5,
                 // E43S29 实测：maxRooms:8 会在 E42S29 西边界提前判 incomplete，放宽到 20 后
@@ -476,7 +546,7 @@ export const sourceMethods2: any = {
         // carrier 走到那儿就卡死原地蹭，路也永远「修不完」）。
         if (!ret || ret.incomplete) {
             try {
-                ret = PathFinder.search(from, { pos: to, range: 1 }, {
+                ret = PathFinder.search(from, { pos: goal, range: dock ? 0 : 1 }, {
                     plainCost: 1,
                     swampCost: 5,
                     maxRooms: 20,
@@ -496,6 +566,10 @@ export const sourceMethods2: any = {
         const reachesDestination = end && to && end.roomName === to.roomName
             && Math.max(Math.abs(end.x - to.x), Math.abs(end.y - to.y)) <= 1;
         if (ret && reachesDestination && ret.path.length > 1) {
+            const endAtDock = !dock || (end && end.roomName === dock.roomName
+                && end.x === dock.x && end.y === dock.y);
+            if (dock && !endAtDock) data.outerDockRetryAt = Game.time + 500;
+            else delete data.outerDockRetryAt;
             let roadPath = ret.path;
             // 剔除终点=storage 自身的位置：被建筑占位，爬永远走不上去会卡死。
             // PathFinder 会把被阻挡的 goal（range>0）也放进 path。
@@ -755,14 +829,15 @@ export const sourceMethods2: any = {
         return pro.outerRoadIndex(roadPath).get(roomName);
     },
 
-    /** 路径上离当前位置最近的路点索引与距离（同房用切比雪夫距离，跨房记 999）。 */
-    nextRoadPathIndex(roadPath: any, pos: any) {
+    /** 路径上离当前位置最近的路点索引与距离（同房用切比雪夫距离，跨房记 999）；可排除指定索引。 */
+    nextRoadPathIndex(roadPath: any, pos: any, excludeIndex?: any) {
         const part = pro.outerRoadRoomIndex(roadPath, pos.roomName);
         if (!part) return { index: 0, dist: roadPath.length ? 999 : Infinity };
         const exact = part.first.get(pos.x * 50 + pos.y);
-        if (exact !== undefined) return { index: exact, dist: 0 };
+        if (exact !== undefined && exact !== excludeIndex) return { index: exact, dist: 0 };
         let best = 0; let bestDist = Infinity;
         for (const i of part.indices) {
+            if (i === excludeIndex) continue;
             const wp = roadPath[i];
             const dist = Math.max(Math.abs(wp.x - pos.x), Math.abs(wp.y - pos.y));
             if (dist < bestDist) {

@@ -528,8 +528,15 @@ const pro: any = {
                 const m = c.memory.outerStuck;
                 if (m && m.room === c.pos.roomName && m.x === c.pos.x && m.y === c.pos.y
                     && Game.time - m.t >= OUTER_CONGESTION_TICKS) {
-                    stuckCnt++;
-                    c.suicide();
+                    // 主房内拥堵不处决外矿车：满载车处决会丢整趟能量并立刻触发补员，
+                    // 补员再灌进同一个堵点，形成「越处决越堵」正反馈。只有矿房/途经房
+                    // 的卡死才熔断；主房拥堵靠多卸货口 + 允许对穿疏解。
+                    if (c.memory?.roomName === c.pos.roomName) {
+                        delete c.memory.outerStuck;
+                    } else {
+                        stuckCnt++;
+                        c.suicide();
+                    }
                 } else if (!m || m.room !== c.pos.roomName || m.x !== c.pos.x || m.y !== c.pos.y) {
                     // 记上房间名：只有 x/y 时跨房同坐标会被误判成「没动过」。
                     c.memory.outerStuck = { room: c.pos.roomName, x: c.pos.x, y: c.pos.y, t: Game.time };

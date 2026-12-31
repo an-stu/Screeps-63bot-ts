@@ -388,8 +388,12 @@ export const sourceMethods6: any = {
                 // 车队只差一个部件时，多出来的这 1 个部件本身没有运输意义，
                 // 但一只 100 容量的车会把 `carryAssigned` 记满、占 spawn 槽位
                 // 并跑满 1,500 tick；给到 10C 才能真的把积压运走。
-                const carrierTargetCarry = Math.max(srcConst.OUTER_CARRIER_MIN_CARRY,
+                let carrierTargetCarry = Math.max(srcConst.OUTER_CARRIER_MIN_CARRY,
                     Math.ceil(Math.min(share, gap) * 1.05));
+                // 接近满编需求时直接造满编 33CARRY 大车：同样的 CARRY 运力用更少爬，
+                // 减少主房窄道的同时并发压力；小缺口仍保持至少 10C 不造微型车。
+                if (carrierTargetCarry >= Math.ceil(carrierCarryParts * 0.75))
+                    carrierTargetCarry = carrierCarryParts;
                 const maxPart = 50;
                 // 出兵预算按**当前可用能量**算，而不是 hive 满容量。原写法传
                 // getEnergyCapacityAvailable()（满容量 12,900）→ 永远按 50 部件满配去试，而 hive

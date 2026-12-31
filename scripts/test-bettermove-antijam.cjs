@@ -175,7 +175,8 @@ for (const mode of ["fatigue", "noMoveParts", "dontPullMe"]) {
 for (const [taskName, target, load, locked] of [
     ["harvestEnergyOuterKeeper", "E59S24", 0, false],
     ["harvestEnergyOuterCarry", "E57S26", 0, false],
-    ["harvestEnergyOuterCarry", "E57S26", 850, true],
+    ["harvestEnergyOuterCarry", "E57S26", 850, false],
+    ["harvestEnergyOuterCarryRoadBuilder", "E58S26", 1500, false],
     ["harvestEnergyOuterKeeper", "E58S26", 0, true],
     ["buildConst", "E59S24", 0, true],
 ]) {
@@ -248,5 +249,32 @@ for (const [taskName, target, load, locked] of [
     const last=rawMoves.filter(([name])=>name==="borderBlocked").pop();
     assert.equal(last && last[1],s.BOTTOM_RIGHT,"border creep sidesteps occupied tile to a free interior tile");
     assert.ok(!rawMoves.some(([name])=>name==="borderBlocker"),"interior blocker is not pushed onto the border");
+}
+// trySwap direction policy: same-direction convoy members must not be pushed
+// backward into a tick-by-tick swap loop; oncoming blockers still swap so both pass.
+{
+    const {s,rawMoves,roomA}=createBetterMoveWorld();
+    const A=makeCreep(s,"swapSamePusher",10,10,roomA);
+    const B=makeCreep(s,"swapSameBlock",11,10,roomA);
+    s.Game.time++;
+    B.moveTo(new s.RoomPosition(20,10,"E58S26"),{range:20});
+    s.Game.time++;
+    const before=rawMoves.length;
+    assert.equal(s.BetterMove.trySwap(A,B.pos,false,true),s.OK);
+    assert.equal(rawMoves.slice(before).filter(([n])=>n==="swapSameBlock").length,0,
+        "same-direction blocker is not pushed backward just for occupying next tile");
+}
+{
+    const {s,rawMoves,roomA}=createBetterMoveWorld();
+    const A=makeCreep(s,"swapOppPusher",10,10,roomA);
+    const B=makeCreep(s,"swapOppBlock",11,10,roomA);
+    s.Game.time++;
+    B.moveTo(new s.RoomPosition(0,10,"E58S26"),{range:20});
+    s.Game.time++;
+    const before=rawMoves.length;
+    assert.equal(s.BetterMove.trySwap(A,B.pos,false,true),s.OK);
+    const pushes=rawMoves.slice(before).filter(([n])=>n==="swapOppBlock");
+    assert.equal(pushes.length,1,"oncoming blocker is still pushed for a real swap");
+    assert.equal(pushes[0][1],s.LEFT,"oncoming blocker moves toward pusher old cell (through-swap)");
 }
 console.log("test-bettermove-antijam ok");

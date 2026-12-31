@@ -264,3 +264,63 @@ console.log('PASS no solo launch for unverified core wave; stale mixed intel exp
     assert.equal(intent,47);
     console.log('PASS retreat leaves arrival lane free after a border push');
 }
+
+// Multi-dock selection around storage keeps outer routes from all converging on
+// one storage-adjacent tile (E58S26 gridlock). Also verify new path search aims
+// at the station's preferred dock instead of generic range-1 storage goal.
+{
+    const roomName='E80S40';
+    const storagePos=new R(22,17,roomName);
+    const blocked=new Map([
+        ['21,18',{structureType:s.STRUCTURE_LAB}],
+        ['23,16',{structureType:s.STRUCTURE_LINK}],
+        ['23,18',{structureType:s.STRUCTURE_TERMINAL}],
+    ]);
+    const spawnRoom={
+        name:roomName, storage:{pos:storagePos},
+        getTerrain:()=>({get:(x,y)=>(x===20&&y===17)?s.TERRAIN_MASK_WALL:0}),
+        lookForAt:(type,x,y)=>{
+            const key=x+','+y;
+            if(type===s.LOOK_STRUCTURES) return blocked.has(key)?[blocked.get(key)]:[];
+            return [];
+        },
+    };
+    const docks=S.outerStorageDocks(spawnRoom);
+    assert.equal(docks.length,5,'walkable storage neighbors are candidate docks');
+    assert.ok(!docks.some(d=>blocked.has(d.x+','+d.y)),'blocked structure neighbors excluded');
+    const spread=new Set();
+    for(let i=0;i<40;i++){
+        const d=S.outerPreferredDock(spawnRoom,{roomName:'E81S41',id:'dock-station-'+i});
+        assert.ok(d && docks.some(x=>x.x===d.x&&x.y===d.y));
+        spread.add(d.x+','+d.y);
+    }
+    assert.equal(spread.size,5,'station hash spreads routes across all five docks');
+    const a=S.outerPreferredDock(spawnRoom,{roomName:'E81S41',id:'stable-id'});
+    const b=S.outerPreferredDock(spawnRoom,{roomName:'E81S41',id:'stable-id'});
+    assert.deepEqual([a.x,a.y],[b.x,b.y],'dock choice deterministic');
+    const dock=S.outerPreferredDock(spawnRoom,{roomName:'E76S36',id:'dock-src'});
+
+    const data={id:'dock-src',roomName:'E76S36',x:5,y:5,container:'dock-cont',roadPathStr:'',roadPathTick:0};
+    const origGetObject=s.Game.getObjectById, origSearch=s.PathFinder.search;
+    const origTrim=S.trimOuterRoadSourceApproach, origPass=S.outerRoadSourceContainerPassThroughs;
+    let goalPos;
+    s.Game.getObjectById=id=>id==='dock-cont'?{id,pos:{x:5,y:5,roomName:'E76S36'}}:origGetObject.call(s.Game,id);
+    S.trimOuterRoadSourceApproach=p=>({path:p,containerPos:null});
+    S.outerRoadSourceContainerPassThroughs=()=>[];
+    s.PathFinder.search=(from,goal)=>{
+        goalPos=goal.pos;
+        const p=[{x:5,y:5,roomName:'E76S36'},{x:10,y:10,roomName:'E76S36'},{x:goal.pos.x,y:goal.pos.y,roomName:goal.pos.roomName}];
+        p.last=function(){return this[this.length-1];};
+        return {incomplete:false,path:p};
+    };
+    try {
+        const ret=S.ensureOuterRoadPath(data,spawnRoom);
+        assert.ok(ret&&ret.length>=2,'ensureOuterRoadPath succeeds with dock goal');
+        assert.deepEqual([goalPos.x,goalPos.y],[dock.x,dock.y],'PathFinder goal targets preferred dock, not generic storage range1');
+        assert.deepEqual([data.roadPathStr.length>0,data.outerDockRetryAt], [true,undefined]);
+    } finally {
+        s.Game.getObjectById=origGetObject; s.PathFinder.search=origSearch;
+        S.trimOuterRoadSourceApproach=origTrim; S.outerRoadSourceContainerPassThroughs=origPass;
+    }
+    console.log('PASS outer routes distribute storage docks deterministically');
+}

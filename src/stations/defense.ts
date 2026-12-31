@@ -1165,9 +1165,12 @@ const pro: any = {
         if (inside && creep.pos.getRangeTo(obj.pos) <= 3) return null;
         const key = obj.id || (obj.pos.roomName + ":" + obj.pos.x + ":" + obj.pos.y);
         const cached = creep.memory && creep.memory.repairWallStand;
+        const storagePos = room && room.storage && room.storage.pos;
         if (cached && cached.key === key) {
             const cachedPos = new RoomPosition(cached.x, cached.y, obj.pos.roomName);
-            if (!useSafeZone || (pro.inSafeZone(room, cachedPos) && cachedPos.getRangeTo(base.pos) < objDist)) return cachedPos;
+            // storage 相邻格是外矿车卸货口，修墙工不要长期占住（E58S26 堵死教训）。
+            const blocksDock = storagePos && cachedPos.getRangeTo(storagePos) <= 1;
+            if (!blocksDock && (!useSafeZone || (pro.inSafeZone(room, cachedPos) && cachedPos.getRangeTo(base.pos) < objDist))) return cachedPos;
         }
         if (inside && !useSafeZone) return null;
         // 同一面 rampart 允许多只 worker，但站位要错开：避开队友已记住的工作格；
@@ -1200,7 +1203,8 @@ const pro: any = {
                 if (pos.getRangeTo(base.pos) >= objDist) continue;
                 if (useSafeZone && !pro.inSafeZone(room, pos)) continue;
                 if (typeof (pos as any).walkable == "function" && !(pos as any).walkable()) continue;
-                const score = pos.getRangeTo(base.pos) * 10 + creep.pos.getRangeTo(pos);
+                let score = pos.getRangeTo(base.pos) * 10 + creep.pos.getRangeTo(pos);
+                if (storagePos && pos.getRangeTo(storagePos) <= 1) score += 600;
                 if (taken && taken.has(x + ":" + y)) {
                     if (score < fallbackScore) {
                         fallbackScore = score;
