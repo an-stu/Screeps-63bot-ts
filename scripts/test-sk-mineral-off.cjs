@@ -38,9 +38,32 @@ assert.equal(OH.shouldHarvestRemoteMineral("SK1"), false, "shouldHarvestRemoteMi
 assert.equal(ST.outerMineralOff("NORM1"), false, "outerMineralOff false for normal outer room");
 assert.equal(OH.shouldHarvestRemoteMineral("NORM1"), true, "normal outer room mineral still valuable/active");
 
+// E55S25 现场：SK 中心房没有可见 Keeper Lair、也没有 outerLairCount 记忆，但无 controller + 4000 容量源
+const keeperCap = s.SOURCE_ENERGY_KEEPER_CAPACITY || 4000;
+const noLairRoom = {
+    name: "SK_NL", memory: { outerLairCount: 0, stationSources: { s1: { keeperSource: true } } },
+    find: (t) => (t === s.FIND_SOURCES ? [{ energyCapacity: keeperCap }] : []),
+};
+s.Memory.rooms.SK_NL = { outerLairCount: 0, stationSources: { s1: { keeperSource: true } }, stationMineral: { id: "mNL", resType: "L" } };
+assert.equal(ST.isKeeperRoom(noLairRoom, "SK_NL"), true, "no-lair SK center room (no controller + keeper source) is keeper room");
+assert.equal(ST.outerMineralOff("SK_NL"), true, "no-lair SK center room outer mineral off");
+assert.equal(OH.shouldHarvestRemoteMineral("SK_NL"), false, "no-lair SK center room should not harvest mineral");
+
+// 无视野且缺 outerLairCount：Memory 里的 keeperSource 也能识别
+s.Memory.rooms.SK_MEM = { stationSources: { s1: { keeperSource: true } }, stationMineral: { id: "mMEM", resType: "L" } };
+assert.equal(ST.isKeeperRoom(null, "SK_MEM"), true, "keeperSource memory identifies SK room without vision");
+assert.equal(ST.outerMineralOff("SK_MEM"), true, "outerMineralOff true via keeperSource memory");
+
+// 普通外矿房（有 controller / 非 keeper source）不会被误判
+const normalRoom = { name: "NORM2", controller: { my: false }, find: (t) => (t === s.FIND_SOURCES ? [{ energyCapacity: 3000 }] : []) };
+s.Memory.rooms.NORM2 = { outerLairCount: 0, stationSources: { s1: { energyCapacity: 3000 } }, stationMineral: { id: "mN2", resType: "K" } };
+assert.equal(ST.isKeeperRoom(normalRoom, "NORM2"), false, "normal room with controller / 3000 source is not SK");
+assert.equal(ST.outerMineralOff("NORM2"), false, "normal room mineral remains active");
+
 // Spawn gates on SK room with existing container
 const siteObj = { structureType: "container", pos: { x: 9, y: 10, isNearTo: () => true }, remove: () => { removedSites++; } };
 let removedSites = 0;
+s.Memory.rooms.SK1.stationMineral.containerSite = "cSiteSK1";
 const skRoom = {
     name: "SK1", find: (t) => (t === s.FIND_MY_CONSTRUCTION_SITES ? [siteObj] : []), lookForAt: () => [],
 };
@@ -66,6 +89,7 @@ ST.trySpawnOuterMineralCarrier("SK1", fakeSpawnRoom, s.Memory.rooms.SK1.stationM
 ST.trySpawnOuterMineralContainerBuilder("SK1", fakeSpawnRoom, siteObj);
 assert.equal(trySpawnCalls, 0, "no mineral keeper/carrier/container builder spawned on SK room even with existing container");
 assert.ok(removedSites >= 1, "leftover SK mineral container construction site removed");
+assert.equal(s.Memory.rooms.SK1.stationMineral.containerSite, undefined, "containerSite memory cleared after cleanup");
 
 // Non-SK normal outer room still spawns mineral keeper when container exists and no keeper assigned
 ST.trySpawnOuterMineralKeeper("NORM1", fakeSpawnRoom);

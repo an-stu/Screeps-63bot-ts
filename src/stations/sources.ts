@@ -568,7 +568,7 @@ Creep.prototype.harvestEnergyOuterKeeper = function (this: any): void {
  */
 Creep.prototype.harvestMineralOuterKeeper = function (this: any): void {
     const task = this.headTask();
-    if (task && (global.StrategyOuterHarvest?.hasStopRemoteFlag?.(task.roomName) || pro.isKeeperRoom?.(Game.rooms?.[task.roomName], task.roomName))) {
+    if (task && (global.StrategyOuterHarvest?.hasStopRemoteFlag?.(task.roomName) || Memory.stopOuterMineral || pro.isKeeperRoom?.(Game.rooms?.[task.roomName], task.roomName))) {
         return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
     }
     if (task && pro.outerRetreatCheck(task.roomName)) return pro.outerRetreatMove(this, false);
@@ -670,7 +670,7 @@ Creep.prototype.harvestMineralOuterKeeper = function (this: any): void {
  */
 Creep.prototype.harvestMineralOuterCarry = function (this: any): void {
     const task = this.headTask();
-    if (task && (global.StrategyOuterHarvest?.hasStopRemoteFlag?.(task.roomName) || pro.isKeeperRoom?.(Game.rooms?.[task.roomName], task.roomName))) {
+    if (task && (global.StrategyOuterHarvest?.hasStopRemoteFlag?.(task.roomName) || Memory.stopOuterMineral || pro.isKeeperRoom?.(Game.rooms?.[task.roomName], task.roomName))) {
         return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
     }
     const home = Game.rooms[task.homeRoom] || this.mainRoom();
@@ -764,7 +764,7 @@ Creep.prototype.harvestMineralOuterCarry = function (this: any): void {
  */
 Creep.prototype.buildOuterMineralContainer = function (this: any): void {
     const task = this.headTask();
-    if (task && (global.StrategyOuterHarvest?.hasStopRemoteFlag?.(task.roomName) || pro.isKeeperRoom?.(Game.rooms?.[task.roomName], task.roomName))) {
+    if (task && (global.StrategyOuterHarvest?.hasStopRemoteFlag?.(task.roomName) || Memory.stopOuterMineral || pro.isKeeperRoom?.(Game.rooms?.[task.roomName], task.roomName))) {
         return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
     }
     if (task && pro.outerRetreatCheck(task.roomName)) return pro.outerRetreatMove(this, false);
@@ -779,32 +779,40 @@ Creep.prototype.buildOuterMineralContainer = function (this: any): void {
     if (!site) {
         return this.popTask().addTask([UtilsTask.taskData("recycleCreep")]).execLastTask();
     }
+    const empty = this.store[RESOURCE_ENERGY] === 0;
+    let energyBox: any = null;
+    let nearestBox: any = null;
+    if (empty) {
+        const containers = (this.room.find(FIND_STRUCTURES) || [])
+            .filter((e: any) => e && e.structureType === STRUCTURE_CONTAINER && e.store);
+        let targetRange = Infinity;
+        let nearestRange = Infinity;
+        for (const box of containers) {
+            const d = this.pos.getRangeTo(box.pos);
+            if (d < nearestRange) { nearestRange = d; nearestBox = box; }
+            if (!(box.store[RESOURCE_ENERGY] > 0)) continue;
+            if (d < targetRange) { targetRange = d; energyBox = box; }
+        }
+    }
+    // 空能量时先去有能量的矿点容器取能，即使当前已在工地 3 格内：
+    // 否则会「进 3 格圈→出门找能量→出圈立刻回头」在两格之间永久乒乓（E55S25 实测）。
+    if (empty && energyBox) {
+        if (this.pos.isNearTo(energyBox)) {
+            this.withdraw(energyBox, RESOURCE_ENERGY);
+            return;
+        }
+        this.moveTo(energyBox, { range: 1, reusePath: 15 });
+        return;
+    }
     if (!this.pos.inRangeTo(site, 3)) {
         if (pro.outerTransitHold(this, task.roomName)) return;
         this.moveTo(site, { range: 3, visualizePathStyle: { stroke: "#fffa00" } });
         return;
     }
-    if (this.store[RESOURCE_ENERGY] === 0) {
-        const containers = (this.room.find(FIND_STRUCTURES) || [])
-            .filter((e: any) => e && e.structureType === STRUCTURE_CONTAINER && e.store);
-        let target: any = null;
-        let targetRange = Infinity;
-        let nearest: any = null;
-        let nearestRange = Infinity;
-        for (const box of containers) {
-            const d = this.pos.getRangeTo(box.pos);
-            if (d < nearestRange) { nearestRange = d; nearest = box; }
-            if (!(box.store[RESOURCE_ENERGY] > 0)) continue;
-            if (d < targetRange) { targetRange = d; target = box; }
-        }
-        // 优先最近的有能量容器；都没有能量就靠到最近的容器旁等 keeper 产能量
-        const box = target || nearest;
-        if (!box) return;
-        if (this.pos.isNearTo(box)) {
-            if (target) this.withdraw(box, RESOURCE_ENERGY);
-            return;
-        }
-        this.moveTo(box, { range: 1, reusePath: 15 });
+    if (empty) {
+        // 都没有能量就靠到最近的容器旁等 keeper 产能量
+        if (!nearestBox || this.pos.isNearTo(nearestBox)) return;
+        this.moveTo(nearestBox, { range: 1, reusePath: 15 });
         return;
     }
     this.build(site);

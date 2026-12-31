@@ -123,5 +123,17 @@ assert.equal(sites,2,'rebuild immediately if ore remains');
     assert.equal(withdrawals.length,0);
     assert.equal(builds.length,0);
     assert.equal(tasksAdded,0,'never returns home even when room containers are empty');
+    // 空能量且在工地 3 格边界（E55S25 实测乒乓）：必须继续去有能量的容器，不能回工地
+    nearBox.store.energy=300; farBox.store.energy=0;
+    b.store.energy=0; b.pos=mkPos(20,24); moves=[]; withdrawals=[]; builds=[]; tasksAdded=0;
+    s.Creep.prototype.buildOuterMineralContainer.call(b);
+    assert.equal(moves.length,1,'empty builder at range 3 boundary moves to energy container');
+    assert.equal(moves[0][0],'nearBox','not bounced back to site');
+    assert.equal(builds.length,0);
+    moves=[];
+    b.pos=mkPos(20,25);
+    s.Creep.prototype.buildOuterMineralContainer.call(b);
+    assert.equal(moves[0][0],'nearBox','outside range 3 while empty still continues to energy container');
+    nearBox.store.energy=0; farBox.store.energy=0;
 }
 console.log('PASS remote mineral prebuild, drain, hauling capacity and repair fuel');

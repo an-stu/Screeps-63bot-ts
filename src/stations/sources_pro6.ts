@@ -640,11 +640,27 @@ export const sourceMethods6: any = {
         }
         return lairs;
     },
-    /** 中九房（Source Keeper 房）：有 Keeper Lair；无视野时退回缓存的窝数。 */
+    /** 中九房（Source Keeper 房）：有 Keeper Lair；无视野时退回缓存的窝数；
+     *  没有 Lair / 窝数记忆时（如 E55S25），用「无 controller + 4000 容量源」或 keeperSource 记忆兜底。 */
     isKeeperRoom(room: any, roomName: any) {
-        if (room && pro.defenseLairs(room).length) return true;
+        if (room) {
+            if (pro.defenseLairs(room).length) return true;
+            if (!room.controller) {
+                const sources = typeof room.find === "function" ? room.find(FIND_SOURCES) : [];
+                const keeperCap = typeof SOURCE_ENERGY_KEEPER_CAPACITY === "number" ? SOURCE_ENERGY_KEEPER_CAPACITY : 4000;
+                if (sources && sources.some((e: any) => e && e.energyCapacity === keeperCap)) return true;
+            }
+        }
         const mem = Memory.rooms && Memory.rooms[roomName || (room && room.name)];
-        return !!(mem && Number(mem.outerLairCount) > 0);
+        if (!mem) return false;
+        if (Number(mem.outerLairCount) > 0) return true;
+        const stations = mem[pro.stationName];
+        if (stations) {
+            for (const id in stations) {
+                if (stations[id] && stations[id].keeperSource) return true;
+            }
+        }
+        return false;
     },
     /** 防守爬共用的「我方爬列表」缓存：同 tick 同房只扫一次（交战期裸 find 曾吃 10+ CPU/tick）。 */
     defenseAllies(room: any) {

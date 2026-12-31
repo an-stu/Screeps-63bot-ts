@@ -604,11 +604,18 @@ const pro: any = {
                         const t = e.headTask();
                         return t && t.roomName === targetRoomName;
                     })) {
-                    // Memory.stopOuterMineral = true 一键暂停外矿矿物链补员（能量线不受影响）。
-                    if (harRoom && !Memory.stopOuterMineral && global.StationMineral
-                        && Memory.rooms[targetRoomName]?.[StationMineral.stationName]) {
+                    // 外矿矿物链：停用（SK 房/一键暂停）时即使 spawn 忙也要清掉遗留容器工地，
+                    // 不能只靠 trySpawnOuterMineralKeeper 的补员回调（spawn 长期满载会拖住清理）。
+                    const mineralMem = harRoom && global.StationMineral
+                        && Memory.rooms[targetRoomName]?.[StationMineral.stationName];
+                    if (harRoom && mineralMem) {
                         StationHive.deferSpawn("mineral", () => {
-                            if (StationHive.spawnAble(spawnRoom) && pro.shouldHarvestRemoteMineral(targetRoomName)) {
+                            if (StationSources.outerMineralOff?.(targetRoomName)) {
+                                const minObj = mineralMem.id && Game.getObjectById(mineralMem.id);
+                                if (minObj) StationSources.removeOuterMineralContainerSites?.(harRoom, minObj, mineralMem);
+                                return;
+                            }
+                            if (StationHive.spawnAble(spawnRoom)) {
                                 StationSources.trySpawnOuterMineralKeeper(targetRoomName, spawnRoom);
                             }
                         });
