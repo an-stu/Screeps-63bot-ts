@@ -228,12 +228,36 @@ function noteMoveGoal(creep: any, toPos: any): void {
         previousMoveGoals = currentMoveGoals;
         currentMoveGoals = {};
     }
-    currentMoveGoals[creep.name] = { x: toPos.x, y: toPos.y, roomName: toPos.roomName };
+    const existing = currentMoveGoals[creep.name];
+    if (existing) {
+        existing.x = toPos.x; existing.y = toPos.y; existing.roomName = toPos.roomName;
+        return;
+    }
+    const prev = previousMoveGoals[creep.name];
+    currentMoveGoals[creep.name] = {
+        x: toPos.x, y: toPos.y, roomName: toPos.roomName,
+        px: creep.pos.x, py: creep.pos.y, t: Game.time,
+        moved: !!(prev && (prev.px !== creep.pos.x || prev.py !== creep.pos.y)),
+    };
 }
 function recentMoveGoal(creep: any): any {
     if (!creep || !creep.name) return undefined;
     if (moveGoalTick === Game.time) return currentMoveGoals[creep.name] || previousMoveGoals[creep.name];
     return currentMoveGoals[creep.name];
+}
+/** 前车上 tick 是否真的移动过：只对仍在前进的同向车队让行，卡住的车不能无限等。 */
+function blockerMovedLastTick(creep: any): boolean {
+    if (!creep || !creep.name || !creep.pos) return false;
+    if (moveGoalTick === Game.time) {
+        const cur = currentMoveGoals[creep.name];
+        if (cur) return !!cur.moved;
+        const prev = previousMoveGoals[creep.name];
+        if (!prev || prev.t < Game.time - 1) return false;
+        return prev.px !== creep.pos.x || prev.py !== creep.pos.y;
+    }
+    const last = currentMoveGoals[creep.name];
+    if (!last || last.t < Game.time - 1) return false;
+    return last.px !== creep.pos.x || last.py !== creep.pos.y;
 }
 /**
  * 挡路者是否正朝推者所在方向前进。
@@ -828,7 +852,7 @@ function trySwap(creep: any, pos: any, bypassHostileCreeps: any, ignoreCreeps: a
                     // 同向/侧向队列里的前车不能往推者旧格反向推——那会让两爬原地反复
                     // 对穿（E58S26 实测）。只有相向（前车目标朝向推者）或无目标情报的
                     // 闲爬才交换/推开；否则交给前车自己的 moveTo 前进，推者跟进形成车队。
-                    if (blockerMovingToward(c, creep) === false) {
+                    if (blockerMovingToward(c, creep) === false && blockerMovedLastTick(c)) {
                         deferToBlockers = true;
                         continue;
                     }

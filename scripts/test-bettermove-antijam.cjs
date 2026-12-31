@@ -258,11 +258,30 @@ for (const [taskName, target, load, locked] of [
     const B=makeCreep(s,"swapSameBlock",11,10,roomA);
     s.Game.time++;
     B.moveTo(new s.RoomPosition(20,10,"E58S26"),{range:20});
+    // 模拟上 tick 引擎结算：B 确实前进一步，A 跟到 B 的原格。
+    B.pos=new s.RoomPosition(12,10,"E58S26");
+    A.pos=new s.RoomPosition(11,10,"E58S26");
     s.Game.time++;
     const before=rawMoves.length;
     assert.equal(s.BetterMove.trySwap(A,B.pos,false,true),s.OK);
     assert.equal(rawMoves.slice(before).filter(([n])=>n==="swapSameBlock").length,0,
-        "same-direction blocker is not pushed backward just for occupying next tile");
+        "same-direction blocker that actually advanced last tick is not pushed backward");
+}
+// A stalled same-direction blocker (did not move last tick) must not defer forever:
+// pusher is allowed to push/swap so a dense convoy can break its deadlock.
+{
+    const {s,rawMoves,roomA}=createBetterMoveWorld();
+    const A=makeCreep(s,"swapStallPusher",10,10,roomA);
+    const B=makeCreep(s,"swapStallBlock",11,10,roomA);
+    s.Game.time++;
+    B.moveTo(new s.RoomPosition(20,10,"E58S26"),{range:20});
+    s.Game.time++;
+    // B did not move; pusher A advances into B's tile from the west.
+    B.moveTo(new s.RoomPosition(20,10,"E58S26"),{range:20});
+    const before=rawMoves.length;
+    assert.equal(s.BetterMove.trySwap(A,B.pos,false,true),s.OK);
+    const pushes=rawMoves.slice(before).filter(([n])=>n==="swapStallBlock");
+    assert.equal(pushes.length,1,"stalled same-direction blocker is pushed so pusher is not deadlocked");
 }
 {
     const {s,rawMoves,roomA}=createBetterMoveWorld();
