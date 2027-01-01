@@ -819,6 +819,18 @@ function unpushableForSwap(c: any): boolean {
     return !Array.isArray(c.body) || !hasActiveBodypart(c.body, MOVE) || c.fatigue > 0;
 }
 
+/** 同房同一交货点的载货车按到目标的距离排队。前车短暂停顿时也不把它推回去。 */
+function aheadInDeliveryQueue(rear: any, front: any): boolean {
+    if (rear.memory?.role !== "carrier" || front.memory?.role !== "carrier") return false;
+    const a = rear.memory.tasks?.[rear.memory.tasks.length - 1];
+    const b = front.memory.tasks?.[front.memory.tasks.length - 1];
+    if (a?.taskName !== "fillRes" || b?.taskName !== "fillRes" || !a.id || a.id !== b.id
+        || a.roomName !== rear.pos.roomName || b.roomName !== a.roomName
+        || !rear.store.getUsedCapacity() || !front.store.getUsedCapacity()) return false;
+    return Math.max(Math.abs(front.pos.x - a.x), Math.abs(front.pos.y - a.y))
+        < Math.max(Math.abs(rear.pos.x - a.x), Math.abs(rear.pos.y - a.y));
+}
+
 function trySwap(creep: any, pos: any, bypassHostileCreeps: any, ignoreCreeps: any): number {     // ERR_NOT_FOUND 开销 0.00063，否则 0.0066
     if (!pos || typeof pos.x !== "number" || typeof pos.y !== "number") return ERR_INVALID_ARGS;
     const obstacleCreeps = creep.room.lookForAt(LOOK_CREEPS, pos).concat(creep.room.lookForAt(LOOK_POWER_CREEPS, pos));
@@ -852,7 +864,8 @@ function trySwap(creep: any, pos: any, bypassHostileCreeps: any, ignoreCreeps: a
                     // 同向/侧向队列里的前车不能往推者旧格反向推——那会让两爬原地反复
                     // 对穿（E58S26 实测）。只有相向（前车目标朝向推者）或无目标情报的
                     // 闲爬才交换/推开；否则交给前车自己的 moveTo 前进，推者跟进形成车队。
-                    if (blockerMovingToward(c, creep) === false && blockerMovedLastTick(c)) {
+                    if (aheadInDeliveryQueue(creep, c)
+                        || (blockerMovingToward(c, creep) === false && blockerMovedLastTick(c))) {
                         deferToBlockers = true;
                         continue;
                     }
@@ -2161,7 +2174,10 @@ if (!creepProto.$moveTo) {
                     task.taskName === "harvestEnergyOuterCarry"
                     || task.taskName === "harvestEnergyOuterCarryRoadBuilder"
                     || (memory.role === "outerHarvestEnergyCarrier" && task.taskName === "fillRes"));
-                const transit = homeOuterCarrier || (memory.roomName === pos.roomName && task?.roomName
+                const homeDelivery = memory.role === "carrier" && memory.roomName === pos.roomName
+                    && task?.taskName === "fillRes" && task.roomName === pos.roomName
+                    && Math.max(Math.abs(pos.x - task.x), Math.abs(pos.y - task.y)) > 1;
+                const transit = homeOuterCarrier || homeDelivery || (memory.roomName === pos.roomName && task?.roomName
                     && task.roomName !== pos.roomName && task.taskName === "harvestEnergyOuterKeeper");
                 const lock = !transit;
                 if (memory.dontPullMe !== lock) memory.dontPullMe = lock;

@@ -250,6 +250,36 @@ for (const [taskName, target, load, locked] of [
     assert.equal(last && last[1],s.BOTTOM_RIGHT,"border creep sidesteps occupied tile to a free interior tile");
     assert.ok(!rawMoves.some(([name])=>name==="borderBlocker"),"interior blocker is not pushed onto the border");
 }
+// E58S26: three loaded carriers returning to one storage in a single-file lane.
+// Even after a stop or a cold cache, the rear must not reverse the front pair.
+{
+    const {s, rawMoves, roomA} = createBetterMoveWorld();
+    roomA.getHostileCreeps = () => [];
+    const cars = [31, 30, 29].map((x, i) => {
+        const c = makeCreep(s, "return" + i, x, x - 12, roomA);
+        c.memory.role = "carrier";
+        c.memory.tasks = [{taskName:"fillRes", roomName:roomA.name, id:"storage", x:22, y:17}];
+        c.store.energy = 950;
+        c.store.getUsedCapacity = () => 950;
+        return c;
+    });
+    for (let t=0; t<3; t++) {
+        s.Game.time++;
+        for (let i=0; i<2; i++) {
+            assert.equal(s.BetterMove.trySwap(cars[i], cars[i+1].pos, false, true), s.OK);
+        }
+        assert.equal(rawMoves.length, 0, "same delivery queue never pushes its leader backwards");
+    }
+    cars[0].memory.lastPos = {x:31,y:19,roomName:roomA.name,time:497};
+    cars[0].memory.dontPullMe = true;
+    cars[0].$moveTo = () => s.OK;
+    cars[0].moveTo(new s.RoomPosition(22,17,roomA.name));
+    assert.equal(cars[0].memory.dontPullMe, false, "home carrier in transit can yield to crossing traffic");
+    cars[1].memory.tasks[0].id = "other";
+    s.Game.time++;
+    s.BetterMove.trySwap(cars[0], cars[1].pos, false, true);
+    assert.equal(rawMoves.length, 1, "different destinations keep normal swap policy");
+}
 // trySwap direction policy: same-direction convoy members must not be pushed
 // backward into a tick-by-tick swap loop; oncoming blockers still swap so both pass.
 {
