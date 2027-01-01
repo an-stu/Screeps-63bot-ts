@@ -350,6 +350,143 @@ test('T3RA 专项：2 只 T3 XKHO2 高火力小队放行，2 只未强化低火�
     }
 });
 
+test('E56S25 型 3 单位波：优先 vlab 验证的紧凑混搭配置，TTL 门槛用 pathTime 放宽并保留兜底', () => {
+    const oldGameTime = sandbox.Game.time;
+    const oldRooms = sandbox.Memory.rooms;
+    const oldCreeps = sandbox.Game.creeps;
+    const oldBoostAble = sandbox.StationLab.boostAble;
+    sandbox.Game.time = 100000;
+    sandbox.Game.creeps = {};
+    try {
+        const mkUnit = (id, ra, h, healBoost, ttl) => ({
+            id, owner: { username: 'Invader' }, hits: 1000, hitsMax: 1000, ticksToLive: ttl,
+            body: [
+                ...Array.from({ length: ra }, () => ({ type: 'ranged_attack', hits: 100 })),
+                ...Array.from({ length: h }, () => ({ type: 'heal', hits: 100, boost: healBoost })),
+                ...Array.from({ length: 5 }, () => ({ type: 'move', hits: 100 })),
+            ],
+            getActiveBodyparts(type) { return this.body.filter(p => p.type === type && p.hits > 0).length; },
+        });
+        const units = [mkUnit('r', 3, 0, undefined, 1100), mkUnit('hx', 0, 5, 'XLHO2', 1100), mkUnit('h', 0, 5, undefined, 1100)];
+        const spawnRoom = { name: 'E58S26', energyCapacityAvailable: 12900, getEnergyCapacityAvailable() { return 12900; } };
+        const data = { id: 's1', roomName: 'E56S25', pathTime: 172, keeperTravelTime: 600 };
+        const harRoom = {
+            name: 'E56S25', getHostileCreeps: () => units, getHostileStructures: () => [],
+            find(type) {
+                if (type === sandbox.FIND_HOSTILE_CREEPS) return units;
+                if (type === sandbox.FIND_STRUCTURES || type === sandbox.FIND_HOSTILE_STRUCTURES) return [{ structureType: 'keeperLair' }];
+                return [];
+            },
+        };
+        sandbox.Memory.rooms = { E56S25: { outerLairCount: 4, stationSources: { s1: data } } };
+        sandbox.StationLab.boostAble = () => true;
+
+        const plan = sandbox.StationSources.keeperInvaderSquadPlan(harRoom, spawnRoom, data, 'E56S25');
+        assert.ok(plan, 'T3/T1 混合强化库存可用时必须能派紧凑专队（1100t 剩余寿命 > 629t 窗口）');
+        assert.equal(plan.key, 'compact_mixed_t3_t1');
+        assert.equal(plan.body.length, 24);
+        assert.equal(plan.boostRes.LO, 60); assert.equal(plan.boostRes.XKHO2, 240); assert.equal(plan.boostRes.KO, 60);
+        assert.equal(Object.keys(plan.boostRes).length, 3);
+        assert.equal(plan.fightTicks, 35);
+
+        // 仅 T2 强化可用：选零 T3 的 compact_t2_no_t3
+        sandbox.StationLab.boostAble = (_room, boostRes) => !('XKHO2' in boostRes);
+        const t2 = sandbox.StationSources.keeperInvaderSquadPlan(harRoom, spawnRoom, data, 'E56S25');
+        assert.ok(t2 && t2.key === 'compact_t2_no_t3', '无 T3 时退到全 T2 配置');
+        assert.equal(t2.boostRes.LHO2, 30); assert.equal(t2.boostRes.KHO2, 330);
+        assert.equal(Object.keys(t2.boostRes).length, 2);
+
+        // 仅 T1 强化可用：选全 T1 配置
+        sandbox.StationLab.boostAble = (_room, boostRes) =>
+            !('XKHO2' in boostRes) && !('KHO2' in boostRes) && !('LHO2' in boostRes);
+        const t1 = sandbox.StationSources.keeperInvaderSquadPlan(harRoom, spawnRoom, data, 'E56S25');
+        assert.ok(t1 && t1.key === 'compact_t1_only', '无 T3/T2 时退到全 T1 配置');
+        assert.equal(t1.boostRes.LO, 60); assert.equal(t1.boostRes.KO, 570);
+        assert.equal(Object.keys(t1.boostRes).length, 2);
+
+        // 只有旧全 T3 资源可用：仍回退 50 部件 heavy_t3_full
+        sandbox.StationLab.boostAble = (_room, boostRes) => !!boostRes.XGHO2;
+        const heavy = sandbox.StationSources.keeperInvaderSquadPlan(harRoom, spawnRoom, data, 'E56S25');
+        assert.ok(heavy && heavy.key === 'heavy_t3_full', '只有全 T3 库存时可回退旧重体型');
+        assert.equal(heavy.body.length, 50);
+
+        // 窗口边界：紧凑混搭门槛 = 24*3 + 50 + pathTime(172) + 35 + 300 = 629
+        sandbox.StationLab.boostAble = () => true;
+        units.forEach(u => { u.ticksToLive = 628; });
+        const tooLate = sandbox.StationSources.keeperInvaderSquadPlan(harRoom, spawnRoom, data, 'E56S25');
+        assert.equal(tooLate, null, '剩余 TTL 不足以覆盖 生成+强化+行军+战斗+余量 时必须拒绝');
+        units.forEach(u => { u.ticksToLive = 630; });
+        const justInTime = sandbox.StationSources.keeperInvaderSquadPlan(harRoom, spawnRoom, data, 'E56S25');
+        assert.ok(justInTime && justInTime.key === 'compact_mixed_t3_t1', '超过门槛即可派发，不再被 keeperTravelTime=600 拖到 1430');
+    } finally {
+        sandbox.Game.time = oldGameTime;
+        sandbox.Memory.rooms = oldRooms;
+        sandbox.Game.creeps = oldCreeps;
+        sandbox.StationLab.boostAble = oldBoostAble;
+    }
+});
+
+test('紧凑混配强化校验：LO/XKHO2/KO 数量齐全才出发，缺任一种立即回收', () => {
+    const oldTime = sandbox.Game.time;
+    const oldRooms = sandbox.Memory.rooms;
+    const oldCreeps = sandbox.Game.creeps;
+    sandbox.Game.time = 50000;
+    sandbox.Memory.rooms = {};
+    const roomName = 'S56B';
+    const enemies = [{
+        id: 'inv_mix_chk', name: 'inv_mix_chk', ticksToLive: 1200, hits: 1000, hitsMax: 1000,
+        owner: { username: 'Invader' }, my: false, pos: new sandbox.RoomPosition(30, 20, roomName),
+        body: [...Array.from({ length: 3 }, () => ({ type: 'ranged_attack', hits: 100 }))],
+        getActiveBodyparts(t) { return this.body.filter(p => p.type === t && p.hits > 0).length; },
+    }];
+    const room = {
+        name: roomName, find(t) { return t === sandbox.FIND_HOSTILE_CREEPS ? enemies : []; },
+        getHostileCreeps() { return enemies; }, getHostileStructures() { return []; }, hashCode() { return 1; },
+    };
+    sandbox.Game.rooms = { [roomName]: room, S58: { name: 'S58', spawn: [] } };
+    const mk = (label, boosts) => {
+        const make = (type, n, boost) => Array.from({ length: n }, () => ({ type, hits: 100, boost }));
+        const body = [
+            ...(boosts.LO ? make('heal', 2, 'LO') : make('heal', 2)),
+            ...(boosts.XKHO2 ? make('ranged_attack', 8, 'XKHO2') : make('ranged_attack', 8)),
+            ...(boosts.KO ? make('ranged_attack', 2, 'KO') : make('ranged_attack', 2)),
+            ...Array.from({ length: 12 }, () => ({ type: 'move', hits: 100 })),
+        ];
+        const task = { taskName: 'outerDefense', roomName, id: 's1', keeperInvaderRa: true };
+        return {
+            name: label, id: label, room, pos: new sandbox.RoomPosition(20, 20, roomName),
+            hits: 2400, hitsMax: 2400, ticksToLive: 1300, body,
+            memory: { role: 'outerHarvestDefenser', roomName: 'S58', squadBoostRes: { LO: 60, XKHO2: 240, KO: 60 }, tasks: [task] },
+            getActiveBodyparts(t) { return this.body.filter(p => p.type === t && p.hits > 0).length; },
+            heal() { return 0; }, rangedAttack() { return 0; }, move() { return 0; }, moveTo() { return 0; }, say() { return 0; },
+            popTask() { this.memory.tasks.pop(); return this; },
+            addTask(t) { this.memory.tasks.push(...(Array.isArray(t) ? t : [t])); return this; },
+            execLastTask() { const t = this.memory.tasks[this.memory.tasks.length - 1]; if (t && t.taskName === 'recycleCreep') this.recycled = true; return this; },
+        };
+    };
+    try {
+        for (const [missing, boosts] of [
+            ['XKHO2', { LO: true, KO: true }],
+            ['KO', { LO: true, XKHO2: true }],
+            ['LO', { XKHO2: true, KO: true }],
+        ]) {
+            const c = mk('mix_bad_' + missing, boosts);
+            sandbox.Game.creeps = { [c.name]: c };
+            sandbox.StationSources.outerDefenseKeeperInvaderRa(c, c.memory.tasks[0]);
+            assert.equal(c.recycled, true, 'missing ' + missing + ' must recycle');
+        }
+        const full = mk('mix_full', { LO: true, XKHO2: true, KO: true });
+        sandbox.Game.creeps = { [full.name]: full };
+        sandbox.StationSources.outerDefenseKeeperInvaderRa(full, full.memory.tasks[0]);
+        assert.equal(full.recycled, undefined, 'complete LO+XKHO2+KO boosts must not recycle');
+        assert.equal(full.memory.keeperInvaderRaEngaged, true, 'compact squad with full boosts engages');
+    } finally {
+        sandbox.Game.time = oldTime;
+        sandbox.Memory.rooms = oldRooms;
+        sandbox.Game.creeps = oldCreeps;
+    }
+});
+
 test('repairWall keeps its stand until within repair range across a storage contour', () => {
     const ctx = sandbox;
     const pos = (x,y) => new ctx.RoomPosition(x,y,"E53S21");

@@ -228,6 +228,47 @@ export const sourceMethods3: any = {
             boostRes: { XGHO2: 5 * 30, XKHO2: 16 * 30 }, // 150 XGHO2 + 480 XKHO2
         };
     },
+    /**
+     * Keeper 房小规模 Invader 波的紧凑配置（vlab 真实引擎 4.3.3 对 E56S25 型
+     * 3 单位波：1 只 3RA + 2 只 5HEAL（一只 XLHO2 强化）逐一验证清场）：
+     *  - 混合 T3/T1：2 LO + 8 XKHO2 + 2 KO + 12 MOVE，24 部件/2600 能量，
+     *    强化 XKHO2 240 + KO 60 + LO 60，35 tick 清场且满血；
+     *  - 全 T2 零 T3：1 LHO2 + 11 KHO2 + 12 MOVE，24 部件/2500 能量，
+     *    强化 LHO2 30 + KHO2 330，51 tick 清场且满血（KHO2 缺货时不选）；
+     *  - 全 T1：2 LO + 19 KO + 21 MOVE，42 部件/4400 能量，
+     *    强化 LO 60 + KO 570，29 tick 清场且满血；
+     *  - 兜底仍保留原 50 部件全 T3 重体型（面对高火力/高 HP 波时使用）。
+     * fightTicks 取模拟实测清场 tick，recoveryMargin 为经济回本余量；派发前要求
+     * 生成 + 强化 + 行军 + 战斗 + 余量全部小于敌方剩余 TTL，确保来得及打完。
+     */
+    keeperInvaderCompactConfigs() {
+        const rep = (type: any, n: any) => Array.from({ length: n }, () => type);
+        return [
+            {
+                key: "compact_mixed_t3_t1",
+                body: [...rep(HEAL, 2), ...rep(RANGED_ATTACK, 8), ...rep(RANGED_ATTACK, 2), ...rep(MOVE, 12)],
+                boostRes: { LO: 60, XKHO2: 240, KO: 60 },
+                fightTicks: 35, recoveryMargin: 300,
+            },
+            {
+                key: "compact_t2_no_t3",
+                body: [...rep(HEAL, 1), ...rep(RANGED_ATTACK, 11), ...rep(MOVE, 12)],
+                boostRes: { LHO2: 30, KHO2: 330 },
+                fightTicks: 51, recoveryMargin: 300,
+            },
+            {
+                key: "compact_t1_only",
+                body: [...rep(HEAL, 2), ...rep(RANGED_ATTACK, 19), ...rep(MOVE, 21)],
+                boostRes: { LO: 60, KO: 570 },
+                fightTicks: 29, recoveryMargin: 300,
+            },
+            {
+                key: "heavy_t3_full",
+                ...pro.keeperInvaderSquadBody(),
+                fightTicks: 30, recoveryMargin: 600,
+            },
+        ];
+    },
     keeperInvaderSquadAssigned(targetName: any) {
         if (!targetName || !Game.creeps) return false;
         const game: any = Game;
@@ -256,6 +297,7 @@ export const sourceMethods3: any = {
         let aggCount = 0;
         let totalHeal = 0;
         let totalIncoming = 0;
+        let totalHp = 0;
         let maxInvaderTtl = 0;
         let hasFiniteTtl = false;
         const mem = Memory.rooms && Memory.rooms[targetName];
@@ -274,6 +316,7 @@ export const sourceMethods3: any = {
             aggCount = invaders.length;
             for (const c of allInvaders) {
                 const ds = pro.outerInvaderDuoStats(c);
+                totalHp += Number.isFinite(c.hits) ? c.hits : 1000;
                 totalHeal += ds.heal || 0;
                 totalIncoming += (ds.attack || 0) + (ds.ranged || 0);
                 if (Number.isFinite(c.ticksToLive)) {
@@ -291,6 +334,7 @@ export const sourceMethods3: any = {
             const liveUnits = intel.units.filter((u: any) => u && Number.isFinite(u.until) && u.until > Game.time);
             invCount = liveUnits.length;
             aggCount = liveUnits.filter((u: any) => (u.attack || 0) > 0 || (u.ranged || 0) > 0).length;
+            totalHp = liveUnits.reduce((sum: any, u: any) => sum + (Number.isFinite(u.hp) ? u.hp : 1000), 0);
             totalHeal = liveUnits.reduce((sum: any, u: any) => sum + (u.heal || 0), 0);
             totalIncoming = liveUnits.reduce((sum: any, u: any) => sum + (u.attack || 0) + (u.ranged || 0), 0);
             for (const u of liveUnits) {
@@ -322,26 +366,47 @@ export const sourceMethods3: any = {
         if (invCount < 3 && totalHeal < 180 && totalIncoming < 180) return null;
         // 必须从最后一次视野确认到明确剩余寿命，未知寿命一律不盲派强化兵。
         if (!hasFiniteTtl) return null;
-        const cfg = pro.keeperInvaderSquadBody();
-        if (Number.isFinite(cap) && cfg.body.reduce((sum: number, part: BodyPartConstant) =>
-            sum + BODYPART_COST[part], 0) > cap) return null;
-        // 经济性门槛：用最远矿点 travel（而非第一个源点），要求扣除
-        // 孵化(150t) + boost(50t) + 赶路(maxTravel) + 战斗(30t) 后仍能挽回 ≥600t 采矿时间
-        // （按 24 e/t 约 14,400 E，即便低能价 E=50 也稳赚），否则等待 Invader 自然过期。
+        // 小规模低火力波（单只攻击手 + 治疗、总 HP≤3000）用 vlab 验证过的紧凑配置；
+        // 高火力/多攻击手波仍用原 50 部件全 T3 体型。
+        const compactWave = invCount >= 3 && aggCount <= 1 && totalIncoming <= 60
+            && totalHeal >= 180 && totalHp <= 3000;
+        const candidates = compactWave ? pro.keeperInvaderCompactConfigs()
+            : [{ key: "heavy_t3_full", ...pro.keeperInvaderSquadBody(), fightTicks: 30, recoveryMargin: 600 }];
+        // 行军时间优先取实测路线 pathTime，而不是可能含出生/驻留等待、被 600 上限
+        // 放大的 keeperTravelTime；否则 E56S25 这类 600 会凭空吃掉 428 tick 窗口。
+        const pickTravel = (sd: any) => {
+            const p = Number(sd && sd.pathTime);
+            const k = Number(sd && sd.keeperTravelTime);
+            if (p > 0 && k > 0) return Math.min(p, k);
+            return p > 0 ? p : (k > 0 ? k : 0);
+        };
         let travel = 0;
         const ss = mem && mem[pro.stationName];
         if (ss && typeof ss === "object") {
             for (const sid in ss) {
                 const sd = ss[sid];
                 if (!sd || typeof sd !== "object") continue;
-                const t = sd.keeperTravelTime || sd.pathTime || 0;
+                const t = pickTravel(sd);
                 if (t > travel) travel = t;
             }
         }
-        if (!travel) travel = (data && (data.keeperTravelTime || data.pathTime))
-            || Game.map.getRoomLinearDistance(spawnRoom.name, targetName) * 50 + 25;
-        if (cfg.body.length * 3 + 50 + travel + 30 + 600 >= maxInvaderTtl) return null;
-        if (!global.StationLab || !StationLab.boostAble(spawnRoom, cfg.boostRes)) return null;
+        if (!travel) {
+            travel = pickTravel(data)
+                || Game.map.getRoomLinearDistance(spawnRoom.name, targetName) * 50 + 25;
+        }
+        let cfg: any = null;
+        for (const cand of candidates) {
+            if (Number.isFinite(cap) && cand.body.reduce((sum: number, part: BodyPartConstant) =>
+                sum + BODYPART_COST[part], 0) > cap) continue;
+            const fightTicks = Number.isFinite(cand.fightTicks) ? cand.fightTicks : 30;
+            const recovery = Number.isFinite(cand.recoveryMargin) ? cand.recoveryMargin : 600;
+            // 要求 生成 + 强化 + 行军 + 实测战斗 + 回本余量 全部放进敌方剩余寿命。
+            if (cand.body.length * 3 + 50 + travel + fightTicks + recovery >= maxInvaderTtl) continue;
+            if (!global.StationLab || !StationLab.boostAble(spawnRoom, cand.boostRes)) continue;
+            cfg = cand;
+            break;
+        }
+        if (!cfg) return null;
         return cfg;
     },
     retireKeeperInvaderRa(creep: any) {
@@ -354,18 +419,18 @@ export const sourceMethods3: any = {
         // 必须带足本编制要求的 XKHO2 RA 与 XGHO2 TOUGH 强化（未强化满在出门接战前立即回收，不白烧 TTL）；
         // 旧在途爬无 squadBoostRes 时回退原 600 XKHO2（20 RA）判据。
         if (!creep.memory.keeperInvaderRaEngaged && creep.memory.boostDoneTime !== Game.time) {
+            // 通用强化校验：按 squadBoostRes 里每种化合物要求的部件数逐个核对，支持
+            // 混搭 T3/T1/T2 配置（旧逻辑只认 XKHO2/XGHO2，会把混合配置误回收）。
+            // 按 boost 字段计数，不看 p.hits：掉血时前部部件 hits 会归 0 但 boost 仍在
+            // （回血可恢复），用 hits>0 会误判未强化而提前回收。
             const br = creep.memory.squadBoostRes || { XKHO2: 600 };
-            const needXk = Math.round((br.XKHO2 || 0) / 30);
-            const needXg = Math.round((br.XGHO2 || 0) / 30);
-            // 按体型强化配置计数，不看 p.hits：body[i].hits 是总血池从尾部分配的结果，
-            // 掉血时前部 TOUGH/中段 HEAL/RA 部件 hits 会归 0 但 boost 仍在（回血可恢复），
-            // 用 hits>0 会把「路上蹭掉血的已强化爬」误判成未强化而提前回收。
             const body = creep.body || [];
-            const xkho2Count = body.filter((p: any) =>
-                p && p.type === RANGED_ATTACK && p.boost === "XKHO2").length;
-            const xgCount = body.filter((p: any) =>
-                p && p.type === TOUGH && p.boost === "XGHO2").length;
-            if (xkho2Count < needXk || xgCount < needXg) return pro.retireKeeperInvaderRa(creep);
+            for (const resType in br) {
+                const need = Math.ceil((Number(br[resType]) || 0) / 30);
+                if (need <= 0) continue;
+                const have = body.filter((p: any) => p && p.boost === resType).length;
+                if (have < need) return pro.retireKeeperInvaderRa(creep);
+            }
         }
         const homeName = creep.memory.roomName || (creep.mainRoom && creep.mainRoom()?.name) || task.roomName;
         const sks = keeperRaLiveKeepers(creep.room);
