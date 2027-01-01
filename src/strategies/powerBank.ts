@@ -93,14 +93,22 @@ const CONTESTED_MAX_WAVE_INDEX = 7;
 
 /**
  * 攻击手主循环：先跟奶妈走位，再打身边 5 格内的敌爬，最后站到窝边上开打（满血才打）。
- * 旗没了就地自杀 —— 否则在途的爬会一直重算路径去一个已消失的目标
- * （2026-11-23 实测 shard3 E50S20 零位移耗了 577 tick）。
+ * 旗被撤后不自杀、不回收：走到 PB 坐标并退到离中心 3 格驻守直到自然死亡，
+ * 把 1 格圈让给 PBCarrier 收只存在 10 tick 的 ruin / 地面 power。
  */
 (Creep.prototype as any).AttackerPB = function (this: any): any {
     const task = this.headTask();
     const flag: any = Game.flags[task.flagName];
-    if (!flag) return this.suicide();
-    const healerId = flag.memory.healer && flag.memory.healer[this.headTask().index];
+    const atTarget = task.roomName === this.room.name;
+    const pbAtTarget: any = atTarget ? Game.getObjectById(task.id) : null;
+    // 任务旗被撤（PB 已击破或任务结束）时不再自杀：去 PB 坐标，到场后 3 格驻守。
+    if (!flag && !atTarget) {
+        this.goTo(task);
+        return;
+    }
+    let healerId = flag && flag.memory.healer && flag.memory.healer[this.headTask().index];
+    if (healerId) this.memory.pbHealerId = healerId;
+    else healerId = this.memory.pbHealerId;
     const healer: any = Game.getObjectById(healerId);
     // 奶妈没跟上就先原地等（自己房里才等，出房不等）
     if (flag && !healer && this.room.my) {
@@ -111,7 +119,8 @@ const CONTESTED_MAX_WAVE_INDEX = 7;
         return;
     }
     if (this.memory.pbPartnerSince) delete this.memory.pbPartnerSince;
-    if (healer && !this.pos.isCrossRoomNearTo(healer)) {
+    // PB 已击破时不再死等奶妈靠身（缺口被推开可能隔 2 格）；优先各自退到 3 格驻守线。
+    if (healer && !this.pos.isCrossRoomNearTo(healer) && !(atTarget && !pbAtTarget)) {
         this.memory.dontPullMe = true;
         if (!this.pos.inRangeTo(healer, 2)) this.moveTo(healer);
         this.attack(this.pos.findClosestByRange(FIND_HOSTILE_CREEPS));
@@ -138,18 +147,19 @@ const CONTESTED_MAX_WAVE_INDEX = 7;
             return;
         }
     }
-    const powerBank: any = Game.getObjectById(task.id);
+    const powerBank: any = atTarget ? pbAtTarget : Game.getObjectById(task.id);
     if (powerBank && !this.pos.isNearTo(powerBank)) {
         if (Game.shard?.name === "shard3" && this.room.name === task.roomName && this.pos.inRangeTo(powerBank, 4)
-            && pro.waitForBankSeat(flag, powerBank, this)) {
+            && flag && pro.waitForBankSeat(flag, powerBank, this)) {
             this.memory.dontPullMe = false;
             return;
         }
         this.moveTo(powerBank);
         if (Game.shard?.name === "shard3") return;
     } else if (!powerBank && task.roomName === this.room.name) {
-        this.suicide();
-        return;
+        // 击破 PB 后原地 3 格驻守直到自然死亡：不自杀、不回收，离 3 格也把
+        // 1 格圈让给 PBCarrier 抢 10 tick 的 ruin 与地面 power。
+        return pro.pbGarrisonAttacker(this, task);
     }
     if (this.hits === this.hitsMax) {
         this.attack(powerBank);
@@ -179,15 +189,27 @@ const CONTESTED_MAX_WAVE_INDEX = 7;
 /**
  * 奶妈主循环：先顺手 ranged 打最近的敌爬，再贴住自己这波的攻击手奶血，
  * 攻手满血时把奶量分给在场搬运。
- * 旗没了就带全队回家回收（ttl 低时 recycleCreep 会先 unboost 收回化合物），没主房则自杀。
+ * PB 击破/旗撤后不回收、不自杀：和攻手一起退到离中心 3 格继续治疗并驻守到死亡。
  */
 (Creep.prototype as any).HealerPB = function (this: any): any {
     const task = this.headTask();
-
     const missionFlag: any = Game.flags[task.flagName];
+    const atTarget = task.roomName === this.room.name;
+    const powerBank: any = atTarget ? Game.getObjectById(task.id) : null;
+    let attackerId = missionFlag && missionFlag.memory && missionFlag.memory.attacker
+        && missionFlag.memory.attacker[this.headTask().index];
+    if (!attackerId) attackerId = this.memory.attacker;
+    if (attackerId) this.memory.attacker = attackerId;
+    // PB 已消失：不回收、不自杀，和攻手一起退到离 PB 3 格驻守直到死亡。
+    if (atTarget && !powerBank) {
+        return pro.pbGarrisonHealer(this, task, Game.getObjectById(attackerId));
+    }
     if (!missionFlag) {
-        if (!this.mainRoom()) return this.suicide();
-        return this.popTask().addTask(UtilsTask.taskData("recycleCreep")).execLastTask();
+        if (!atTarget) {
+            this.goTo(task);
+            return;
+        }
+        // 旗被撤但 PB 仍在（极少数中途撤旗）：继续按记忆中的攻手支援/治疗，不回收。
     }
 
     // 带 RANGED_ATTACK 的奶妈（L1 体型）顺手输出：贴身就 mass，否则单点
@@ -256,7 +278,8 @@ const CONTESTED_MAX_WAVE_INDEX = 7;
 
 /**
  * 搬运爬主循环：身上有货就先回家卸，否则在窝房里捡 power（ruin 优先于地面），
- * 空车时朝窝外 4 格待命等开窝。旗没了按用户 10-10 方针回主房回收，没主房就自杀。
+ * 空车时去 PB 周围 2 格预约的独立占位等待开窝（不占攻击手 1 格圈，开窝一步进圈收
+ * 只存在 10 tick 的 ruin / 地面 power，尽量不浪费）。旗没了按用户 10-10 方针回主房回收。
  */
 (Creep.prototype as any).carrierPB = function (this: any): any {
     const task = this.headTask();
@@ -276,10 +299,10 @@ const CONTESTED_MAX_WAVE_INDEX = 7;
             .filter((e: any) => e.resourceType === RESOURCE_POWER)
             .sort((a: any, b: any) => b.amount - a.amount).head();
         if (ruin) {
-            this.moveTo(ruin);
+            if (!this.pos.isNearTo(ruin)) this.moveTo(ruin, { range: 1, reusePath: 5 });
             this.withdraw(ruin, RESOURCE_POWER);
         } else if (power) {
-            this.moveTo(power);
+            if (!this.pos.isNearTo(power)) this.moveTo(power, { range: 1, reusePath: 5 });
             this.pickup(power);
         } else {
             const flag: any = Game.flags[task.flagName];
@@ -288,12 +311,21 @@ const CONTESTED_MAX_WAVE_INDEX = 7;
                 return this.popTask().addTask(UtilsTask.taskData("recycleCreep")).execLastTask();
             }
             if (this.hits === this.hitsMax) {
-                // 满血的直接走过去，不用每 tick 让位
+                // 满血的直接去预约的 2 格环等待位，不再挤在 4 格外或堵住攻击手邻格。
                 const powerBank: any = Game.getObjectById(flag.memory.id);
-                if (powerBank && !this.pos.inRangeTo(powerBank, 4)) {
+                const waitSlot: any = powerBank ? pro.pbCarrierWaitSlot(flag, this) : undefined;
+                if (waitSlot) {
+                    // 等待中不锁 dontPullMe：攻防小队/其他爬可对穿让位，不会被占位堵死。
+                    if (this.memory.dontPullMe) this.memory.dontPullMe = false;
+                    if (this.pos.x !== waitSlot.x || this.pos.y !== waitSlot.y
+                        || this.pos.roomName !== waitSlot.roomName) {
+                        this.moveTo(waitSlot, { range: 0, reusePath: 5 });
+                    }
+                } else if (powerBank && !this.pos.inRangeTo(powerBank, 4)) {
+                    if (this.memory.dontPullMe) this.memory.dontPullMe = false;
                     this.moveTo(powerBank);
-                } else {
-                    this.memory.dontPullMe = this.ticksToLive % 4 !== 0;
+                } else if (this.memory.dontPullMe) {
+                    this.memory.dontPullMe = false;
                 }
             } else {
                 // 掉血了找这只旗的奶妈蹭治疗
@@ -304,6 +336,310 @@ const CONTESTED_MAX_WAVE_INDEX = 7;
         }
     }
 };
+
+/** PB 任务的中心坐标（task.x/y/roomName）。 */
+function pbTaskCenter(task: any): { x: number; y: number; roomName: string } | undefined {
+    const x = Number(task && task.x); const y = Number(task && task.y);
+    const roomName = task && task.roomName;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !roomName) return undefined;
+    return { x, y, roomName };
+}
+
+/** 驻守/占位格是否可走：地形、不可走建筑、工地、资源点都不行。 */
+function pbTileWalkable(room: any, x: number, y: number): boolean {
+    if (!room || x < 1 || x > 48 || y < 1 || y > 48) return false;
+    const terrain = room.getTerrain && room.getTerrain();
+    if (terrain && (terrain.get(x, y) & TERRAIN_MASK_WALL)) return false;
+    if (room.lookForAt) {
+        for (const st of room.lookForAt(LOOK_STRUCTURES, x, y) || []) {
+            if (!st) continue;
+            if (st.structureType === STRUCTURE_ROAD || st.structureType === STRUCTURE_CONTAINER) continue;
+            if (st.structureType === STRUCTURE_RAMPART && (st.my || st.isPublic)) continue;
+            return false;
+        }
+        const sites = room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y) || [];
+        if (sites.some((cs: any) => cs && cs.my && cs.structureType !== STRUCTURE_ROAD
+            && cs.structureType !== STRUCTURE_CONTAINER)) return false;
+        if ((room.lookForAt(LOOK_SOURCES, x, y) || []).length
+            || (room.lookForAt(LOOK_MINERALS, x, y) || []).length) return false;
+    }
+    return true;
+}
+
+/** 等待位的地形代价：路 0 < 平地 1 < 沼泽 3，提前占位优先不减速的格子。 */
+function pbWaitTileCost(room: any, x: number, y: number): number {
+    if (room && room.lookForAt) {
+        const structs = room.lookForAt(LOOK_STRUCTURES, x, y) || [];
+        if (structs.some((st: any) => st && st.structureType === STRUCTURE_ROAD)) return 0;
+    }
+    const terrain = room && room.getTerrain && room.getTerrain();
+    const swampMask = typeof TERRAIN_MASK_SWAMP !== "undefined" ? TERRAIN_MASK_SWAMP : 2;
+    return terrain && (terrain.get(x, y) & swampMask) ? 3 : 1;
+}
+
+function pbTileOccupiedByOther(room: any, x: number, y: number, self: any): boolean {
+    if (!room || !room.lookForAt) return false;
+    const list = room.lookForAt(LOOK_CREEPS, x, y) || [];
+    return list.some((c: any) => c && c.id !== self.id && c.name !== self.name);
+}
+
+/** 以 PB 为中心做小范围八向 BFS，检查可走连通性；可指定阻挡格或避开 1 格攻击圈。 */
+function pbLocalReachable(room: any, center: any, starts: any[], isGoal: (x: number, y: number) => boolean,
+    blockedKey?: string, avoidCenterRing = false, maxR = 4): boolean {
+    const seen: any = {};
+    const queue: any[] = [];
+    const tryPush = (x: number, y: number): void => {
+        if (x < 1 || x > 48 || y < 1 || y > 48) return;
+        const d = Math.max(Math.abs(x - center.x), Math.abs(y - center.y));
+        if (d > maxR || (avoidCenterRing && d <= 1)) return;
+        const k = x + "," + y;
+        if (seen[k] || (blockedKey && k === blockedKey)) return;
+        if (!pbTileWalkable(room, x, y)) return;
+        seen[k] = true;
+        queue.push({ x, y });
+    };
+    for (const p of starts) tryPush(p.x, p.y);
+    for (const cur of queue) {
+        if (isGoal(cur.x, cur.y)) return true;
+        tryPush(cur.x + 1, cur.y); tryPush(cur.x - 1, cur.y);
+        tryPush(cur.x, cur.y + 1); tryPush(cur.x, cur.y - 1);
+        tryPush(cur.x + 1, cur.y + 1); tryPush(cur.x + 1, cur.y - 1);
+        tryPush(cur.x - 1, cur.y + 1); tryPush(cur.x - 1, cur.y - 1);
+    }
+    return false;
+}
+
+function pbOuterTiles(room: any, center: any, radius = 4): any[] {
+    const out: any[] = [];
+    for (let dx = -radius; dx <= radius; dx++) {
+        for (let dy = -radius; dy <= radius; dy++) {
+            if (Math.max(Math.abs(dx), Math.abs(dy)) !== radius) continue;
+            const x = center.x + dx; const y = center.y + dy;
+            if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+            if (pbTileWalkable(room, x, y)) out.push({ x, y });
+        }
+    }
+    return out;
+}
+
+/**
+ * 等待位必须同时满足：
+ *  · 从外圈不经 PB 1 格攻击圈可达（不穿攻击位进场），且能走到 PB 1 格圈收 power；
+ *  · 占住该格后，外圈仍能绕它走到 1 格圈（不占窄口/唯一通路，不把攻防小队堵在外面）。
+ */
+function pbWaitSlotSafe(room: any, center: any, x: number, y: number): boolean {
+    const outer = pbOuterTiles(room, center, 4)
+        .filter((p: any) => p.x !== x || p.y !== y);
+    if (!outer.length) return false;
+    const ring1Goal = (gx: number, gy: number): boolean =>
+        Math.max(Math.abs(gx - center.x), Math.abs(gy - center.y)) === 1;
+    if (!pbLocalReachable(room, center, [{ x, y }], ring1Goal)) return false;
+    if (!pbLocalReachable(room, center, outer, (gx, gy) => gx === x && gy === y, undefined, true)) return false;
+    if (!pbLocalReachable(room, center, outer, ring1Goal, x + "," + y)) return false;
+    return true;
+}
+
+/** 单步移动耗时估计（平地/路 1 tick，沼泽约 2 tick），用于评估占位到废墟的 ETA。 */
+function pbMoveTickCost(room: any, x: number, y: number): number {
+    if (room && room.lookForAt) {
+        const structs = room.lookForAt(LOOK_STRUCTURES, x, y) || [];
+        if (structs.some((st: any) => st && st.structureType === STRUCTURE_ROAD)) return 1;
+    }
+    const terrain = room && room.getTerrain && room.getTerrain();
+    const swampMask = typeof TERRAIN_MASK_SWAMP !== "undefined" ? TERRAIN_MASK_SWAMP : 2;
+    return terrain && (terrain.get(x, y) & swampMask) ? 2 : 1;
+}
+
+/**
+ * 从 PB 1 格圈向外做小范围 Dijkstra，估算每格到 1 格圈（并进入那里）的移动耗时：
+ * 用于过滤占位在墙环/沼泽远侧、等 PB 碎了才绕远路错过 10 tick 废墟窗口的格子。
+ */
+function pbCollectEtaMap(room: any, center: any, maxR = 5): any {
+    const dist: any = {};
+    const queue: any[] = [];
+    const relax = (x: number, y: number, cost: number): void => {
+        if (x < 1 || x > 48 || y < 1 || y > 48) return;
+        if (Math.max(Math.abs(x - center.x), Math.abs(y - center.y)) > maxR) return;
+        if (!pbTileWalkable(room, x, y)) return;
+        const k = x + "," + y;
+        if (dist[k] !== undefined && cost >= dist[k]) return;
+        dist[k] = cost;
+        queue.push({ x, y, cost });
+    };
+    for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+            if (Math.max(Math.abs(dx), Math.abs(dy)) !== 1) continue;
+            const x = center.x + dx; const y = center.y + dy;
+            if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+            if (!pbTileWalkable(room, x, y)) continue;
+            const k = x + "," + y;
+            const c = pbMoveTickCost(room, x, y);
+            if (dist[k] === undefined || c < dist[k]) {
+                dist[k] = c;
+                queue.push({ x, y, cost: c });
+            }
+        }
+    }
+    const done: any = {};
+    while (queue.length) {
+        let bi = 0;
+        for (let i = 1; i < queue.length; i++) if (queue[i].cost < queue[bi].cost) bi = i;
+        const cur = queue.splice(bi, 1)[0];
+        const ck = cur.x + "," + cur.y;
+        if (done[ck]) continue;
+        done[ck] = true;
+        if (cur.cost > dist[ck]) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+            for (let dy = -1; dy <= 1; dy++) {
+                if (!dx && !dy) continue;
+                const nx = cur.x + dx; const ny = cur.y + dy;
+                relax(nx, ny, cur.cost + pbMoveTickCost(room, nx, ny));
+            }
+        }
+    }
+    return dist;
+}
+
+function pbBuildWaitRing(room: any, center: any, radius: number, creep: any, used: any, etaMap: any): any[] {
+    const ring: any[] = [];
+    for (let dx = -radius; dx <= radius; dx++) {
+        for (let dy = -radius; dy <= radius; dy++) {
+            if (Math.max(Math.abs(dx), Math.abs(dy)) !== radius) continue;
+            const x = center.x + dx; const y = center.y + dy;
+            if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+            const key = x + "," + y;
+            if (used[key]) continue;
+            if (!pbTileWalkable(room, x, y) || pbTileOccupiedByOther(room, x, y, creep)) continue;
+            if (!pbWaitSlotSafe(room, center, x, y)) continue;
+            const eta = etaMap[key];
+            if (!Number.isFinite(eta)) continue;
+            ring.push({ x, y, angle: Math.atan2(dy, dx), cost: pbWaitTileCost(room, x, y), eta });
+        }
+    }
+    ring.sort((a: any, b: any) => a.angle - b.angle || a.x - b.x || a.y - b.y);
+    return ring;
+}
+
+/**
+ * PB 击破后搬运优先：废墟/地面还有 power 未收时，攻防小队原地让路（可被推开），
+ * 等搬运收完再回 3 格线驻守；避免窄口处搬运进场与小队退位迎面对堵。
+ */
+function pbHaulHold(room: any, task: any): boolean {
+    if (!room || !room.find) return false;
+    let ruinPower = false;
+    const ruins = room.find(FIND_RUINS) || [];
+    for (const r of ruins) {
+        if (r && r.store && (r.store[RESOURCE_POWER] || 0) > 0) { ruinPower = true; break; }
+    }
+    if (ruinPower) return true;
+    const drops = room.find(FIND_DROPPED_RESOURCES) || [];
+    if (!drops.some((d: any) => d && d.resourceType === RESOURCE_POWER && d.amount > 0)) return false;
+    const flagName = task && task.flagName;
+    const creeps = room.find(FIND_MY_CREEPS) || [];
+    return creeps.some((c: any) => c && c.memory && Array.isArray(c.memory.tasks)
+        && c.memory.tasks.some((t: any) => t && (t.taskName === "carrierPB" || t.taskName === "registerCarrierPB")
+            && (!flagName || t.flagName === flagName)));
+}
+
+/**
+ * 选一个离 PB 中心恰好 3 格的驻守格（Chebyshev 距离3）。
+ * 若 partner 存在（healer 跟 attacker），优先选与 partner 相邻的 3 格驻守位，
+ * 这样战斗组两人都留在 3 格线上，既不占 PB 邻圈卸货位、又能互相治疗。
+ */
+function pbGarrisonTileFor(creep: any, task: any, partner?: any): any {
+    const center = pbTaskCenter(task);
+    if (!center || !creep || !creep.room || creep.room.name !== center.roomName) return undefined;
+    const room = creep.room;
+    const partnerHere = !!(partner && partner.pos && partner.room && partner.room.name === center.roomName);
+    const curRange = Math.max(Math.abs(creep.pos.x - center.x), Math.abs(creep.pos.y - center.y));
+    const currentOk = curRange === 3 && pbTileWalkable(room, creep.pos.x, creep.pos.y)
+        && !pbTileOccupiedByOther(room, creep.pos.x, creep.pos.y, creep);
+    if (currentOk) {
+        if (!partnerHere) return creep.pos;
+        const pd = Math.max(Math.abs(creep.pos.x - partner.pos.x), Math.abs(creep.pos.y - partner.pos.y));
+        if (pd === 1) return creep.pos;
+    }
+    let best: any; let bestScore = Infinity;
+    for (let dx = -3; dx <= 3; dx++) {
+        for (let dy = -3; dy <= 3; dy++) {
+            if (Math.max(Math.abs(dx), Math.abs(dy)) !== 3) continue;
+            const x = center.x + dx; const y = center.y + dy;
+            if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+            if (!pbTileWalkable(room, x, y) || pbTileOccupiedByOther(room, x, y, creep)) continue;
+            let score = Math.max(Math.abs(x - creep.pos.x), Math.abs(y - creep.pos.y)) * 10
+                + pbWaitTileCost(room, x, y) * 4;
+            if (partnerHere) {
+                const pd = Math.max(Math.abs(x - partner.pos.x), Math.abs(y - partner.pos.y));
+                score += pd * 100;
+            }
+            if (score < bestScore || (score === bestScore && best && (x < best.x || (x === best.x && y < best.y)))) {
+                bestScore = score;
+                best = new RoomPosition(x, y, center.roomName);
+            }
+        }
+    }
+    return best;
+}
+
+/**
+ * 给 PBCarrier 分配 PB 中心外 2 格（地形受限时退到 4 格）的独立等待位：
+ *  · 离废墟相邻 1 格圈留空，攻击手仍有邻格开打，后续波次也不会被搬运堵门；
+ *  · 跳过墙/建筑/资源/不可达孤岛/唯一通路窄口；优先道路和平地，沼泽垫底；
+ *  · 开窝后走到废墟 1 格内 withdraw / pickup 地面 power，ruin 只存在 10 tick，
+ *    分散圆周避免多车同侧堵在一起错过窗口。
+ */
+function pbCarrierWaitSlotFor(flag: any, creep: any): any {
+    const center = pbTaskCenter(flag && flag.memory);
+    if (!center || !creep || !creep.room || creep.room.name !== center.roomName) return undefined;
+    const room = creep.room;
+    const slots = (flag.memory.pbCarrierWaitSlots ||= {});
+    const okSlot = (p: any): boolean => {
+        if (!(p && Number.isFinite(p.x) && Number.isFinite(p.y) && p.room === center.roomName)) return false;
+        const r = Math.max(Math.abs(p.x - center.x), Math.abs(p.y - center.y));
+        return (r === 2 || r === 4) && pbTileWalkable(room, p.x, p.y);
+    };
+    const own = slots[creep.id];
+    if (okSlot(own)) return new RoomPosition(own.x, own.y, center.roomName);
+    const used: any = {};
+    for (const id in slots) {
+        if (id === creep.id) { delete slots[id]; continue; }
+        const other = Game.getObjectById(id);
+        if (!other) { delete slots[id]; continue; }
+        const p = slots[id];
+        if (okSlot(p)) used[p.x + "," + p.y] = true;
+    }
+    const etaMap = pbCollectEtaMap(room, center, 5);
+    let ring: any[] = [];
+    let chosenRadius = 2;
+    // 先只保留击破后能在废墟窗口内赶到的格子（ETA <= 6 tick）；全都没有时才放宽。
+    for (const maxEta of [6, Infinity]) {
+        for (const radius of [2, 4]) {
+            const cand = pbBuildWaitRing(room, center, radius, creep, used, etaMap)
+                .filter((e: any) => !Number.isFinite(maxEta) || e.eta <= maxEta);
+            if (cand.length) { ring = cand; chosenRadius = radius; break; }
+        }
+        if (ring.length) break;
+    }
+    if (!ring.length) return undefined;
+    // 按当前活着的 PBCarrier 顺序均匀散到圆周，避免全挤在同一侧；
+    // 在理想角附近 ±2 格内按地形/ETA 挑更快的一格（路/平地优先于沼泽）。
+    const liveIds: any[] = ((flag.memory.carrier || []) as any[])
+        .filter((id: any) => id && Game.getObjectById(id)).sort();
+    const idx = Math.max(0, liveIds.indexOf(creep.id));
+    const ideal = liveIds.length ? Math.floor(idx * ring.length / liveIds.length) % ring.length : 0;
+    let pick: any; let bestScore = Infinity; let bestAbs = Infinity;
+    for (let off = -2; off <= 2; off++) {
+        const cand = ring[(ideal + off + ring.length) % ring.length];
+        const abs = Math.abs(off);
+        const score = cand.eta * 20 + cand.cost * 6 + abs * 4;
+        if (!pick || score < bestScore || (score === bestScore && (abs < bestAbs
+            || (abs === bestAbs && (cand.x < pick.x || (cand.x === pick.x && cand.y < pick.y)))))) {
+            pick = cand; bestScore = score; bestAbs = abs;
+        }
+    }
+    slots[creep.id] = { x: pick.x, y: pick.y, room: center.roomName, radius: chosenRadius };
+    return new RoomPosition(pick.x, pick.y, center.roomName);
+}
 
 const pro: any = {
     /**
@@ -335,6 +671,72 @@ const pro: any = {
             if (ids.some((id: any) => id && Game.getObjectById(id))) return true;
         }
         return false;
+    },
+    /** 离 PB 中心 3 格的驻守格（供单测/诊断）。 */
+    pbGarrisonTile(creep: any, task: any, partner?: any): any {
+        return pbGarrisonTileFor(creep, task, partner);
+    },
+    /** 攻手完成 PB 后的 3 格驻守：不自杀、不回收，留在驻守位直到死亡。 */
+    pbGarrisonAttacker(creep: any, task: any): void {
+        if (!creep || !task) return;
+        if (creep.room.name !== task.roomName) {
+            creep.goTo(task);
+            return;
+        }
+        if (creep.memory && creep.memory.dontPullMe) creep.memory.dontPullMe = false;
+        if (pbHaulHold(creep.room, task)) return; // 搬运优先：原地可被对穿推开，收完再归位
+        const tile = pbGarrisonTileFor(creep, task);
+        if (!tile) return;
+        if (creep.pos.x !== tile.x || creep.pos.y !== tile.y || creep.pos.roomName !== tile.roomName) {
+            creep.moveTo(tile, { range: 0, reusePath: 5 });
+        }
+    },
+    /** 奶妈完成 PB 后的 3 格驻守：继续治疗攻手/自己，不回收、不自杀。 */
+    pbGarrisonHealer(creep: any, task: any, attacker?: any): void {
+        if (!creep || !task) return;
+        if (creep.room.name !== task.roomName) {
+            creep.goTo(task);
+            return;
+        }
+        if (creep.memory && creep.memory.dontPullMe) creep.memory.dontPullMe = false;
+        const ranged = typeof creep.getActiveBodyparts === "function" && creep.getActiveBodyparts(RANGED_ATTACK) > 0;
+        if (ranged) {
+            const nearHostile = creep.pos.findClosestByRange(FIND_HOSTILE_CREEPS);
+            if (nearHostile) {
+                if (creep.pos.isNearTo(nearHostile)) creep.rangedMassAttack();
+                else if (creep.pos.inRangeTo(nearHostile, 3)) creep.rangedAttack(nearHostile);
+            }
+        }
+        const hostileCreeps = creep.pos.findInRange(FIND_HOSTILE_CREEPS, 4);
+        if (attacker && hostileCreeps.length) {
+            // 攻手接战时贴身跟住奶住，不强制拉回 3 格线。
+            if (creep.hitsMax !== creep.hits) creep.heal(creep);
+            if (!creep.pos.isNearTo(attacker)) creep.moveTo(attacker, { reusePath: 3 });
+            else if (attacker.hits < attacker.hitsMax) creep.heal(attacker);
+            return;
+        }
+        // 优先治疗受损攻手（贴脸 heal，否则 range3 rangedHeal），攻手满血再自奶。
+        let healed = false;
+        if (attacker && attacker.hits < attacker.hitsMax) {
+            if (creep.pos.isNearTo(attacker)) {
+                creep.heal(attacker);
+                healed = true;
+            } else if (creep.pos.inRangeTo(attacker, 3)) {
+                creep.rangedHeal(attacker);
+                healed = true;
+            }
+        }
+        if (!healed && creep.hits < creep.hitsMax) creep.heal(creep);
+        if (pbHaulHold(creep.room, task)) return; // 治疗照做，但先把通道让给搬运
+        const tile = pbGarrisonTileFor(creep, task, attacker);
+        if (!tile) return;
+        if (creep.pos.x !== tile.x || creep.pos.y !== tile.y || creep.pos.roomName !== tile.roomName) {
+            creep.moveTo(tile, { range: 0, reusePath: 5 });
+        }
+    },
+    /** PB 搬运的 2 格环形等待位（每只独立占位，开窝一步进 1 格圈收 power）。 */
+    pbCarrierWaitSlot(flag: any, creep: any): any {
+        return pbCarrierWaitSlotFor(flag, creep);
     },
     // 窄入口且窝周围已站满时避免抢位。
     waitForBankSeat(flag: any, bank: any, creep: any): boolean {
@@ -829,8 +1231,11 @@ const pro: any = {
                 if (dps && bank.hits <= lead * dps) memory.needCarry = true;
             }
             if (!flag.memory.needCarry) {
-                // L1 波的输出约 3 倍，窝提前掉到 1/3 血就该派搬运
-                flag.memory.needCarry = powerBank && powerBank.hits < (CARRY_WAIT_HITS * (BOOST_L1 === flag.memory.boostModel ? 3 : 1));
+                // L1/L2 强化波输出约 3 倍，窝提前掉到 1/3 血就该派搬运
+                // （之前只对 BOOST_L1 乘3，L2 仍按450000阈值，搬运会晚到甚至错过 PB）。
+                const earlyCarryFactor = (flag.memory.boostModel === BOOST_L1
+                    || flag.memory.boostModel === BOOST_L2) ? 3 : 1;
+                flag.memory.needCarry = powerBank && powerBank.hits < (CARRY_WAIT_HITS * earlyCarryFactor);
                 flag.memory.carrierCnt = flag.memory.carrierCnt || 0;
             }
 
