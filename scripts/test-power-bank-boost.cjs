@@ -108,4 +108,88 @@ assert.equal(s.Memory.powerBankAttackedRooms.E40S23?.user, "Raider");
 assert.equal(s.Memory.powerBankAttackedRooms.E40S23?.tick, s.Game.time);
 assert.equal(f2.memory.boostModel, BOOST_L2, "underAttack with L2 stock spawns L2 wave");
 
+
+// Scenario E: stale attacked-room history expires; recent contest memory still relaxes respawn.
+const wallMask = s.TERRAIN_MASK_WALL ?? 1;
+const openTerrain = { get: () => 0 };
+const singleSeatWalls = new Set();
+for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+    if (!dx && !dy) continue;
+    if (dx === -1 && dy === -1) continue; // only (43,39) is open around PB (44,40)
+    singleSeatWalls.add((44 + dx) + ',' + (40 + dy));
+}
+const singleTerrain = { get: (x, y) => (singleSeatWalls.has(x + ',' + y) ? wallMask : 0) };
+s.Game.map = {
+    getRoomLinearDistance: () => 10,
+    getRoomTerrain: (rn) => (rn === "E40S18" ? singleTerrain : openTerrain),
+};
+const bankE = { id: "pb1", hits: 600000, pos: { x: 44, y: 40, roomName: "E40S18" } };
+const oldRoomE = s.Game.rooms.E40S18;
+s.Game.rooms.E40S18 = { getHostileCreeps: () => [] };
+s.StationLab.boostAble = () => false;
+
+const staleFlag = makeFlag("powerBank_E41S19_E40S18_44_40", "E40S18", 0, s.Game.time - 600);
+staleFlag.pos.x = 44; staleFlag.pos.y = 40;
+staleFlag.memory.x = 44; staleFlag.memory.y = 40;
+flags = [staleFlag];
+s.Game.getObjectById = (id) => (id === "pb1" ? bankE : undefined);
+s.Memory.powerBankAttackedRooms = { E40S18: { user: "wtfrank", tick: s.Game.time - 10000 } };
+spawned.length = 0;
+PB.exec(room);
+assert.equal(spawned.filter(x => x.role === "PBer").length, 0,
+    "stale 10000-tick-old attacked memory must not use contested 515t respawn");
+s.Memory.powerBankAttackedRooms = { E40S18: { user: "wtfrank", tick: s.Game.time - 500 } };
+spawned.length = 0;
+PB.exec(room);
+assert.ok(spawned.filter(x => x.role === "PBer").length >= 1,
+    "recent contested memory still accelerates respawn");
+
+// Scenario F: single-seat PB (only (43,39) open) caps concurrent teams at 1 and blocks under attack too.
+const seatFlag = {
+    name: "powerBank_E41S19_E40S18_44_40",
+    pos: { roomName: "E40S18", x: 44, y: 40 },
+    memory: {
+        id: "pb1", power: 9790, disappearTime: s.Game.time + 4000, roomName: "E40S18", x: 44, y: 40,
+        index: 1, boostModel: 0, pathTime: 85, lastSpawnTime: s.Game.time - 1000,
+        attacker: { "0": "live_atk" }, healer: { "0": "live_heal" },
+    },
+    getRoomName: () => "E41S19",
+    remove() { this.removed = true; },
+};
+s.Game.getObjectById = (id) => (id === "pb1" ? bankE : ((id === "live_atk" || id === "live_heal") ? { id } : undefined));
+assert.equal(PB.pbBankSeatCapacity(seatFlag), 1, "only one walkable tile adjacent to PB (44,40)");
+assert.equal(PB.pbActiveTeamCnt(seatFlag), 1, "one active wave counted across attacker+healer");
+assert.equal(PB.pbWaveBlocked(seatFlag, false, true), true, "single seat: no second team while one team is alive");
+assert.equal(PB.pbWaveBlocked(seatFlag, true, true), true, "single seat: still no second team under attack");
+flags = [seatFlag];
+s.Memory.powerBankAttackedRooms = { E40S18: { user: "wtfrank", tick: s.Game.time - 500 } };
+spawned.length = 0;
+PB.exec(room);
+assert.equal(spawned.filter(x => x.role === "PBer").length, 0,
+    "exec must not spawn a second squad while the first is still alive on a single-seat PB");
+// after the lone team dies, a replacement wave may spawn (sequential, never concurrent)
+s.Game.getObjectById = (id) => (id === "pb1" ? bankE : undefined);
+spawned.length = 0;
+PB.exec(room);
+assert.equal(spawned.filter(x => x.role === "PBer" && x.tasks[0].taskName === "AttackerPB").length, 1,
+    "replacement attacker spawns only after the previous team is gone");
+assert.equal(seatFlag.memory.index, 2);
+
+// open PB still has 8 seats and allows contested extra waves
+const openFlag = makeFlag("powerBank_E41S19_E39S20_5_33", "E39S20", 2, s.Game.time - 1000);
+openFlag.memory.attacker = {};
+openFlag.memory.healer = {};
+assert.equal(PB.pbBankSeatCapacity(openFlag), 8, "open ring yields 8 seats");
+assert.equal(PB.pbWaveBlocked(openFlag, false, true), false, "open seats still allow extra waves");
+
+// Scenario G: occupied single-seat holder makes a second attacker wait instead of crowding
+s.Game.getObjectById = (id) => (id === "live_atk"
+    ? { id: "live_atk", pos: { isNearTo: () => true }, getActiveBodyparts: () => 20, hits: 4000, hitsMax: 4000, body: [{ type: s.ATTACK, hits: 100 }] }
+    : undefined);
+seatFlag.memory.attacker = { "0": "live_atk" };
+seatFlag.memory.bankSeats = undefined;
+const secondAttacker = { id: "new_atk", pos: { isNearTo: () => false }, getActiveBodyparts: () => 20, hits: 4000, hitsMax: 4000, body: [{ type: s.ATTACK, hits: 100 }] };
+assert.equal(PB.waitForBankSeat(seatFlag, bankE, secondAttacker), true,
+    "second attacker holds off the single occupied seat on every shard");
+
 console.log("test-power-bank-boost ok");

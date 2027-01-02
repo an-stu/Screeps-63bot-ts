@@ -50,6 +50,8 @@ const BOOST_L2 = 3;
 const MAX_WAVE_INDEX = 3;
 /** 有玩家抢窝记忆时放宽到第 0~7 波，靠多派兵针对对方的 TOUGH 强化抢窝队。 */
 const CONTESTED_MAX_WAVE_INDEX = 7;
+/** 遇袭记忆有效期（tick）：避免旧战斗房间永久按 contested 加速补员/放宽波次。 */
+const CONTEST_MEMORY_TTL = 5000;
 
 /** 攻击手登记：进 10 格就算到位，顺手把最短 pathTime 记进旗，供后续补员算提前量。 */
 (Creep.prototype as any).registerAttackerPB = function (this: any): void {
@@ -149,7 +151,7 @@ const CONTESTED_MAX_WAVE_INDEX = 7;
     }
     const powerBank: any = atTarget ? pbAtTarget : Game.getObjectById(task.id);
     if (powerBank && !this.pos.isNearTo(powerBank)) {
-        if (Game.shard?.name === "shard3" && this.room.name === task.roomName && this.pos.inRangeTo(powerBank, 4)
+        if (this.room.name === task.roomName && this.pos.inRangeTo(powerBank, 4)
             && flag && pro.waitForBankSeat(flag, powerBank, this)) {
             this.memory.dontPullMe = false;
             return;
@@ -672,6 +674,51 @@ const pro: any = {
         }
         return false;
     },
+    /** PB 周围 1 格可站人（能攻击 PB）的座位数：地形墙 + 视野内障碍都扣除。 */
+    pbBankSeatCapacity(flag: any): number {
+        const mem = (flag && flag.memory) || {};
+        const roomName = mem.roomName || (flag && flag.pos && flag.pos.roomName);
+        const x = Number(mem.x ?? (flag && flag.pos && flag.pos.x));
+        const y = Number(mem.y ?? (flag && flag.pos && flag.pos.y));
+        if (!roomName || !Number.isFinite(x) || !Number.isFinite(y)) return 8;
+        const room: any = Game.rooms && Game.rooms[roomName];
+        let terrain: any;
+        try {
+            if (Game.map && typeof (Game.map as any).getRoomTerrain === "function") {
+                terrain = (Game.map as any).getRoomTerrain(roomName);
+            }
+        } catch (e) { terrain = undefined; }
+        if ((!terrain || typeof terrain.get !== "function") && room && room.getTerrain) terrain = room.getTerrain();
+        if (!terrain || typeof terrain.get !== "function") return 8;
+        let seats = 0;
+        const wallMask = typeof TERRAIN_MASK_WALL !== "undefined" ? TERRAIN_MASK_WALL : 1;
+        for (let dx = -1; dx <= 1; dx++) {
+            for (let dy = -1; dy <= 1; dy++) {
+                if (!dx && !dy) continue;
+                const tx = x + dx; const ty = y + dy;
+                if (tx < 1 || tx > 48 || ty < 1 || ty > 48) continue;
+                if (terrain.get(tx, ty) & wallMask) continue;
+                if (room && !pbTileWalkable(room, tx, ty)) continue;
+                seats++;
+            }
+        }
+        return seats;
+    },
+    /** 当前仍有活口（攻手/奶妈任一）的波次数；同时在场队伍数上限锁到 PB 邻格座位数。 */
+    pbActiveTeamCnt(flag: any): number {
+        const mem = (flag && flag.memory) || {};
+        const live: any = {};
+        for (const key of ["attacker", "healer"]) {
+            const m = mem[key];
+            if (!m) continue;
+            for (const idx in m) {
+                const id = m[idx];
+                if (!id) continue;
+                if (Game.getObjectById(id)) live[idx] = true;
+            }
+        }
+        return Object.keys(live).length;
+    },
     /** 离 PB 中心 3 格的驻守格（供单测/诊断）。 */
     pbGarrisonTile(creep: any, task: any, partner?: any): any {
         return pbGarrisonTileFor(creep, task, partner);
@@ -738,15 +785,17 @@ const pro: any = {
     pbCarrierWaitSlot(flag: any, creep: any): any {
         return pbCarrierWaitSlotFor(flag, creep);
     },
-    // 窄入口且窝周围已站满时避免抢位。
+    // 窄入口且窝周围已站满时避免抢位（各 shard 通用，单格窝多队时后来者原地待命）。
     waitForBankSeat(flag: any, bank: any, creep: any): boolean {
-        if (creep.pos.isNearTo(bank) || !bank.pos?.nearPos || !flag.memory.attacker) return false;
+        if (creep.pos.isNearTo(bank) || !bank?.pos || !flag?.memory?.attacker) return false;
         const others = Object.values(flag.memory.attacker).map((id: any) => Game.getObjectById(id))
             .filter((a: any) => a && a.id !== creep.id && a.pos.isNearTo(bank) && a.getActiveBodyparts?.(ATTACK) !== 0);
         if (!others.length) return false;
         if (flag.memory.bankSeats == null || Game.time % 100 === 0)
-            flag.memory.bankSeats = bank.pos.nearPos(1).filter((p: any) => p.walkable(false)).length;
-        if (!flag.memory.bankSeats || others.length < flag.memory.bankSeats) return false;
+            flag.memory.bankSeats = pro.pbBankSeatCapacity(flag);
+        const seats = flag.memory.bankSeats
+            || (bank.pos.nearPos ? bank.pos.nearPos(1).filter((p: any) => p.walkable(false)).length : 0);
+        if (!seats || others.length < seats) return false;
         // 强化替补可以顶掉更弱的占位者，反之不行。
         const strength = (c: any): number => c.body.reduce((n: number, p: any) => n + (p.hits && p.type === ATTACK
             ? ((BOOSTS as any)[ATTACK][p.boost]?.attack || 1) : 0), 0);
@@ -791,6 +840,9 @@ const pro: any = {
      */
     pbWaveBlocked(flag: any, underAttack = false, contested = false): boolean {
         const mem = (flag && flag.memory) || {};
+        const seats = pro.pbBankSeatCapacity(flag);
+        if (seats <= 0) return true; // 周围没有可站人的邻格，派了也打不到
+        if (pro.pbActiveTeamCnt(flag) >= Math.max(1, seats)) return true; // 单格窝同时最多 1 队，满座不叠队
         if (underAttack) return false;
         const maxIndex = contested ? CONTESTED_MAX_WAVE_INDEX : MAX_WAVE_INDEX;
         if (mem.boostModel !== BOOST_L1 && (mem.index || 0) > maxIndex) return true;
@@ -1166,7 +1218,9 @@ const pro: any = {
             }
 
             memory.index = memory.index || 0;
-            const contested = underAttack || !!history?.[memory.roomName];
+            const attacked = history?.[memory.roomName];
+            const contested = underAttack || !!(attacked && Number.isFinite(attacked.tick)
+                && Game.time - attacked.tick <= CONTEST_MEMORY_TTL);
             const respawnTime = contested
                 ? Math.max(250, 600 - (memory.pathTime || 0))
                 : 1450 - (memory.pathTime || 0);
