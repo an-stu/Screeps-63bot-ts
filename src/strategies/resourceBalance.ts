@@ -112,6 +112,12 @@ const RES_HOLD_ROOM: { [resType: string]: number } = (function (): { [resType: s
     return obj;
 }());
 
+/** 每房 power 保留线（与 StrategyMarket 自动售卖同源）：超线房间的 terminal power 不拉回 storage。 */
+function powerSellKeepReserve(): number {
+    const v = Number(Memory.marketSettings?.powerSellKeep);
+    return v > 0 ? v : 150000;
+}
+
 /** 标记本房 terminal 正在做内部归位，避免同一 tick 重复派单。 */
 (Creep.prototype as any).registerBalanceTerminalResource = function (this: any): void {
     this.room.balancingTerminalResource = true;
@@ -174,6 +180,11 @@ const RES_HOLD_ROOM: { [resType: string]: number } = (function (): { [resType: s
     }
     while (resTypes.head()) {
         const resType = resTypes.head();
+        if (resType === RESOURCE_POWER
+            && (storage?.store?.[RESOURCE_POWER] || 0) + (terminal.store[RESOURCE_POWER] || 0) > powerSellKeepReserve()) {
+            delete needBalance[resTypes.shift() as string];
+            continue;
+        }
         const resCnt = RES_BALANCE_ROOM[resType] || RES_HOLD_ROOM[resType];
         if ((terminal.store[resType] || 0) !== resCnt && storage.store[resType] && terminal.store.getFreeCapacity(resType) > 0
             || (terminal.store[resType] || 0) > resCnt && storage.store.getFreeCapacity(resType) > 0) break;
@@ -468,6 +479,10 @@ const pro: any = {
     update(room: any): void {
         const needBalance: any = pro.resRoomBalanceCache[room.name] = {};
         RESOURCES_ALL.forEach((resType: any) => {
+            if (resType === RESOURCE_POWER
+                && (room.storage?.store?.[RESOURCE_POWER] || 0) + (room.terminal.store[RESOURCE_POWER] || 0) > powerSellKeepReserve()) {
+                return;
+            }
             const resCnt = RES_BALANCE_ROOM[resType] || RES_HOLD_ROOM[resType];
             if ((room.terminal.store[resType] || 0) !== resCnt && room.storage.store[resType] && room.terminal.store.getFreeCapacity(resType) > 0
                 || (room.terminal.store[resType] || 0) > resCnt && room.storage.store.getFreeCapacity(resType) > 0) {

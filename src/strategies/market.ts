@@ -165,6 +165,18 @@ function mineralSellReserve(): number {
     return Number(Memory.marketSettings?.mineralKeep) || 20000;
 }
 
+/** 每房 power 保留量（默认 15 万；只有超过保留线的部分才自动挂卖）。 */
+function powerSellKeep(): number {
+    const v = Number(Memory.marketSettings?.powerSellKeep);
+    return v > 0 ? v : 150000;
+}
+
+/** power 自动挂卖最小批量（默认 1000，低于此不建单免得给碎量付手续费）。 */
+function powerSellMinAmount(): number {
+    const v = Number(Memory.marketSettings?.powerSellMinAmount);
+    return v > 0 ? v : 1000;
+}
+
 /**
  * 选商品交易房：优先老中枢 E41S23，其次有自己工厂的房，最后任意可用房。
  * 可用 = 有 storage、terminal 是自己的且激活、terminal 空位 ≥ 5 万。
@@ -2237,6 +2249,122 @@ const pro: any = {
         }
     },
 
+    /**
+     * 房间 power 超过每房保留线（默认 15 万）时自动挂卖 excess：
+     *  - 只动本房自己的 power 卖单，同房同资源只留一张；回落到保留线以下立即撤单；
+     *  - 价格按历史均价/最高买价/最低卖价综合定价，不砸盘也不追异常天价；
+     *  - 挂单后把 storage 里的 excess 搬到 terminal，保证买家成交时有货可扣。
+     * 开关/阈值：Memory.marketSettings.powerSellEnabled / powerSellKeep / powerSellMinAmount /
+     * powerSellPremium（默认 1）/ powerSellMinPrice。
+     */
+    autoSellPower(room: any): void {
+        if (!room || !room.storage || !room.terminal || !room.terminal.my) return;
+        const ms: any = Memory.marketSettings || {};
+        if (ms.powerSellEnabled === false) return;
+        const keep = powerSellKeep();
+        const minAmount = powerSellMinAmount();
+        const total = StationCarry.roomMassStoreCnt(room, RESOURCE_POWER);
+        const excess = Math.max(0, total - keep);
+        const roomOrders = () => _.values(Game.market.orders).filter((e: any) =>
+            e && e.type === ORDER_SELL && e.resourceType === RESOURCE_POWER && e.roomName === room.name);
+        roomOrders().filter((e: any) => !e.remainingAmount).forEach((e: any) => {
+            Game.market.cancelOrder(e.id);
+            Logger.log("Market", `[cancel] ${room.name} power spent order ${e.id}`);
+        });
+        let orders = roomOrders().filter((e: any) => e.remainingAmount > 0);
+        if (orders.length > 1) {
+            orders.slice(1).forEach((e: any) => {
+                Game.market.cancelOrder(e.id);
+                Logger.log("Market", `[cancel] ${room.name} power extra order ${e.id}`);
+            });
+            orders = [orders[0]];
+        }
+        const cancelAll = (reason: string): void => {
+            orders.forEach((e: any) => {
+                Game.market.cancelOrder(e.id);
+                Logger.log("Market", `[cancel] ${room.name} power order ${e.id} ${reason}`);
+            });
+            orders = [];
+        };
+        if (excess < minAmount) {
+            if (orders.length) cancelAll(`excess=${excess}<${minAmount}`);
+            return;
+        }
+        // 剩余挂单量不能超过当前 excess，否则成交后会把 15 万保留线打穿。
+        if (orders.length === 1 && orders[0].remainingAmount > excess) {
+            cancelAll(`order>excess ${orders[0].remainingAmount}>${excess}`);
+            orders = [];
+        }
+        // storage → terminal 补现货（仅在 free carrier 时派单，避免长期占用补能车）。
+        const termPower = room.terminal.store[RESOURCE_POWER] || 0;
+        const storePower = room.storage.store[RESOURCE_POWER] || 0;
+        if (storePower > 0 && termPower < excess) {
+            const need = excess - termPower;
+            const freeCap = typeof room.terminal.store.getFreeCapacity === "function"
+                ? room.terminal.store.getFreeCapacity(RESOURCE_POWER) : Math.max(0, 300000 - termPower);
+            const amount = Math.min(storePower, need, freeCap);
+            if (amount >= 100 && typeof room.creeps === "function") {
+                const carrier = room.creeps("carrier").find((c: any) =>
+                    c && c.isFree?.() && c.storeEmpty?.() && c.ticksToLive > 90);
+                if (carrier) {
+                    carrier.addTask([
+                        UtilsTask.task(room.terminal, "fillRes", undefined,
+                            { resType: RESOURCE_POWER, resCount: amount }),
+                        UtilsTask.task(room.storage, "carryRes", undefined,
+                            { resType: RESOURCE_POWER, resCount: amount }),
+                    ]);
+                }
+            }
+        }
+        const price = pro.getPowerSellPrice();
+        if (!(price > 0)) return;
+        if (orders.length === 1) {
+            const ord = orders[0];
+            const oldPrice = Number(ord.price) || 0;
+            if (!(oldPrice > 0) || Math.abs(price - oldPrice) / Math.max(1, oldPrice) >= 0.01) {
+                const deltaFee = Math.abs(price - oldPrice) * (ord.remainingAmount || 0) * 0.05;
+                if (!Number.isFinite(Game.market.credits) || Game.market.credits >= deltaFee * 2) {
+                    if (Game.market.changeOrderPrice(ord.id, price) === OK) {
+                        Logger.log("Market", `[updatePower] ${room.name} power order ${ord.id} price ${oldPrice}->${price}`);
+                    }
+                }
+            }
+            return;
+        }
+        const amount = Math.floor(excess);
+        if (amount < minAmount) return;
+        const fee = price * amount * 0.05;
+        if (Number.isFinite(Game.market.credits) && Game.market.credits < fee) return;
+        const code = Game.market.createOrder({
+            type: ORDER_SELL,
+            resourceType: RESOURCE_POWER,
+            price,
+            totalAmount: amount,
+            roomName: room.name,
+        });
+        if (code === OK) Logger.log("Market", `[sellPower] ${room.name} ${amount} @ ${price}`);
+    },
+
+    /**
+     * power 卖单价：以历史均价与最高外部买价+手续费为底，不主动低于当前最低卖价砸盘；
+     * 异常高挂单最多跟到历史价 1.5 倍，避免跟着畸形盘口挂死。
+     */
+    getPowerSellPrice(): number {
+        const ms: any = Memory.marketSettings || {};
+        const history = StrategyMarketPrice.getResTypeHistory(RESOURCE_POWER) || 0;
+        const maxBuy = pro.maxBuyPrice(RESOURCE_POWER, 100);
+        const minAsk = pro.minSellPrice(RESOURCE_POWER, 100);
+        const mult = Number(ms.powerSellPremium) >= 1 ? Number(ms.powerSellPremium) : 1;
+        let price = Math.max(history * mult, maxBuy * 1.06, 0.01);
+        if (minAsk > 0) {
+            const askCap = history > 0 ? history * 1.5 : minAsk;
+            price = Math.max(price, Math.min(minAsk, askCap));
+        }
+        const floor = Number(ms.powerSellMinPrice);
+        if (floor > 0) price = Math.max(price, floor);
+        return Math.round(price * 1000) / 1000;
+    },
+
     /** 矿物挂单价：排除自家单与小额灰尘单，不低于历史均价 95% 且覆盖 5% 挂单费（优于直接吃买单）。 */
     getMineralSellPrice(resType: any): number {
         const history = StrategyMarketPrice.getResTypeHistory(resType);
@@ -2569,6 +2697,8 @@ const pro: any = {
         // 基础矿物：能采就采，超出保留量自动挂卖单（矿物采集已不再因存量暂停）
         if (pro.autoSellMineral(room)) return;
         pro.autoSellDeposit(room);
+        // 房间 power 超保留线自动挂卖 excess
+        pro.autoSellPower(room);
         // ops 不足时房间直接从市场补（独立于下面的低能量/全局 ops 持仓闸门）
         if (pro.autoBuyRoomOps(room)) return;
 
