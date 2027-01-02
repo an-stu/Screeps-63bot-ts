@@ -920,6 +920,21 @@ Creep.prototype.harvestEnergyKeeper = function (this: any): void {
         return;
     }
     if (task.keeperArrivalPending) pro.recordKeeperArrival(this, task, station);
+    const ttl = this.ticksToLive || 0;
+    const freeEnergyCapacity = this.store.getFreeCapacity(RESOURCE_ENERGY);
+    // 引擎 harvest 满载时仍会先把产量加进 store，再把超出容量那部分 drop 到爬脚下；
+    // keeper 站在 container 上，落点就是容器格。所以不能因为自身/容器/link 满就
+    // 停止 harvest，否则源里的能量永远采不完（用户 2026-11-30）。
+    const canHarvest = !!((source.energy + 300) / source.energyCapacity
+        > (source.ticksToRegeneration || 300) / 300 && source.energy);
+    const skipHarvest = canHarvest && pro.skipKeeperHarvestForCpu(this, source, station);
+    const maintenanceDue = ttl % 3 === 0 || freeEnergyCapacity <= 0;
+    const dropDue = !!container && (global.taskDispatchThrottle === false || ttl % 6 <= 1);
+    if (skipHarvest && !maintenanceDue && !dropDue) {
+        const dontPullMe = ttl % 40 !== 0;
+        if (this.memory.dontPullMe !== dontPullMe) this.memory.dontPullMe = dontPullMe;
+        return;
+    }
     // 搬到作业位前不需要 link 状态；把这些对象查询挪到抵达分支之后，避免每 tick
     // 行进时都解析 link/link2（双 link 房尤其多一次 getObjectById）。
     let link: any = station.link ? Game.getObjectById(station.link) : undefined;
@@ -932,26 +947,18 @@ Creep.prototype.harvestEnergyKeeper = function (this: any): void {
     if (!link && link2) link = link2;
     if (link && link2 && (link.store.getUsedCapacity(RESOURCE_ENERGY) > link2.store.getUsedCapacity(RESOURCE_ENERGY))
         && link.store[RESOURCE_ENERGY] === 800) link = link2;
-    const freeEnergyCapacity = this.store.getFreeCapacity(RESOURCE_ENERGY);
     const notLinkFull = link && link.store[RESOURCE_ENERGY] !== 800;
-    // 引擎 harvest 满载时仍会先把产量加进 store，再把超出容量那部分 drop 到爬脚下；
-    // keeper 站在 container 上，落点就是容器格。所以不能因为自身/容器/link 满就
-    // 停止 harvest，否则源里的能量永远采不完（用户 2026-11-30）。
-    const canHarvest = (source.energy + 300) / source.energyCapacity
-        > (source.ticksToRegeneration || 300) / 300 && source.energy;
     let harvested = false;
-    if (canHarvest) {
-        if (!pro.skipKeeperHarvestForCpu(this, source, station)) {
-            this.harvest(source);
-            harvested = true;
-        }
+    if (canHarvest && !skipHarvest) {
+        this.harvest(source);
+        harvested = true;
     }
-    if (this.ticksToLive % 3 === 0 || freeEnergyCapacity <= 0) {
+    if (maintenanceDue) {
         const nearFull = freeEnergyCapacity < this.getPartCnt(WORK) * 2;
         // 让采集优先，维护留到本 tick 没有可采能量时再做。
         if (nearFull && !harvested) {
             // 工地扫描按 9 tick 节流（附近工地几乎不变），避免每 tick filter 全房工地
-            if (this.ticksToLive % 9 === 0 || !this.memory.keeperCsId) {
+            if (ttl % 9 === 0 || !this.memory.keeperCsId) {
                 const cs = keeperNearestSite(this.room, this.pos);
                 const csId = cs ? cs.id : undefined;
                 if (this.memory.keeperCsId !== csId) this.memory.keeperCsId = csId;
@@ -974,7 +981,7 @@ Creep.prototype.harvestEnergyKeeper = function (this: any): void {
         }
     }
 
-    if (container && (global.taskDispatchThrottle === false || this.ticksToLive % 6 <= 1)) {
+    if (dropDue) {
         // 捡起掉落的能量 / 尸体能量，link 未满时倒进容器
         const dropEnergy = this.pos.lookFor(LOOK_ENERGY).head();
         if (dropEnergy) {
@@ -987,7 +994,7 @@ Creep.prototype.harvestEnergyKeeper = function (this: any): void {
             if (!notLinkFull) this.transfer(container, RESOURCE_ENERGY);
         }
     }
-    const dontPullMe = this.ticksToLive % 40 !== 0;
+    const dontPullMe = ttl % 40 !== 0;
     if (this.memory.dontPullMe !== dontPullMe) this.memory.dontPullMe = dontPullMe;
 };
 

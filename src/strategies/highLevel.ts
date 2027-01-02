@@ -1086,8 +1086,9 @@ const pro: any = {
     /** 经济 pass 的周期（tick）：只在 shard3 节流，bucket 中压带从 7 放宽到 14。 */
     economyInterval(): number {
         if (Game.shard?.name !== "shard3") return 1;
-        // bucket 低于常规 14 tick 带时不要加速后台派发；进行中的任务另行运行。
-        if (MIN_CPU) return Game.cpu.bucket < 1000 ? 18 : Game.cpu.bucket < 2400 ? 14 : 10;
+        // 低桶经济 pass 是最贵的可变成本：MIN_CPU 下继续压到 18/21t，
+        // 14 个房从每 tick 1 个 pass 降到每 1~1.5 tick 1 个，任务本身仍每 tick 运行。
+        if (MIN_CPU) return Game.cpu.bucket < 1000 ? 21 : Game.cpu.bucket < 3000 ? 18 : 14;
         if (typeof taskDispatchThrottle !== "undefined" && !taskDispatchThrottle) return 1;
         return Game.cpu.bucket < 5000 ? 14 : 7;
     },

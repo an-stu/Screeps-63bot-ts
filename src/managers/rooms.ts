@@ -102,7 +102,10 @@ const managerRooms = {
             HelperError.catchError(() => managerRooms.refreshRoom(room), room.name);
             managerRooms.bootstrapRefreshPending = false;
         }
-        if ((!isSaveCpu || !needsBootstrapRefresh)
+        // shard3 低桶暂缓清整房移动缓存：一次 deletePathInRoom 会让房里所有爬同时重寻路，
+        // 产生 1~2 CPU/只的尖峰；BetterMove 自带 3000t 过期清理，等 bucket 回到 4000+ 再清。
+        const deferMovementCacheClear = Game.shard?.name === "shard3" && Game.cpu.bucket < 4000;
+        if (!deferMovementCacheClear && (!isSaveCpu || !needsBootstrapRefresh)
             && ((Game.time + roomHash) % MOVEMENT_CACHE_REFRESH_INTERVAL === 0 || needsBootstrapRefresh)) {
             if (global.BetterMove) BetterMove.deletePathInRoom(room.name);
         }

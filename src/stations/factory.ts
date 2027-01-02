@@ -825,7 +825,11 @@ const pro = {
         // 用户 2026-12-08：不再用账号级 isEnergyAbundant 重置 FILL/PRODUCE；
         // 本房阈值由 noLevel/highLevel 的 FACTORY_MIN_ENERGY 控制。
         // shard2 / shard3 要求工厂尽可能不停：空闲/失败重试只歇 3 tick（原 20 tick），中间品到位后马上接活。
-        const sleepTime = (Game.shard.name === "shard2" || Game.shard.name === "shard3") ? 3 : FACTORY_SLEEP_TIME;
+        // shard3 低桶时放宽到 24t 并限制同 tick 最多一次 getProduceType 链规划，
+        // 避免 14 座空工厂每 3t 同时扫商品/市场造成 2~3 CPU 尖峰（生产中/清货不受影响）。
+        const shard3Low = Game.shard.name === "shard3" && Game.cpu.bucket < 4000;
+        const sleepTime = (Game.shard.name === "shard2" || Game.shard.name === "shard3")
+            ? (shard3Low ? 24 : 3) : FACTORY_SLEEP_TIME;
         if (sm.lastCooldown <= Game.time) {
             if (sm.stat === STAT_CLEAR) { // 清理阶段
                 sm.powered = false;
@@ -834,8 +838,16 @@ const pro = {
                     // 1000~3000 时每 tick 限启 1 座且优先 OPF 高级工厂；>=3000 全部放行，避免卡死 14 座工厂。
                     if (Game.shard.name === "shard3" && (Game.cpu.bucket < 1000 ||
                         (Game.cpu.bucket < 3000 && ((Game as any)._factoryStarted || !(room.factory?.level > 0))))) {
-                        sm.lastCooldown = Game.time + FACTORY_SLEEP_TIME + 1;
+                        sm.lastCooldown = Game.time + (shard3Low ? sleepTime : FACTORY_SLEEP_TIME + 1);
                         return;
+                    }
+                    if (shard3Low) {
+                        if ((Game as any)._factoryPlanTick === Game.time) {
+                            const h = typeof room.hashCode === "function" ? room.hashCode() : 0;
+                            sm.lastCooldown = Game.time + 2 + (Math.abs(h) % 3);
+                            return;
+                        }
+                        (Game as any)._factoryPlanTick = Game.time;
                     }
                     const needProduce = pro.getProduceType(room);
                     if (!needProduce) {

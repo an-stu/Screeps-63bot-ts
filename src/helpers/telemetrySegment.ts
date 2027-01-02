@@ -10,6 +10,8 @@
  */
 const SEGMENT_ID = 90;
 const INTERVAL = 10;
+/** shard3 低桶时把段写频降到 30t，减少 JSON.stringify/资源汇总的周期性开销。 */
+const LOW_BUCKET_INTERVAL = 30;
 const MAX_ROWS = 600;
 const RING_COLS = ["t", "cpu", "avg", "bucket", "creeps", "pc", "err"];
 
@@ -80,7 +82,9 @@ function exec(): void {
             RawMemory.setActiveSegments([SEGMENT_ID]);
             global.__telSegmentOn = Game.time;
         }
-        if (Game.time % INTERVAL !== 0) return;
+        const interval = Game.shard?.name === "shard3" && (Game.cpu?.bucket ?? 10000) < 4000
+            ? LOW_BUCKET_INTERVAL : INTERVAL;
+        if (Game.time % interval !== 0) return;
         const st: any = loadState();
         const h = Memory.codeHealth || ({} as any);
         const s = Memory.stats || {};
@@ -93,12 +97,15 @@ function exec(): void {
         const limit = Game.cpu?.limit;
         let netCpu100: number | null = null;
         if (Game.shard?.name === "shard3" && Number.isFinite(limit)) {
-            if (!st.window || st.window.limit !== limit || st.window.tick !== Game.time - INTERVAL
+            if (!st.window || st.window.limit !== limit || st.window.tick !== Game.time - interval
                 || !(bucket > 0 && bucket < 10000)) st.window = { limit, values: [] };
             st.window.tick = Game.time;
             const values = st.window.values;
             if (bucket > 0 && bucket < 10000) values.push(bucket);
-            if (values.length > 10) netCpu100 = round(limit + (values.shift() - bucket) / 100, 2);
+            const maxSamples = Math.max(2, Math.round(100 / interval));
+            if (values.length > maxSamples) {
+                netCpu100 = round(limit + (values.shift() - bucket) / (maxSamples * interval), 2);
+            }
             // Includes work after recordLongTerm and engine accounting.
             if (netCpu100 !== null) Memory.resourceCpuWindow = { tick: Game.time, net: netCpu100, limit };
         }
