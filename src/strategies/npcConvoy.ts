@@ -1198,6 +1198,11 @@ function localSalvageTick(creep: any, task: any): void {
     const room = Game.rooms[task.room];
     const full = creep.store.getFreeCapacity() < 50;
     if (full || Game.time > (task.expires || 0) || creep.ticksToLive <= 500) return localSalvageReturn(creep, task);
+    // 必须人在目标房才能贴身占位：否则 salvagePark 会把主房坐标当作目标房路径，停在主房挂机。
+    if (creep.room.name !== task.room) {
+        creep.moveTo(new RoomPosition(25, 25, task.room), { reusePath: 30, maxRooms: 16 });
+        return;
+    }
     if (!room) {
         creep.moveTo(new RoomPosition(25, 25, task.room), { reusePath: 30, maxRooms: 16 });
         return;
