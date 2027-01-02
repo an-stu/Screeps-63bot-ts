@@ -269,6 +269,45 @@ export const sourceMethods3: any = {
             },
         ];
     },
+    /**
+     * 4 单位高治疗 Invader 波（现场 E56S25：1 只 3RA + 3 只 5HEAL XLHO2，总治疗 720/t、
+     * 总 HP 4000）。vlab 真实引擎 4.3.3 多次重复实测：
+     *  · 旧 50 部件全 T3 重体型（16RA，640 dps）打不穿治疗，超时 0 伤害；
+     *  · 20RA+20M 全 XKHO2（800 dps，40 部件/4000 能量/600 XKHO2）13 tick 清场且仅掉 70 血；
+     *  · 18RA+18M 全 XKHO2（720 dps，36 部件/3600 能量/540 XKHO2）36 tick 清场（5/5 通过）；
+     *  · 17RA+17M 全 XKHO2（680 dps，34 部件/3400 能量/510 XKHO2）44 tick 清场（4/4 通过）；
+     *  · 无 T3 库存兜底 37RA+13M 全 KO（T1，1110 KO）45 tick 清场且几乎满血。
+     * 优先小体型/少强化；TTL 更紧时自动退到清场更快的 ra20_t3。
+     */
+    keeperInvaderHeavyHealConfigs() {
+        const rep = (type: any, n: any) => Array.from({ length: n }, () => type);
+        return [
+            {
+                key: "compact_ra18_t3",
+                body: [...rep(RANGED_ATTACK, 18), ...rep(MOVE, 18)],
+                boostRes: { XKHO2: 18 * 30 },
+                fightTicks: 36, recoveryMargin: 300,
+            },
+            {
+                key: "compact_ra20_t3",
+                body: [...rep(RANGED_ATTACK, 20), ...rep(MOVE, 20)],
+                boostRes: { XKHO2: 20 * 30 },
+                fightTicks: 13, recoveryMargin: 300,
+            },
+            {
+                key: "compact_ra17_t3",
+                body: [...rep(RANGED_ATTACK, 17), ...rep(MOVE, 17)],
+                boostRes: { XKHO2: 17 * 30 },
+                fightTicks: 44, recoveryMargin: 300,
+            },
+            {
+                key: "compact_t1_ra37",
+                body: [...rep(RANGED_ATTACK, 37), ...rep(MOVE, 13)],
+                boostRes: { KO: 37 * 30 },
+                fightTicks: 45, recoveryMargin: 300,
+            },
+        ];
+    },
     keeperInvaderSquadAssigned(targetName: any) {
         if (!targetName || !Game.creeps) return false;
         const game: any = Game;
@@ -366,11 +405,13 @@ export const sourceMethods3: any = {
         if (invCount < 3 && totalHeal < 180 && totalIncoming < 180) return null;
         // 必须从最后一次视野确认到明确剩余寿命，未知寿命一律不盲派强化兵。
         if (!hasFiniteTtl) return null;
-        // 小规模低火力波（单只攻击手 + 治疗、总 HP≤3000）用 vlab 验证过的紧凑配置；
-        // 高火力/多攻击手波仍用原 50 部件全 T3 体型。
+        // 小规模低火力波（单只攻击手 + 治疗）用 vlab 验证过的紧凑配置；
+        // 4 单位/高治疗（XLHO2 重奶）波改用高 DPS 轻量 RA 编组，不能沿用打不动的 16RA 重装。
         const compactWave = invCount >= 3 && aggCount <= 1 && totalIncoming <= 60
-            && totalHeal >= 180 && totalHp <= 3000;
-        const candidates = compactWave ? pro.keeperInvaderCompactConfigs()
+            && totalHeal >= 180 && totalHp <= 4000;
+        const heavyHealWave = totalHp > 3000 || totalHeal >= 400 || invCount >= 4;
+        const candidates = compactWave
+            ? (heavyHealWave ? pro.keeperInvaderHeavyHealConfigs() : pro.keeperInvaderCompactConfigs())
             : [{ key: "heavy_t3_full", ...pro.keeperInvaderSquadBody(), fightTicks: 30, recoveryMargin: 600 }];
         // 行军时间优先取实测路线 pathTime，而不是可能含出生/驻留等待、被 600 上限
         // 放大的 keeperTravelTime；否则 E56S25 这类 600 会凭空吃掉 428 tick 窗口。

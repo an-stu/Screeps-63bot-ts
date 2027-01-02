@@ -538,6 +538,25 @@ const pro: any = {
         }
     },
 
+    /**
+     * 有防守爬在等强化时优先借一只空 carrier 送 boost 料（即使 hive 缺能）：
+     * carrierManager 的 hive 分支只在空闲车 >1 时才派 boost，E58S26 这种 3 车/持续孵化
+     * 的房会让 80t 强化窗被 hive 吃满，强化没贴上就触发防守爬回收/不出门。
+     */
+    reserveBoostCarrier(room: any): boolean {
+        if (!global.StationLab || room.carryLabs || !room._boost_need?.length || !room._boost_waiting?.size) return false;
+        const carriers = room.creeps("carrier", false)
+            .filter((c: any) => c && !c.spawning && c.ticksToLive > 50
+                && typeof c.storeEmpty === "function" && c.storeEmpty());
+        const pick = carriers.find((c: any) => typeof c.isFree === "function" && c.isFree()) || carriers[0];
+        if (!pick) return false;
+        const tasks = StationLab.generatorOperatorBoostTask(room, pick.store.getFreeCapacity());
+        if (!tasks.length) return false;
+        pick.addTask(tasks);
+        room.carryLabs = true;
+        return true;
+    },
+
     /** lab 相关杂活按优先级派给空闲空手 carrier：操作 boost → 填能 → 清残液/反应。 */
     carrierOperatorBoost(room: any): void {
         if (!global.StationLab) return;
@@ -629,6 +648,8 @@ const pro: any = {
         // 先把「载着非能量货的空转搬运」放出去：必须在 hive 分支之前，
         // 因为 hive 缺能时那个分支会 return，错过就再也轮不到。
         pro.dumpNonEnergyCargo(room);
+        // 强化等待中的防守/战斗爬优先拿一只空车送料，避免 hive 缺能时强化任务 80t 超时回收。
+        pro.reserveBoostCarrier(room);
         // 最高优先级：hive（spawn/extension）缺能时先扣住空闲 carrier 填 hive；
         // 但塔防/维修不能停，缺口期间也预留一只填塔（E53S21 教训）。
         let freeCarries = room.creeps("carrier").filter((e: any) => e.isFree() && e.storeEmpty());

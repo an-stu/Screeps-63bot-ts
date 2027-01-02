@@ -1127,4 +1127,80 @@ test('T3RA 在途经 Keeper 房遇 SK 贴近先绕开还手；追 Invader 不走
     }
 });
 
+
+test('E56S25 4 单位重奶波：最小 RA 体型/强化，TTL 紧时切更快配置，无 T3 退 T1', () => {
+    const oldGameTime = sandbox.Game.time;
+    const oldRooms = sandbox.Memory.rooms;
+    const oldCreeps = sandbox.Game.creeps;
+    const oldBoostAble = sandbox.StationLab.boostAble;
+    sandbox.Game.time = 100000;
+    sandbox.Game.creeps = {};
+    try {
+        const mkUnit = (id, ra, h, healBoost, ttl) => ({
+            id, owner: { username: 'Invader' }, hits: 1000, hitsMax: 1000, ticksToLive: ttl,
+            body: [
+                ...Array.from({ length: ra }, () => ({ type: 'ranged_attack', hits: 100 })),
+                ...Array.from({ length: h }, () => ({ type: 'heal', hits: 100, boost: healBoost })),
+                ...Array.from({ length: 5 }, () => ({ type: 'move', hits: 100 })),
+            ],
+            getActiveBodyparts(type) { return this.body.filter(p => p.type === type && p.hits > 0).length; },
+        });
+        const units = [
+            mkUnit('r', 3, 0, undefined, 1100),
+            mkUnit('h1', 0, 5, 'XLHO2', 1100),
+            mkUnit('h2', 0, 5, 'XLHO2', 1100),
+            mkUnit('h3', 0, 5, 'XLHO2', 1100),
+        ];
+        const spawnRoom = { name: 'E58S26', energyCapacityAvailable: 12900, getEnergyCapacityAvailable() { return 12900; } };
+        const data = { id: 's1', roomName: 'E56S25', pathTime: 150, keeperTravelTime: 600 };
+        const harRoom = {
+            name: 'E56S25', getHostileCreeps: () => units, getHostileStructures: () => [],
+            find(type) {
+                if (type === sandbox.FIND_HOSTILE_CREEPS) return units;
+                if (type === sandbox.FIND_STRUCTURES || type === sandbox.FIND_HOSTILE_STRUCTURES) return [{ structureType: 'keeperLair' }];
+                return [];
+            },
+        };
+        sandbox.Memory.rooms = { E56S25: { outerLairCount: 4, stationSources: { s1: data } } };
+        sandbox.StationLab.boostAble = () => true;
+
+        const plan = sandbox.StationSources.keeperInvaderSquadPlan(harRoom, spawnRoom, data, 'E56S25');
+        assert.ok(plan, '4 单位重奶波必须能派专队');
+        assert.equal(plan.key, 'compact_ra18_t3', '优先最小可胜体型 18RA+18M');
+        assert.equal(plan.body.length, 36);
+        assert.equal(plan.boostRes.XKHO2, 540);
+        assert.equal(plan.boostRes.XGHO2, undefined, '不再需要 XGHO2 盾');
+        assert.equal(plan.fightTicks, 36);
+
+        // TTL 变紧（640t）：18RA 方案 644t 放不下，自动切清场更快的 20RA（633t）
+        units.forEach(u => { u.ticksToLive = 640; });
+        const fast = sandbox.StationSources.keeperInvaderSquadPlan(harRoom, spawnRoom, data, 'E56S25');
+        assert.ok(fast && fast.key === 'compact_ra20_t3', 'TTL 紧时切清场 13t 的 20RA 配置');
+        assert.equal(fast.body.length, 40);
+        assert.equal(fast.boostRes.XKHO2, 600);
+        assert.equal(fast.fightTicks, 13);
+
+        units.forEach(u => { u.ticksToLive = 632; });
+        assert.equal(sandbox.StationSources.keeperInvaderSquadPlan(harRoom, spawnRoom, data, 'E56S25'), null,
+            '所有重奶配置窗口都放不下时拒绝盲派');
+
+        // 无 XKHO2 但 KO 充足：退 T1 37RA 配置
+        units.forEach(u => { u.ticksToLive = 1100; });
+        sandbox.StationLab.boostAble = (_room, br) => !('XKHO2' in br) && !!br.KO;
+        const t1 = sandbox.StationSources.keeperInvaderSquadPlan(harRoom, spawnRoom, data, 'E56S25');
+        assert.ok(t1 && t1.key === 'compact_t1_ra37', '无 T3 时退全 T1 KO 配置');
+        assert.equal(t1.boostRes.KO, 1110);
+        assert.equal(t1.body.length, 50);
+
+        // 只有 XGHO2 / 旧重装资源时不能再用 640dps 的 16RA（打不穿 720 治疗）
+        sandbox.StationLab.boostAble = (_room, br) => !!br.XGHO2;
+        assert.equal(sandbox.StationSources.keeperInvaderSquadPlan(harRoom, spawnRoom, data, 'E56S25'), null,
+            '不允许退回打不穿重奶的旧 16RA 重装');
+    } finally {
+        sandbox.Game.time = oldGameTime;
+        sandbox.Memory.rooms = oldRooms;
+        sandbox.Game.creeps = oldCreeps;
+        sandbox.StationLab.boostAble = oldBoostAble;
+    }
+});
 console.log(`done: ${passed} passed${process.exitCode ? ' (with failures)' : ''}`);
